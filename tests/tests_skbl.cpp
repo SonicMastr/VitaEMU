@@ -990,6 +990,31 @@ void kernel_passes_over_adapter() {
     CHECK(card.clocks == 9 * 82 && card.commands == 0 && card.answers == 0);
 }
 
+// The same with the adapter's own driver in the firmware's memory (--sd-driver): the kernel gets the card
+// started, reads its partition table, and keeps the slot's supply on.
+void kernel_uses_adapter() {
+    const fs_path fw = env_or_skip("VITAEMU_FW_365");
+    const fs_path key_dir = env_or_skip("VITAEMU_KEYS");
+    RealFirmware real(fw, key_dir, {32});
+    Skbl s(real);
+    s.vm.attach_sd_adapter(std::make_shared<MemoryBlockDevice>(65536), SlotAdapter::kWiring, true);
+    Controls in;
+    in.memory_stick = true;
+    s.vm.set_controls(in);
+    const SdCard::Heard& card = s.vm.sd_adapter()->card.heard();
+    for (unsigned i = 0; i < 15000 && !card.sectors_read && !s.vm.cmep.diag.stopped(); i++)
+        s.vm.run(1'000'000);
+    for (unsigned i = 0; i < 500 && !s.vm.cmep.diag.stopped(); i++)
+        s.vm.run(1'000'000);  // it would have taken the supply away by now
+    std::printf("%s\n", s.vm.sd_adapter()->report().c_str());
+    std::vector<std::string> said;
+    for (const MachineEvent& e : s.vm.cmep.events())
+        if (e.kind == "sd adapter")
+            said.push_back(e.text);
+    CHECK(!s.vm.cmep.diag.stopped() && card.sectors_read == 1);
+    CHECK(said == std::vector<std::string>{"its driver is in the place of the firmware's memory card driver"});
+}
+
 // The real firmware and a Vita memory card without a certificate. With the seed from the firmware and
 // any media id the card passes the console's challenge: command 0x4A is the console's own proof, which
 // it sends only when the card's MAC is the one it worked out. Then it looks at the exFAT volume and
@@ -1067,6 +1092,7 @@ void register_skbl_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["kernel_memory_card_authenticates"] = kernel_memory_card_authenticates;
     tests["kernel_takes_sd_card"] = kernel_takes_sd_card;
     tests["kernel_passes_over_adapter"] = kernel_passes_over_adapter;
+    tests["kernel_uses_adapter"] = kernel_uses_adapter;
     tests["card_seed_from_emmc"] = card_seed_from_emmc;
     tests["skbl_slice_1"] = [] { skbl_slice(1); };
     tests["skbl_slice_16"] = [] { skbl_slice(16); };

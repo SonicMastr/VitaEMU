@@ -19,6 +19,7 @@
 #include "hw/soc/soc_timer.h"
 #include "hw/soc/spi_master.h"
 #include "machine/audio_path.h"
+#include "machine/adapter_driver.h"
 #include "machine/card_check.h"
 
 namespace vitaemu {
@@ -624,9 +625,10 @@ void VitaMachine::attach_sd_card(std::shared_ptr<BlockDevice> storage) {
     sd_card_ = true;
 }
 
-void VitaMachine::attach_sd_adapter(std::shared_ptr<BlockDevice> storage, const std::string& wiring) {
+void VitaMachine::attach_sd_adapter(std::shared_ptr<BlockDevice> storage, const std::string& wiring, bool driver) {
     slot_is_free();
     sd_adapter_ = std::make_unique<SlotAdapter>(std::move(storage), cmep.diag, wiring);
+    sd_driver_ = driver;
 }
 
 // The driver is there by the time it gives the slot its supply, and the card is not ready yet.
@@ -644,6 +646,16 @@ void VitaMachine::let_sd_card_in() {
     if (!std::exchange(sd_card_said_, true))
         cmep.event("sd card", card_check_.empty() ? "this firmware's memory card driver is not the one of 3.65 or 4.00: it will refuse the card"
                                                   : "the firmware's memory card driver takes it");
+}
+
+void VitaMachine::put_driver_in() {
+    const bool in = !put_adapter_driver(cmep.dram()->bytes()).empty();
+    if (in)
+        for (const auto& core : cores_)
+            core->apply({ArmMaintenance::What::Code, std::nullopt});
+    if (!std::exchange(sd_driver_said_, true))
+        cmep.event("sd adapter", in ? "its driver is in the place of the firmware's memory card driver"
+                                    : "this firmware's memory card driver is not like the one of 3.65: the adapter's cannot take its place");
 }
 
 void VitaMachine::set_memory_stick(bool in) {
@@ -727,9 +739,9 @@ void VitaMachine::attach_ernie(std::unique_ptr<ErnieBoard> board) {
         msif_->set_power(on);
         if (const std::string heard = !on && sd_adapter_ ? sd_adapter_->report() : std::string(); !heard.empty())
             cmep.event("sd adapter", heard);
-        if (!on || !sd_card_)
+        if (!on || !(sd_card_ || sd_driver_))
             return;
-        scheduler.schedule(now() - scheduler.now(), [this] { let_sd_card_in(); });  // when no core is running
+        scheduler.schedule(now() - scheduler.now(), [this] { sd_card_ ? let_sd_card_in() : put_driver_in(); });  // when no core is running
         wake_ends_slice();
     });
     msif_->set_power(ernie_->card_power());

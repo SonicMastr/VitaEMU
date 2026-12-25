@@ -378,7 +378,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             if (request.memory_card)
                 on->attach_memory_card(request.memory_stick, *request.memory_card);
             else if (request.sd_adapter)
-                on->attach_sd_adapter(request.memory_stick, *request.sd_adapter);
+                on->attach_sd_adapter(request.memory_stick, *request.sd_adapter, request.sd_driver);
             else if (request.sd_card)
                 on->attach_sd_card(request.memory_stick);
             else

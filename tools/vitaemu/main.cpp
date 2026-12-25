@@ -63,7 +63,7 @@ void usage(std::FILE* to) {
         "               [--network-record <file>]\n"
         "               [--network-adapter smsc|realtek] [--usb-hub]]\n"
         "              [--hdmi <file>] [--sd-card <file> | --memory-stick <file> [--memory-card <file>] |\n"
-        "               --sd-adapter <file> [--sd-wiring <wires>]]\n"
+        "               --sd-adapter <file> [--sd-driver] [--sd-wiring <wires>]]\n"
         "              [--scene room] [--keep-writes]\n"
         "              [--cp-time <seconds>] [--kit-port <n>] [--battery <percent>]\n"
         "              [--measure]\n"
@@ -133,8 +133,9 @@ void usage(std::FILE* to) {
         "       has formatted yet, also a file of zeros, it offers to format; give --keep-writes too. It\n"
         "       is in from the start; the input's sd card in|out moves it.\n"
         "--sd-adapter puts an SD card into that slot on a passive adapter: wires, resistors and diodes.\n"
-        "       For experiments with drivers: the controller speaks to the card's contacts as to a\n"
-        "       Memory Stick's, the firmware stays as it is, and finds no card. The run says what the\n"
+        "       The controller speaks to the card's contacts as to a Memory Stick's, and the firmware's\n"
+        "       own driver finds no card. --sd-driver puts a driver for the adapter in its place, in\n"
+        "       memory (3.65), and then the card is used like the one of --sd-card. The run says what the\n"
         "       card saw. --sd-wiring gives other wires than \"CMD=DATA1 DAT0=DATA0 DATA0~CMD\": = is a wire\n"
         "       from a contact of the card to a line of the slot (BS, DATA0 to DATA3), GND or VCC;\n"
         "       ~ is a diode, through which the second pulls the first low.\n"
@@ -189,7 +190,7 @@ using Options = std::map<std::string, std::string>;
 const std::map<std::string, bool> kOptions = {
     {"console", true}, {"image", true},     {"pup", true},        {"overlay", true},   {"keys", true}, {"trace", true},
     {"syscon", true}, {"picture", true}, {"sound", true}, {"microphone", true}, {"seconds", true}, {"keep-writes", false}, {"window", false}, {"input", true},
-    {"max-instructions", true}, {"until", true}, {"arm-slice", true}, {"arm-fresh", false}, {"measure", false}, {"usb", true}, {"cp-time", true}, {"kit-port", true}, {"network", true}, {"network-lan", false}, {"network-imported", false}, {"network-record", true}, {"usb-hub", false}, {"network-adapter", true}, {"battery", true}, {"hdmi", true}, {"memory-stick", true}, {"sd-card", true}, {"sd-adapter", true}, {"sd-wiring", true}, {"memory-card", true}, {"scene", true}
+    {"max-instructions", true}, {"until", true}, {"arm-slice", true}, {"arm-fresh", false}, {"measure", false}, {"usb", true}, {"cp-time", true}, {"kit-port", true}, {"network", true}, {"network-lan", false}, {"network-imported", false}, {"network-record", true}, {"usb-hub", false}, {"network-adapter", true}, {"battery", true}, {"hdmi", true}, {"memory-stick", true}, {"sd-card", true}, {"sd-adapter", true}, {"sd-wiring", true}, {"sd-driver", false}, {"memory-card", true}, {"scene", true}
 };
 
 const std::string& need(const Options& options, const char* name) {
@@ -387,6 +388,9 @@ int run(const Options& options) {
         throw UsageError("--sd-card, --sd-adapter and --memory-stick are for the same slot: it takes one of them");
     if (options.count("sd-wiring") && !options.count("sd-adapter"))
         throw UsageError("--sd-wiring needs --sd-adapter, the file with what is on the card");
+    request.sd_driver = options.count("sd-driver") != 0;
+    if (request.sd_driver && !options.count("sd-adapter"))
+        throw UsageError("--sd-driver needs --sd-adapter, the file with what is on the card");
     if (options.count("sd-adapter")) {
         const auto wiring = options.find("sd-wiring");
         request.sd_adapter = wiring == options.end() ? SlotAdapter::kWiring : wiring->second;

@@ -1,15 +1,16 @@
 # An SD card on a passive adapter in the memory card slot
 
 Can an ordinary SD card work in the memory card slot through wires alone, without a chip? This is a model
-to try that in: `vitaemu run --sd-adapter <file>`. It is for experiments with drivers. To simply use an SD
-card, there is `--sd-card` ([msif.md](msif.md)), which is no picture of any hardware.
+to try that in: `vitaemu run --sd-adapter <file>`, and with `--sd-driver` a driver with which the console's
+firmware uses such a card. To simply use an SD card, there is `--sd-card` ([msif.md](msif.md)), which is
+faster and no picture of any hardware.
 
 **What the model says**
 
 - With the firmware's own driver: no. It sends its first packet nine times, nobody answers, and it takes the
   supply away. The card sees no command, whether its wires go straight across or as below.
-- With a driver written for it: yes. In the test `adapter_driver` a driver that has only the controller's
-  registers starts the card, finds out its size, and reads and writes sectors.
+- With a driver written for it: yes. With `--sd-driver` the 3.65 firmware formats the card, mounts it as `ux0:`,
+  writes to it, and finds it again after a restart and after sleep.
 - That rests on things about the controller that are assumed here and were never measured. They are listed at
   the end. No such adapter was built, and nothing of this was tried on a console.
 
@@ -61,14 +62,51 @@ pulls up. It knows levels only: no volts, no edges, and no values for the resist
   its start, checksum and end, on DATA0. On four lines a packet would be 4,094 clocks long: too short.
 - **Writing** needs no "ready": the data are on the lines before the controller asks. Whether the card took them is
   on DATA0 between packets, where the card is busy for as long as it writes.
+- **One command for each sector**, for writing too. With command 25, for several, only the first arrives: the next packet
+  begins with clocks in which DATA0 is low, and the card takes the first of them for the start of its next block.
+- **How soon a card answers** is its own affair, 2 to 64 clocks, and "ready" has to fall into the few clocks in which the controller
+  looks. Command 8 tells: a card in idle state sends back `0xAA`, which is "ready", too, eight clocks earlier in the
+  answer than command 17's. Three places to look cover all of the 63 possible times.
 - **The card's address** (RCA) cannot be read, as the answer to command 3 has nothing in it that looks like "ready". The
   driver tries them all: select it, and ask for a sector. One try takes some 35 us, all of them 2 to 3 seconds, and
-  up to three times that if the card is slow to answer. Cards may well use the same few each time.
+  up to three times that if the card is slow to answer. Cards may well use the same few each time. The one found has to be
+  asked twice: if the right one was missed, the card sends its sector during a later guess, and that can look like "ready".
 - **The checksum** of what comes is as good as always wrong for a Memory Stick, and the driver has to pass over that. An SD sector has
   its own.
 
 One sector at a time gives 0.9 MB a second with 12 MHz and 1.3 with 24, for a card that needs 200 us to find a sector,
 without the time that the driver itself takes.
+
+## The driver for the console
+
+`guest/sd_adapter/driver.c` is that driver as ARM code, 2.2 KB. `build.py` beside it makes `src/machine/adapter_driver_code.h` of it
+with VitaSDK; the result is in the repository, so VitaEMU builds without VitaSDK. `--sd-driver` puts it into the running
+console's memory. It is optional, and the console's storage stays as it is.
+
+The kernel module `SceMsif` has the firmware's driver for the slot. What the rest of the kernel wants of it is eight functions, and
+these are replaced:
+
+| NID | Does |
+|---|---|
+| `0x4EA579EF` | begin: reset the controller, start the card |
+| `0xD0307849` | its size, and that a sector has 512 bytes |
+| `0x58654AA3`, `0x329035EF`, `0x0F86BEEA` | read, write, fill with zeros |
+| `0x6EDE7DBA` | format: nothing to do, the kernel writes the volume itself |
+| `0x718BDFDE` | the media id. The firmware's own asks for Sony's proof here; this one makes an id of the card's size |
+| `0xF997286B` | is the card still there? Asked after sleep, too |
+
+When the slot gets its supply, the emulator looks for the module by its name and its tables of exports and imports, which say where
+everything is. The driver goes where the module has its proof of a Sony card, which nothing calls any more; each of the eight becomes
+a jump to it. It uses the module's own lock, work memory and the kernel functions the module already calls. If anything looks other
+than expected, nothing is changed, and the run says so.
+
+Seen in runs with 3.65 and a card of 4 GB: an empty card, "To use the memory card with this system, you must format the memory card",
+formatting, restart, `ux0:` with its usual directories; "The memory card has been removed" when it is taken out; sleep and
+waking with the card in. The module of 4.00 has the same tables, and the driver fits there; no console with 4.00 was run.
+
+It waits for the controller by looking at it, without the interrupt, and works for one sector at a time. It is for cards of
+high capacity (SDHC, SDXC), as older ones count in bytes, and uses the first 1 TB of them. It was run on the
+emulated controller only. That it would work on a real one depends on the list at the end.
 
 ## The model
 
@@ -77,6 +115,7 @@ without the time that the driver itself takes.
 | `SdCard` (`src/hw/board/sd_card.h`) | the card at its contacts, clock by clock: SD mode, one data line, high capacity, version 2. Commands 0, 2, 3, 7-10, 12, 13, 16-18, 24, 25, 55 and 6, 23, 41, 42 after 55, with their checksums and states. Others are illegal, as on a card. SPI mode, a bus of four lines, and commands 13, 22 and 51 after 55 stop the run |
 | `SlotAdapter` (`src/hw/board/slot_adapter.h`) | the wiring |
 | `pass` (`src/hw/soc/msif_lines.h`) | one packet of the controller's as its lines show it |
+| `put_adapter_driver` (`src/machine/adapter_driver.h`) | the driver into the firmware's module |
 
 The file has all of the card's sectors: whole 512 KB, 2 TB at most. `--keep-writes` keeps what is written. The run says
 what the card saw whenever the slot loses its supply, and at the end; `--trace emmc` shows every packet.
@@ -102,6 +141,7 @@ controller's registers.
 | Assumed | If it is otherwise |
 |---|---|
 | Five changes of DATA0 in a row are "ready" (the patent: more than 4 clocks) | The driver works with up to 7. With 8 it does not |
+| A packet's clock waits when the processor is late with the FIFO | Long packets break off, unless the driver uses DMA |
 | The clock rests between packets | It still works if the next packet comes within 20 clocks (1.7 us at 12 MHz) |
 | The controller waits 4n + 2 clocks for "ready" | Other pauses in the driver |
 | Status bits 7, 6, 5 and 0 show DATA0 to DATA3 between packets, as they do when a stick calls | Writing works, but the driver does not see whether it did, other than by reading |

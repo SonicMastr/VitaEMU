@@ -3,17 +3,25 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "cpu/arm/arm_core.h"
+#include "crypto/crypto.h"
 #include "hw/board/sd_card.h"
 #include "hw/board/slot_adapter.h"
 #include "hw/soc/msif.h"
 #include "hw/soc/msif_lines.h"
+#include "machine/adapter_driver.h"
+#include "machine/adapter_driver_code.h"
 #include "machine/vita_machine.h"
 #include "test_util.h"
 
@@ -613,6 +621,165 @@ void adapter_driver() {
     CHECK(d.write(0, pattern(9)) && sector_of(*s.file, 0) == pattern(9));
 }
 
+// The driver that the console itself can run (guest/sd_adapter/driver.c), without the console: on one
+// processor, in a module that has the firmware's tables and nothing else of it.
+struct Console {
+    static constexpr Addr kModule = 0x10000, kInfo = kModule + 0x2C00, kData = 0x20000, kWork = 0x30000, kReturn = 0x40000, kBuffer = 0x50000,
+                          kStack = 0x7F000, kSelect = 0x60000, kIn = 0x60004;
+    static constexpr std::uint32_t kStart = 0x4EA579EF, kInfoOf = 0xD0307849, kRead = 0x58654AA3, kWrite = 0x329035EF, kZero = 0x0F86BEEA,
+                                   kFormat = 0x6EDE7DBA, kMediaId = 0x718BDFDE, kThere = 0xF997286B;
+    Slot s;
+    std::shared_ptr<Ram> ram = std::make_shared<Ram>(0x80000);
+    ArmCore core{0, s.bus, s.diag};
+    std::map<std::uint32_t, Addr> functions;
+
+    void put(Addr at, std::initializer_list<std::uint32_t> words) {
+        for (const std::uint32_t word : words)
+            std::memcpy(ram->bytes().data() + std::exchange(at, at + 4), &word, 4);
+    }
+    explicit Console(std::uint32_t sectors = kSectors) : s(SlotAdapter::kWiring, sectors) {
+        s.bus.map_ram(0, ram, 0, 0x80000, "ram");
+        core.map_ram(0, ram->bytes().data(), 0x80000);
+        s.host->card_clock = [this] { return Msif::clock_of(rd32(ram->bytes(), kSelect)); };
+        put(kReturn, {0xEAFFFFFE});  // b .
+        put(kIn, {1});
+        put(kData, {kHost});
+        put(kData + 0x78, {kWork});
+        // The module: its functions, 16 bytes each, its description, and the tables of names
+        const std::uint32_t exports[] = {kStart, kInfoOf, kRead, kWrite, kZero, kFormat, kMediaId, 0x491E25B5, kThere};
+        const std::uint32_t imports[] = {0x70627F3A, 0xDB395782, 0x4B675D05, 0x180435EC, 0x64ABE589, 0x551EEE82, 0xEFD3C963};
+        const auto text = [&](Addr at, const char* name) { std::copy_n(name, std::strlen(name) + 1, ram->bytes().begin() + at); };
+        const Addr tables = kInfo + 0x5C, names = tables + 0x100;
+        put(kInfo, {0x01010007});
+        text(kInfo + 4, "SceMsif");
+        put(kInfo + 0x24, {tables - kModule, tables + 0x40 - kModule, tables + 0x40 - kModule, tables + 0x64 - kModule});
+        put(tables, {0x00010020, 0, 0, 0, 0, 0, names, names});  // the module's own, without a name
+        put(tables + 0x20, {0x00010020, std::uint32_t{std::size(exports)} << 16, 0, 0, 0xB706084A, names + 0x80, names, names + 0x40});
+        text(names + 0x80, "SceMsifForDriver");
+        put(tables + 0x40, {0x00010024, std::uint32_t{std::size(imports)} << 16, 0, 0, 0, names + 0x100, names + 0x140, 0, 0});
+        for (unsigned i = 0; i < std::size(exports); i++) {
+            functions[exports[i]] = kModule + 0x100 + 16 * i;
+            put(names + 4 * i, {exports[i]});
+            put(names + 0x40 + 4 * i, {functions[exports[i]] | 1});
+            put(functions[exports[i]], {0x47702001});  // movs r0, #1; bx lr
+        }
+        put(functions[0x491E25B5], {0x0300F240 | (kData & 0xFF) << 16 | (kData >> 8 & 7) << 28 | (kData >> 11 & 1) << 10 | (kData >> 12 & 0xF),
+                                    0x0300F2C0 | (kData >> 16 & 0xFF) << 16, 0x005DF893, 0x4770});
+        for (unsigned i = 0; i < std::size(imports); i++) {
+            put(names + 0x100 + 4 * i, {imports[i]});
+            put(names + 0x140 + 4 * i, {kModule + 0x80 + 16 * i});
+            put(kModule + 0x80 + 16 * i, {0xE3A00000, 0xE12FFF1E});  // mov r0, #0; bx lr
+        }
+        // Three of them do something: a wait of so many microseconds, the clock, and "is there a card".
+        put(0x1000, {0xE1A00380, 0xE2500001, 0x1AFFFFFD, 0xE12FFF1E});  // lsl r0, r0, #7; subs; bne; bx lr
+        put(kModule + 0xA0, {0xEA000000 | ((0x1000 - (kModule + 0xA8)) >> 2 & 0xFFFFFF)});
+        put(kModule + 0xC0, {0xE59F1004, 0xE5810000, 0xE12FFF1E, kSelect});
+        put(kModule + 0xD0, {0xE59F1004, 0xE5910000, 0xE12FFF1E, kIn});
+    }
+    std::uint32_t call(std::uint32_t name, std::uint32_t a = 0, std::uint32_t b = 0, std::uint32_t c = 0) {
+        core.set_reg(0, a);
+        core.set_reg(1, b);
+        core.set_reg(2, c);
+        core.set_reg(13, kStack);
+        core.set_reg(14, kReturn);
+        core.set_reg(15, functions.at(name) | 1);
+        for (unsigned i = 0; i < 50'000'000 && core.pc() != kReturn && !s.diag.stopped(); i++) {
+            core.run(100);
+            s.wait(100 * 3000);  // 333 MHz
+        }
+        CHECK(core.pc() == kReturn && core.reg(13) == kStack && !s.diag.stopped());
+        return core.reg(0);
+    }
+    Bytes buffer(std::size_t size, Addr at = kBuffer) const { return Bytes(ram->bytes().begin() + at, ram->bytes().begin() + at + size); }
+};
+
+void adapter_driver_source() {
+    std::ifstream file(std::filesystem::path(__FILE__).parent_path() / "../guest/sd_adapter/driver.c", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(file)), {});
+    if (text.empty())
+        throw TestSkip("the source is not here");
+    std::erase(text, '\r');
+    CHECK(sha256(ByteSpan(reinterpret_cast<const std::uint8_t*>(text.data()), text.size())) == hex(kAdapterDriverSource));
+}
+
+void adapter_driver_put() {
+    Console c;
+    CHECK(c.call(Console::kStart) == 1);  // what is there without it
+    const Bytes before(c.ram->bytes().begin(), c.ram->bytes().end());
+    std::vector<Changed> changed = put_adapter_driver(c.ram->bytes());
+    CHECK(changed.size() == 1 && changed[0].at == Console::kModule && changed[0].size == 0x2C00);
+    const Bytes after(c.ram->bytes().begin(), c.ram->bytes().end());
+    for (std::size_t i = 0; i < after.size(); i++)
+        CHECK(after[i] == before[i] || (i >= changed[0].at && i < changed[0].at + changed[0].size));
+    CHECK(after != before && put_adapter_driver(c.ram->bytes()).size() == 1 && c.buffer(0x80000, 0) == after);
+    // Not a module like it: one name less, no room, another function in the place of the one that is read
+    const auto refused = [&](Addr at, std::uint32_t word) {
+        Bytes other = before;
+        wr32(other, at, word);
+        const Bytes kept = other;
+        return put_adapter_driver(other).empty() && other == kept;
+    };
+    const Addr names = Console::kInfo + 0x15C;
+    CHECK(refused(names, 0) && refused(names + 0x100, 0) && refused(c.functions[0x491E25B5] + 8, 0) && refused(names + 0x80, 0));
+    CHECK(refused(names + 0x40, 0x7F000001) && refused(names + 0x44, 1) && refused(names + 0x40 + 4 * 8, 1));  // functions that are elsewhere
+    CHECK(refused(names + 0x40 + 4 * 8, Console::kInfo - 0x400 + 1) && refused(Console::kInfo + 0x24, 0xFFFFFFF0) && refused(Console::kInfo + 0x30, 0x20000));
+    Bytes small(0x40);
+    CHECK(put_adapter_driver(small).empty() && put_adapter_driver({}).empty());
+}
+
+void adapter_driver_code() {
+    Console c;
+    for (const unsigned lba : {8u, 10u, kSectors - 1})
+        c.s.file->write(lba, 1, pattern(lba));
+    CHECK(put_adapter_driver(c.ram->bytes()).size() == 1);
+    const auto error = [](unsigned n) { return 0x803D0000u | n; };
+    CHECK(c.call(Console::kInfoOf, Console::kBuffer) == error(7));
+    CHECK(c.call(Console::kStart) == 0);
+    CHECK(c.call(Console::kInfoOf, Console::kBuffer) == 0);
+    const Bytes info = c.buffer(64);
+    CHECK(rd32(info, 0) == 2 && rd32(info, 4) == 0 && rd32(info, 8) == kSectors * 512 && rd32(info, 12) == 0 && rd32(info, 24) == 512);
+    // Reads, to memory at any word
+    CHECK(c.call(Console::kRead, 0, Console::kBuffer + 4, 5) == 0);
+    for (unsigned i = 0; i < 5; i++)
+        CHECK(c.buffer(512, Console::kBuffer + 4 + 512 * i) == pattern(i));
+    CHECK(c.call(Console::kRead, kSectors - 1, Console::kBuffer, 1) == 0 && c.buffer(512) == pattern(kSectors - 1));
+    // Writes: one, several, and zeros
+    const Bytes mine = pattern(77), other = pattern(78);
+    std::copy(mine.begin(), mine.end(), c.ram->bytes().begin() + Console::kBuffer);
+    std::copy(other.begin(), other.end(), c.ram->bytes().begin() + Console::kBuffer + 512);
+    CHECK(c.call(Console::kWrite, 9, Console::kBuffer, 1) == 0 && sector_of(*c.s.file, 9) == mine && sector_of(*c.s.file, 10) == pattern(10));
+    CHECK(c.call(Console::kWrite, 3, Console::kBuffer, 2) == 0 && sector_of(*c.s.file, 3) == mine && sector_of(*c.s.file, 4) == other);
+    CHECK(c.call(Console::kZero, 5, 3) == 0 && sector_of(*c.s.file, 5) == Bytes(512) && sector_of(*c.s.file, 7) == Bytes(512));
+    CHECK(sector_of(*c.s.file, 2) == pattern(2) && sector_of(*c.s.file, 8) == pattern(8));
+    CHECK(c.call(Console::kRead, 7, Console::kBuffer, 2) == 0 && c.buffer(512) == Bytes(512) && c.buffer(512, Console::kBuffer + 512) == pattern(8));
+    CHECK(c.call(Console::kFormat, 1) == 0 && c.call(Console::kFormat, 2) == error(1) && c.call(Console::kMediaId, Console::kBuffer) == 0);
+    // What it does not do
+    CHECK(c.call(Console::kRead, kSectors, Console::kBuffer, 1) == error(1) && c.call(Console::kWrite, kSectors - 1, Console::kBuffer, 2) == error(1));
+    CHECK(c.call(Console::kRead, 0, 0, 1) == error(1) && c.call(Console::kRead, 0, Console::kBuffer, 0) == error(1));
+    CHECK(c.call(Console::kWrite, 0, Console::kBuffer + 2, 1) == error(2));
+    // The console slept: the card lost its supply, and the module's own code says so.
+    CHECK(c.call(Console::kThere) == 0);
+    c.s.host->set_power(false);
+    c.s.host->set_power(true);
+    c.put(Console::kData + 8, {0});
+    CHECK(c.call(Console::kThere) == 0 && c.call(Console::kRead, 1, Console::kBuffer, 1) == 0 && c.buffer(512) == pattern(1));
+    // It is gone
+    c.s.host->set_power(false);
+    CHECK(c.call(Console::kRead, 1, Console::kBuffer, 1) == error(0x23) && c.call(Console::kWrite, 1, Console::kBuffer, 1) == error(0x24));
+    CHECK(c.call(Console::kThere) == error(9) && c.call(Console::kStart) == error(0x21) && c.call(Console::kInfoOf, Console::kBuffer) == error(7));
+    c.put(Console::kIn, {0});
+    CHECK(c.call(Console::kThere) == error(9));
+    // Cards that answer sooner and later
+    for (const unsigned after : {2u, 25u, 45u, 64u}) {
+        Console slow(2048);
+        slow.s.adapter.card.answers_after = after;
+        CHECK(put_adapter_driver(slow.ram->bytes()).size() == 1 && slow.call(Console::kStart) == 0);
+        CHECK(slow.call(Console::kInfoOf, Console::kBuffer) == 0 && rd32(slow.buffer(64), 8) == 2048 * 512);
+        CHECK(slow.call(Console::kRead, 3, Console::kBuffer, 1) == 0 && slow.buffer(512) == pattern(3));
+        CHECK(slow.call(Console::kWrite, 1000, Console::kBuffer, 1) == 0 && sector_of(*slow.s.file, 1000) == pattern(3));
+    }
+}
+
 // The same through the machine: its slot, its clocks and its processors' bus.
 void adapter_in_the_machine() {
     VitaMachine m;
@@ -645,4 +812,7 @@ void register_sd_adapter_tests(std::map<std::string, std::function<void()>>& tes
     tests["adapter_straight"] = adapter_straight;
     tests["adapter_driver"] = adapter_driver;
     tests["adapter_in_the_machine"] = adapter_in_the_machine;
+    tests["adapter_driver_source"] = adapter_driver_source;
+    tests["adapter_driver_put"] = adapter_driver_put;
+    tests["adapter_driver_code"] = adapter_driver_code;
 }

@@ -18,6 +18,8 @@ foreach(case
         "--sd-adapter;card.img;--syscon;model"
         "--sd-adapter;card.img;--sd-card;card.img"
         "--sd-wiring;CMD=DATA1"
+        "--sd-driver"
+        "--sd-driver;--sd-card;card.img"
         "--sd-wiring;CMD=CLK;--sd-adapter;card.img"
         "--usb-hub;--network;test;--network-adapter;realtek"
         "--arm-script")

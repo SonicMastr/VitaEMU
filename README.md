@@ -14,11 +14,13 @@ The firmware's own shell, drawn by the emulated GPU. [More pictures](#pictures) 
 
 The firmware boots from the first loader to the home screen, which answers to touch and buttons.
 Its own applications start from there: Settings, Browser, Trophies, Videos, Music, Photos with the
-cameras, Email, Calendar, Content Manager, near. No game or homebrew has been tried yet.
+cameras, Email, Calendar, Content Manager, near. No game has been tried yet, and the
+firmware refuses homebrew, as on any kit that is not activated.
 Sony's consumer firmware for kits ("Which firmware" below) goes through its first setup to its home screen, too;
 Settings, Photos, Music and Trophies were started there.
 
 An ordinary SD card, as a file, can take the place of Sony's memory card (`--sd-card`, "A memory card" below). It is optional.
+There is also a model of such a card on an adapter of wires alone, with a driver for it (`--sd-adapter`, `--sd-driver`).
 
 Content Manager reaches a PC over an emulated USB cable (`--usb`, below): Videos, Music and Photos play
 and show what is there. With `--network` the console has a wired network, and its Browser opens web pages.
@@ -193,7 +195,7 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
              [--network-adapter smsc|realtek] [--usb-hub]]
             [--battery <percent>] [--hdmi <file>] [--scene room]
             [--sd-card <file> | --memory-stick <file> [--memory-card <file>] |
-             --sd-adapter <file> [--sd-wiring <wires>]]
+             --sd-adapter <file> [--sd-driver] [--sd-wiring <wires>]]
 ```
 
 `run` puts the security processor in the state its boot ROM leaves it in (the loader
@@ -262,10 +264,10 @@ reported as information ("stopped beyond what this build models"). Anything else
   The firmware switches HDMI on by itself, at 720p, and sends its sound there. There is no HDCP.
 - `--sd-card <file>` puts an ordinary SD card into the memory card slot; see "A memory card" below. `sd card out` and
   `sd card in` in an `--input` file move it.
-- `--sd-adapter <file>` puts an SD card there on a passive adapter, which is wires, resistors and a diode. It is for
-  whoever wants to write a driver for such an adapter: the console's own finds no card. What the model says, and what
-  about the real controller it only assumes, is in [docs/hardware/sd-adapter.md](docs/hardware/sd-adapter.md).
-  `--sd-wiring` tries other wires.
+- `--sd-adapter <file>` puts an SD card there on a passive adapter, which is wires, resistors and a diode. The console's own
+  driver finds no card. With `--sd-driver` a driver for the adapter takes its place, in memory (3.65), and the console
+  formats and uses the card. No such adapter was built: what the model only assumes about the real controller is in
+  [docs/hardware/sd-adapter.md](docs/hardware/sd-adapter.md). `--sd-wiring` tries other wires.
 - `--scene room` puts a made-up room round the console. Both cameras see it from how the console is held; without it they
   see a test card. A console installed earlier needs `vitaemu-fw console motion` once, for the right calibration of the
   accelerometer: without it a panorama stays at its first picture.
