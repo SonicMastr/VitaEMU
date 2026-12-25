@@ -280,6 +280,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
     };
     // A piece is known once it is over, so the track is taken as it was this long ago.
     constexpr Picoseconds kLongestPiece = 1'000'000'000'000;
+    constexpr Picoseconds kLastPictures = 40'000'000'000;  // more than two of any screen here
     std::size_t step = 0;
     Controls user;
     user.network_adapter = plugs.network_at_first();
@@ -409,6 +410,10 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             on->on_sound = on->on_hdmi_sound = [&](Picoseconds from, ByteSpan samples) { track.add(before + from, samples); };
         if (request.microphone)
             on->microphone = [&](Picoseconds at) { return request.microphone->at(before + at); };
+        // The files get the picture that was on its way last. Kept only near the end, if that is
+        // known: before, nobody asks for it.
+        if (request.picture_file || request.hdmi_file)
+            on->keep_pictures_from = std::max(request.time_limit.value_or(0), before + kLastPictures) - before - kLastPictures;
         on->on_picture = [&] {
             if (request.pace)
                 request.pace(time());

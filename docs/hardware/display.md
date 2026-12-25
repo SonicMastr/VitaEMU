@@ -108,7 +108,9 @@ for a command and 1 for a parameter. It shows what comes over DSI once it is awa
 and on (`0x29`). GPIO 0 pin 0 is its reset. What sets brightness or colour is taken and
 changes nothing; an unknown command stops the run.
 
-`vitaemu run --picture FILE` writes what the panel shows at the end of a run, `--window` shows it.
+`vitaemu run --picture FILE` writes what the panel shows at the end of a run, `--window` shows it. Both are
+copies made as a picture begins. The home screen has two buffers, and draws the next picture into the one just shown
+as soon as its last line is out: in the millisecond before the next one begins, its memory holds half a picture.
 
 ## OLED or LCD
 

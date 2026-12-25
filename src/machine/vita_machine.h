@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -158,7 +159,7 @@ public:
     void attach_hdmi();
     // The cable, which set_controls moves too. std::logic_error if it goes in without attach_hdmi.
     void set_hdmi_cable(bool in);
-    // What the monitor shows, as the memory is now. False: nothing.
+    // What the monitor shows: see keep_pictures_from. False: nothing.
     bool hdmi_picture(Picture& out);
     const char* hdmi_dark() const;  // why nothing, as far as it is the cable's or the transmitter's doing; or null
 
@@ -178,8 +179,11 @@ public:
     // CpNetwork::detached before this machine goes.
     void attach_kit(CpNetwork& network) { network.attached(*cp_, scheduler); }
 
-    // What the panel shows, as the memory is now. False: it is off, or nothing is sent to it.
+    // What the panel shows: see keep_pictures_from. False: it is off, or nothing is sent to it.
     bool picture(Picture& out);
+    // From this time on the two above give the last picture that was sent, as it was then. Before,
+    // they give what its memory holds now: between two pictures the firmware may be drawing there.
+    Picoseconds keep_pictures_from = std::numeric_limits<Picoseconds>::max();
     std::function<void(Picoseconds from, ByteSpan samples)> on_sound;  // AudioPath::on_sound
     std::function<void(Picoseconds from, ByteSpan samples)> on_hdmi_sound;  // while the monitor shows something
     // How strong the sound at the console's own microphone is at a time; none: silence.
@@ -371,6 +375,8 @@ private:
     std::unique_ptr<Kermit> kermit_;
     bool psp_started_ = false;            // its core has been let go at least once
     std::array<std::shared_ptr<IftuHead>, 2> iftu_;
+    bool shown_by(unsigned head, Picture& out);
+    std::array<Picture, 2> sent_;  // the last of each head, if it is kept
     std::shared_ptr<Sgx> gpu_;
     std::array<std::shared_ptr<Dsi>, 2> dsi_;
     std::array<std::shared_ptr<DebugSdio>, 2> debug_sdio_;

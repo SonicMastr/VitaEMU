@@ -378,6 +378,26 @@ void hdmi_in_the_machine() {
     CHECK(m.hdmi_picture(p) && p.pixels == std::vector<std::uint32_t>{0xFF00'002B});
     chip(kMain, 0x18, 0);
     CHECK(m.hdmi_picture(p) && p.pixels == std::vector<std::uint32_t>{0xFF12'3456});
+    // What was sent stays on the monitor when the next picture is drawn over it, if it is to be kept
+    const auto shows = [&](std::uint32_t pixel) { return m.hdmi_picture(p) && p.pixels == std::vector<std::uint32_t>{pixel}; };
+    m.scheduler.advance(17 * kMs);
+    w(armmap::dram, 0xFF65'4321);
+    CHECK(shows(0xFF65'4321));
+    m.keep_pictures_from = m.scheduler.now() + 20 * kMs;
+    m.scheduler.advance(17 * kMs);
+    w(armmap::dram, 0xFF12'3456);
+    CHECK(shows(0xFF12'3456));
+    m.scheduler.advance(20 * kMs);
+    w(armmap::dram, 0xFF65'4321);
+    CHECK(shows(0xFF12'3456));
+    m.scheduler.advance(17 * kMs);
+    CHECK(shows(0xFF65'4321));
+    w(armmap::dram, 0xFF12'3456);
+    w(armmap::iftu0 + 0x12000, 0);
+    m.scheduler.advance(17 * kMs);
+    CHECK(!m.hdmi_picture(p));
+    w(armmap::iftu0 + 0x12000, 1);
+    CHECK(shows(0xFF12'3456));
     // Its sound, by DMA controller 4, and none while it is dark
     unsigned heard = 0;
     m.on_hdmi_sound = [&](Picoseconds, ByteSpan samples) { heard += static_cast<unsigned>(samples.size()); };

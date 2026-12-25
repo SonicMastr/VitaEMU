@@ -362,6 +362,8 @@ void VitaMachine::map_display() {
         dsi_[head]->on_interrupt = [this, head](bool level) { gic_->set_line(kDsiInterrupt[head], level); };
         dsi_[head]->on_fetch = [this, head] {
             iftu_[head]->fetch();
+            if (now() >= keep_pictures_from && !iftu_[head]->picture(sent_[head]))
+                sent_[head] = {};
             if (head == 0)
                 gpu_->frame();
             if (head == 0 && on_picture)
@@ -670,7 +672,7 @@ void VitaMachine::set_hdmi_cable(bool in) {
 const char* VitaMachine::hdmi_dark() const { return hdmi_ ? hdmi_->dark() : "there is no HDMI transmitter"; }
 
 bool VitaMachine::hdmi_picture(Picture& out) {
-    if (hdmi_dark() || !iftu_[1]->picture(out))
+    if (hdmi_dark() || !shown_by(1, out))
         return false;
     const bool limited = hdmi_->limited();
     for (std::uint32_t& pixel : out.pixels) {
@@ -681,7 +683,14 @@ bool VitaMachine::hdmi_picture(Picture& out) {
     return true;
 }
 
-bool VitaMachine::picture(Picture& out) { return oled_->shown() && dsi_[0]->running() && iftu_[0]->picture(out); }
+bool VitaMachine::picture(Picture& out) { return oled_->shown() && dsi_[0]->running() && shown_by(0, out); }
+
+bool VitaMachine::shown_by(unsigned head, Picture& out) {
+    if (sent_[head].pixels.empty())
+        return iftu_[head]->picture(out);
+    out = sent_[head];
+    return true;
+}
 
 void VitaMachine::attach_ernie(ErnieConfig config) { attach_ernie(std::make_unique<ErnieBoard>(std::move(config), cmep.diag)); }
 
