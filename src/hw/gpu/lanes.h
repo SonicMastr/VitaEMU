@@ -45,9 +45,10 @@ private:
 // its upper line, then its lower one.
 inline constexpr unsigned kPiece = 16, kBelow = 8;
 
-// The logarithm and the power of 2, exact for whole powers and else within three of the last
-// place. The C library's own differ from processor to processor; these are sums and products in
-// one order, so that they come out the same everywhere, and eight at a time (log2_eights).
+// The logarithm and the power of 2 of 16-bit floats (32-bit ones: chip_floats.h), exact for whole
+// powers and else within three of the last place. The C library's own differ from processor to
+// processor; these are sums and products in one order, so that they come out the same everywhere,
+// and eight at a time (log2_eights).
 float log2_of(float v);
 float exp2_of(float v);
 

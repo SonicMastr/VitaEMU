@@ -4,6 +4,7 @@
 #include <cstring>
 #include <random>
 
+#include "hw/gpu/chip_floats.h"
 #include "hw/gpu/lanes.h"
 #include "hw/gpu/usse.h"
 #include "gpu_world.h"
@@ -113,6 +114,11 @@ void gpu_usse_slopes() {
         const float first = static_cast<float>(n & ~9u);
         CHECK(lab.machine.output[0][n] == bits(2 * first + 1) && lab.machine.output[2][n] == bits(16 * first + 64));
     }
+    // The chip's difference, which a PC has as 0x40077342
+    lab.machine.primary[0][0] = 0xBF80'003C, lab.machine.primary[0][1] = 0x3F8E'E647;
+    lab.machine.run(decoded, lab.uniforms, {}, 64);
+    CHECK(lab.machine.output[0][0] == 0x4007'7341);
+    lab.machine.primary[0][0] = 0, lab.machine.primary[0][1] = bits(1.0f);
     // Of vertices, four that follow each other are such a group; what one lacks is no slope
     lab.machine.run(decoded, lab.uniforms, {}, 62, nullptr, false);
     for (unsigned n = 0; n < 62; n++) {
@@ -339,6 +345,8 @@ void gpu_usse_special_values() {
         i.target.bank = Bank::Output;
         i.source[0].bank = i.source[1].bank = i.source[2].bank = Bank::Primary;
         i.source[1].reg = 1, i.source[2].reg = 2;
+        if (operation == Operation::Dot)  // a * b + b * a
+            i.channels = 2, i.source[0].swizzle = i.source[1].swizzle = {0, 1, 2, 3};
         program.instructions = {i};
         machine->primary[0].fill(a), machine->primary[1].fill(b), machine->primary[2].fill(a);
         std::uint32_t given[2];
@@ -364,6 +372,11 @@ void gpu_usse_special_values() {
         CHECK(result(Operation::Log2, t.in, 0, false) == t.log2 && result(Operation::Exp2, t.in, 0, false) == t.exp2);
         CHECK(result(Operation::Fraction, t.in, t.in, false) == t.fraction && result(Operation::Move, t.in, 0, false) == t.in);
     }
+    // What a dev kit gives for these, in all of which a PC's last bits are others
+    CHECK(result(Operation::Mul, 0x3F80'2110, 0x4060'6A71, false) == 0x4060'A469 && result(Operation::Add, 0x3F80'003C, 0x3F8E'E647, false) == 0x4007'7341);
+    CHECK(result(Operation::Mad, 0x3F80'020E, 0x3F93'26D4, false) == 0x4009'959F && result(Operation::Dot, 0x3F80'2110, 0x4060'6A71, false) == 0x40E0'A469);
+    CHECK(result(Operation::Reciprocal, 0x3F80'067D, 0, false) == 0x3F7F'F306 && result(Operation::ReciprocalRoot, 0x3F80'003C, 0, false) == 0x3F7F'FFC3);
+    CHECK(result(Operation::Log2, 0x3F80'003C, 0, false) == 0x3732'0000 && result(Operation::Exp2, 0x3F80'003C, 0, false) == 0x4000'0029);
     CHECK(result(Operation::Reciprocal, 0x7F7F'FFFF, 0, false) == 0 && result(Operation::Exp2, 0x477F'E000, 0, false) == kMost);
     CHECK(result(Operation::Mul, 0x3F7F'FFFF, 0x0080'0000, false) == 0 && result(Operation::Mul, 0x3F7F'FFFF, 0x8080'0000, false) == 0x8000'0000);
     CHECK(result(Operation::Mul, 0, kMost, false) == kNone && result(Operation::Add, kMost, kLeast, false) == kNone);
@@ -409,6 +422,162 @@ void gpu_usse_which_core() {
     lab.uniforms[16] = 0x1234, lab.uniforms[17] = ~0u;
     lab.machine.run(program, lab.uniforms, {}, 1, &view, false);
     CHECK(lab.uniforms[17] == 0);
+}
+
+// Sums, products and functions of 32-bit floats: hashes of what a dev kit's shaders gave for the same
+// numbers, by programs of our own, for one number at a time and for eight. Of the products and sums
+// that is every fourth of 65,536 answers to each of five sets of numbers.
+VITAEMU_AVX2 void eight_floats(char which, const float* const in[8], unsigned pairs, float* out, std::size_t count) {
+#if VITAEMU_EIGHTS
+    using namespace chip;
+    for (std::size_t n = 0; n < count; n += 8) {
+        __m256 v[8]{};
+        for (unsigned k = 0; k < 8; k++)
+            if (in[k])
+                v[k] = _mm256_loadu_ps(in[k] + n);
+        const __m256 r = which == '*'   ? eights::product(v[0], v[4])
+                         : which == '+' ? eights::sum(v[0], v[4])
+                         : which == '.' ? eights::sum_of_products(v, v + 4, pairs)
+                         : which == '1' ? eights::reciprocal(v[0])
+                         : which == 'r' ? eights::reciprocal_root(v[0])
+                         : which == 'l' ? eights::log2(v[0])
+                                        : eights::exp2(v[0]);
+        _mm256_storeu_ps(out + n, r);
+    }
+    _mm256_zeroupper();
+#endif
+}
+
+void gpu_shader_floats() {
+    constexpr std::uint32_t kOdd[32] = {0,           0x8000'0000, 1,           0x8000'0001, 0x007F'FFFF, 0x807F'FFFF, 0x0080'0000, 0x8080'0000, 0x3F80'0000, 0xBF80'0000, 0x3F80'0001,
+                                        0x3F7F'FFFF, 0x4000'0000, 0x4040'0000, 0x3DCC'CCCD, 0x3380'0000, 0x387F'C000, 0x3300'0000, 0x477F'E000, 0x4780'0000, 0x7F7F'FFFF, 0xFF7F'FFFF,
+                                        0x7F80'0000, 0xFF80'0000, 0x7FC0'0000, 0xFFC0'0000, 0x7FC1'2345, 0x7F81'2345, 0xFF81'2345, 0x7FFF'FFFF, 0xFFFF'FFFF, 0x4B80'0001};
+    constexpr unsigned kCount = 65536 / 4;
+    using Numbers = std::vector<float>;
+    std::vector<std::array<Numbers, 8>> sets(5);
+    std::uint32_t seed = 4711;
+    const auto next = [&] {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        return seed ^= seed << 5;
+    };
+    for (unsigned set = 0; set < 5; set++)
+        for (Numbers& numbers : sets[set])
+            for (unsigned n = 0; n < 65536; n++) {
+                const std::uint32_t v = next(), spread = std::array{0u, 2u, 6u, 14u, 3u}[set];
+                const std::uint32_t is = set ? (set == 4 ? 0 : v & 0x8000'0000) | (127 - spread + next() % (2 * spread + 1)) << 23 | (v & 0x7F'FFFF) : kOdd[v >> 8 & 31];
+                if (n % 4 == 0)
+                    numbers.push_back(std::bit_cast<float>(is));
+            }
+
+    const auto one = [](char which, const float* a, const float* b, unsigned pairs) {
+        return which == '*'   ? chip::product(*a, *b)
+               : which == '+' ? chip::sum(*a, *b)
+               : which == '.' ? chip::sum_of_products(a, b, pairs)
+               : which == '1' ? chip::reciprocal(*a)
+               : which == 'r' ? chip::reciprocal_root(*a)
+               : which == 'l' ? chip::log2(*a)
+                              : chip::exp2(*a);
+    };
+    const auto run = [&](bool eight, char which, const float* const in[8], unsigned pairs, std::size_t count) {
+        Numbers out(count);
+        if (eight) {
+            const FlushDenormals flush;
+            eight_floats(which, in, pairs, out.data(), count);
+        } else {
+            for (std::size_t n = 0; n < count; n++) {
+                float v[8]{};
+                for (unsigned k = 0; k < 8; k++)
+                    v[k] = in[k] ? in[k][n] : 0.0f;
+                out[n] = one(which, v, v + 4, pairs);
+            }
+        }
+        return out;
+    };
+    const auto hash = [](std::uint64_t& all, const Numbers& numbers) {
+        for (const float v : numbers)
+            all = (all ^ bits(v)) * 0x100'0000'01B3;
+    };
+    constexpr std::uint64_t kEmpty = 0xCBF2'9CE4'8422'2325;
+    allow_eights(true);
+    for (const bool eight : {false, true}) {
+        if (eight && !eights())
+            break;
+        // The numbers of a set are a to h.
+        const auto of_all = [&](char which, std::array<int, 8> places, unsigned pairs = 0) {
+            std::uint64_t all = kEmpty;
+            for (auto& set : sets) {
+                Numbers sizes = set[0];
+                for (float& v : sizes)
+                    v = std::bit_cast<float>(bits(v) & 0x7FFF'FFFF);
+                const float* in[8]{};
+                for (unsigned k = 0; k < 8; k++)
+                    in[k] = places[k] < 0 ? nullptr : places[k] == 8 ? sizes.data() : set[static_cast<std::size_t>(places[k])].data();
+                hash(all, run(eight, which, in, pairs, kCount));
+            }
+            return all;
+        };
+        CHECK(of_all('*', {0, -1, -1, -1, 1, -1, -1, -1}) == 0x1556'6B36'17BF'7F56);
+        CHECK(of_all('+', {0, -1, -1, -1, 1, -1, -1, -1}) == 0xC502'BAE4'7AD0'8B00);
+        CHECK(of_all('.', {0, 2, -1, -1, 1, 3, -1, -1}, 3) == 0x083C'04EB'76AF'CD11);  // a * b + c * d + 0 * 0
+        CHECK(of_all('.', {0, 1, -1, -1, 2, 3, -1, -1}, 3) == 0x6C72'BE78'26BA'2C31);
+        CHECK(of_all('.', {0, 1, 2, -1, 3, 4, 5, -1}, 3) == 0xD9FC'F329'061F'5C4E);
+        CHECK(of_all('.', {0, 1, 2, 3, 4, 5, 6, 7}, 4) == 0xC075'FFD9'1467'E33B);
+        CHECK(of_all('1', {0, -1, -1, -1, -1, -1, -1, -1}) == 0xCF68'1033'9F17'CDDC);
+        CHECK(of_all('r', {8, -1, -1, -1, -1, -1, -1, -1}) == 0x6F74'692F'45CD'F940);
+        CHECK(of_all('l', {8, -1, -1, -1, -1, -1, -1, -1}) == 0x0885'A343'CF47'FB59);
+        CHECK(of_all('e', {1, -1, -1, -1, -1, -1, -1, -1}) == 0x495D'A0F7'44F8'1771);
+        // A product and a third number are a sum of the product
+        std::uint64_t all = kEmpty;
+        for (auto& set : sets) {
+            const float* const factors[8] = {set[0].data(), nullptr, nullptr, nullptr, set[1].data()};
+            const Numbers products = run(eight, '*', factors, 0, kCount);
+            const float* const summands[8] = {products.data(), nullptr, nullptr, nullptr, set[2].data()};
+            hash(all, run(eight, '+', summands, 0, kCount));
+        }
+        CHECK(all == 0x6485'8CDE'A154'8BF0);
+
+        // The functions at places side by side: every 16th that a float has from 1 to 2, or to 4,
+        // and every 16th of 1,048,576 steps from a start
+        const auto places = [&](char which, std::uint64_t& sum_of_all, std::size_t count, auto&& place) {
+            Numbers in(count);
+            for (std::size_t n = 0; n < count; n++)
+                in[n] = place(n);
+            const float* const from[8] = {in.data()};
+            hash(sum_of_all, run(eight, which, from, 0, count));
+        };
+        std::uint64_t reciprocals = kEmpty, roots = kEmpty, logarithms = kEmpty, powers = kEmpty;
+        const auto dense = [](std::size_t n) { return std::bit_cast<float>(0x3F80'0000 + 16 * static_cast<std::uint32_t>(n)); };
+        places('1', reciprocals, 1u << 19, dense);
+        places('r', roots, 1u << 20, dense);
+        const auto steps = [&](char which, std::uint64_t& to, float start, float step) { places(which, to, 65536, [&](std::size_t n) { return start + step * static_cast<float>(16 * n); }); };
+        for (const auto& [start, step] : {std::pair{1.0f, 0x1p-20f}, {0.5f, 0x1p-21f}, {4.0f, 0x1p-18f}, {1.3125f, 0x1p-23f}, {0.9375f, 0x1p-24f}})
+            steps('l', logarithms, start, step);
+        for (const auto& [start, step] : {std::pair{0.0f, 0x1p-20f}, {-1.0f, 0x1p-20f}, {5.0f, 0x1p-20f}, {0.5f, 0x1p-24f}, {0.0f, 0x1p-30f}, {-160.0f, 0x1p-11f}})
+            steps('e', powers, start, step);
+        CHECK(reciprocals == 0xB3B6'48E3'E788'C1FF);
+        CHECK(roots == 0x437D'6E09'0BB7'BFAE);
+        CHECK(logarithms == 0x506F'94D1'9B58'D2DB);
+        CHECK(powers == 0x2A4B'E726'1849'1AC4);
+    }
+    // Eight at a time give what one gives, of anything at all
+    if (eights()) {
+        std::mt19937 random(11);
+        const auto any = [&] { return std::bit_cast<float>(random() % 8 ? static_cast<std::uint32_t>(random()) : kOdd[random() % 32]); };
+        const auto near = [&] { return std::bit_cast<float>((static_cast<std::uint32_t>(random()) & 0x807F'FFFF) | (120 + static_cast<std::uint32_t>(random() % 16)) << 23); };
+        std::array<Numbers, 8> in;
+        const float* from[8];
+        for (unsigned k = 0; k < 8; k++) {
+            for (unsigned n = 0; n < 65536; n++)
+                in[k].push_back(n % 16 < 8 ? any() : near());
+            from[k] = in[k].data();
+        }
+        for (const char which : {'*', '+', '.', '1', 'r', 'l', 'e'})
+            for (const unsigned pairs : {2u, 3u, 4u}) {
+                const Numbers a = run(false, which, from, pairs, 65536), b = run(true, which, from, pairs, 65536);
+                CHECK(std::memcmp(a.data(), b.data(), a.size() * 4) == 0);
+            }
+    }
 }
 
 // The logarithm and the power of 2: close to what 64 bits give, exact where that is a whole number.
@@ -692,8 +861,9 @@ void gpu_usse_functions() {
         lab.run({op(0x06, {{41, which}, {37, modifier}, {35, channel}, {32, 1}, {30, kPrimary}, {0, 1}})}, {bits(a), bits(b)});
         return std::bit_cast<float>(lab.out(0));
     };
-    CHECK(of(0, 0, 0, 4.0f, 9.0f) == 0.25f && of(1, 0, 0, 4.0f, 9.0f) == 0.5f && of(2, 0, 0, 4.0f, 9.0f) == 2.0f && of(3, 0, 0, 4.0f, 9.0f) == 16.0f);
-    CHECK(of(3, 0, 1, 4.0f, 3.0f) == 8.0f && of(3, 1, 0, 2.0f, 0.0f) == 0.25f && of(2, 2, 0, -8.0f, 0.0f) == 3.0f);
+    CHECK(of(0, 0, 0, 4.0f, 9.0f) == 0.25f && of(1, 0, 0, 4.0f, 9.0f) == 0.5f && of(3, 0, 0, 4.0f, 9.0f) == 16.0f);
+    CHECK(of(3, 0, 1, 4.0f, 3.0f) == 8.0f && of(3, 1, 0, 2.0f, 0.0f) == 0.25f && of(3, 0, 0, 0.0f, 0.0f) == 1.0f);
+    CHECK(bits(of(2, 0, 0, 4.0f, 9.0f)) == 0x4000'0001 && bits(of(2, 2, 0, -8.0f, 0.0f)) == 0x4040'0001 && of(2, 0, 0, 1.0f, 0.0f) == 0.0f);  // the chip's logarithms of 4 and 8 are a step off
     // The same value for two halves
     lab.run({op(0x06, {{53, 1}, {32, 1}, {30, kPrimary}, {0, 3}})}, {bits(4.0f)});
     CHECK(lab.out(0) == 0x3400'3400);
@@ -1496,6 +1666,7 @@ void register_usse_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["gpu_usse_powers"] = gpu_usse_powers;
     tests["gpu_lanes"] = gpu_lanes;
     tests["gpu_usse_functions"] = gpu_usse_functions;
+    tests["gpu_shader_floats"] = gpu_shader_floats;
     tests["gpu_usse_repeats"] = gpu_usse_repeats;
     tests["gpu_usse_pairs"] = gpu_usse_pairs;
     tests["gpu_usse_branches"] = gpu_usse_branches;

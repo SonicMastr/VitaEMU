@@ -282,9 +282,8 @@ void ram_gate_waits() {
 }
 
 // Triangles of all sizes and kinds, over and through each other: the same bits however many
-// threads draw them, with and without AVX2, and as they were when each two lines of each
-// triangle were still shaded on their own.
-constexpr std::uint64_t kSameAsEver = 0x2AA2'B668'A0CB'9523;
+// threads draw them, with and without AVX2, and in every version that means to change none.
+constexpr std::uint64_t kSameAsEver = 0xAB82'A229'9C83'9297;
 void gpu_picture_same_every_way() {
     const auto drawn = [](unsigned seed, unsigned workers, bool allowed) {
         allow_eights(allowed);

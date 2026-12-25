@@ -1,5 +1,6 @@
 #include "hw/gpu/usse.h"
 
+#include "hw/gpu/chip_floats.h"
 #include "hw/gpu/lanes.h"
 
 #include <algorithm>
@@ -952,7 +953,21 @@ float larger_of(float a, float b) {
 // What works on floats: gives its results, and does not store them yet.
 void UsseMachine::compute(const UsseInstruction& op) {
     const unsigned lanes = lanes_;
+    const bool chip = op.from == UsseFormat::F32;  // 16-bit floats are worked out in full, and rounded
     alignas(32) Values a, b, c;
+    if (op.operation == Operation::Dot && chip) {
+        std::array<Values, 4> x, y;
+        for (unsigned channel = 0; channel < op.channels; channel++) {
+            load(op.source[0], op.from, channel, x[channel].data());
+            load(op.source[1], op.from, channel, y[channel].data());
+        }
+        for (unsigned n = 0; n < lanes; n++) {
+            const float p[4] = {x[0][n], x[1][n], x[2][n], x[3][n]}, q[4] = {y[0][n], y[1][n], y[2][n], y[3][n]};
+            c[n] = chip::sum_of_products(p, q, op.channels);
+        }
+        result_.fill(c);
+        return;
+    }
     if (op.operation == Operation::Dot) {
         c.fill(0.0f);
         for (unsigned channel = 0; channel < op.channels; channel++) {
@@ -977,22 +992,22 @@ void UsseMachine::compute(const UsseInstruction& op) {
             operand(1, b);
             operand(2, c);
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(a[n] * b[n] + c[n]);
+                out[n] = chip ? chip::sum(chip::product(a[n], b[n]), c[n]) : settled(a[n] * b[n] + c[n]);
             break;
         case Operation::Mul:
             operand(1, b);
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(a[n] * b[n]);
+                out[n] = chip ? chip::product(a[n], b[n]) : settled(a[n] * b[n]);
             break;
         case Operation::Add:
             operand(1, b);
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(a[n] + b[n]);
+                out[n] = chip ? chip::sum(a[n], b[n]) : settled(a[n] + b[n]);
             break;
         case Operation::Fraction:
             operand(1, b);
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(a[n] - std::floor(flushed(b[n])));
+                out[n] = chip ? chip::sum(a[n], -std::floor(flushed(b[n]))) : settled(a[n] - std::floor(flushed(b[n])));
             break;
         case Operation::Min:
             operand(1, b);
@@ -1010,25 +1025,25 @@ void UsseMachine::compute(const UsseInstruction& op) {
             const unsigned across = 1, down = neighbours_ ? kBelow : 2, step = op.operation == Operation::SlopeX ? across : down;
             for (unsigned n = 0; n < lanes; n++) {
                 const unsigned first = n & ~(across | down);
-                out[n] = first + step < lanes_ ? settled(a[first + step] - a[first]) : 0.0f;
+                out[n] = first + step >= lanes_ ? 0.0f : chip ? chip::sum(a[first + step], -a[first]) : settled(a[first + step] - a[first]);
             }
             break;
         }
         case Operation::Reciprocal:
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(1.0f / a[n]);
+                out[n] = chip ? chip::reciprocal(a[n]) : settled(1.0f / a[n]);
             break;
         case Operation::ReciprocalRoot:
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(1.0f / std::sqrt(flushed(a[n])));  // the library's, where it is not an instruction, sees what is smaller
+                out[n] = chip ? chip::reciprocal_root(a[n]) : settled(1.0f / std::sqrt(flushed(a[n])));  // the library's, where it is not an instruction, sees what is smaller
             break;
         case Operation::Log2:
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(log2_of(a[n]));
+                out[n] = chip ? chip::log2(a[n]) : settled(log2_of(a[n]));
             break;
         case Operation::Exp2:
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(exp2_of(a[n]));
+                out[n] = chip ? chip::exp2(a[n]) : settled(exp2_of(a[n]));
             break;
         case Operation::Choose:
             operand(1, b);

@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstddef>
 
+#include "hw/gpu/chip_floats.h"
 #include "hw/gpu/lanes.h"
 #include "hw/gpu/usse.h"
 
@@ -42,6 +43,27 @@ VITAEMU_AVX2 VITAEMU_ALWAYS void put(std::uint32_t* to, __m256i words, const std
     if (active)
         words = _mm256_blendv_epi8(_mm256_loadu_si256(at), words, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(active + lane)));
     _mm256_storeu_si256(at, words);
+}
+
+// What the chip makes of 32-bit floats; 16-bit ones are worked out in full (work), and rounded.
+template <Operation kOf>
+VITAEMU_AVX2 VITAEMU_ALWAYS __m256 chip_work(__m256 a, __m256 b, __m256 c) {
+    if constexpr (kOf == Operation::Mad)
+        return chip::eights::sum(chip::eights::product(a, b), c);
+    else if constexpr (kOf == Operation::Mul)
+        return chip::eights::product(a, b);
+    else if constexpr (kOf == Operation::Add)
+        return chip::eights::sum(a, b);
+    else if constexpr (kOf == Operation::Fraction)
+        return chip::eights::sum(a, _mm256_xor_ps(_mm256_floor_ps(b), _mm256_set1_ps(-0.0f)));
+    else if constexpr (kOf == Operation::Reciprocal)
+        return chip::eights::reciprocal(a);
+    else if constexpr (kOf == Operation::ReciprocalRoot)
+        return chip::eights::reciprocal_root(a);
+    else if constexpr (kOf == Operation::Log2)
+        return chip::eights::log2(a);
+    else
+        return chip::eights::exp2(a);
 }
 
 template <Operation kOf>
@@ -96,12 +118,17 @@ constexpr unsigned sources_of(Operation operation) {
 template <Operation kOf>
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256i halves(__m256 value) { return _mm256_cvtepu16_epi32(lanes::shader_halves<kOf == Operation::Choose>(value)); }
 
-template <Operation kOf>
+template <Operation kOf, bool kChip>
 VITAEMU_AVX2 void arithmetic(std::byte* machine, const UsseEights& op, const std::uint32_t* active, unsigned lanes) {
     const From* const from = op.from.data();
     for (std::size_t lane = 0; lane < lanes; lane += 8) {
         __m256 result[4];
-        if constexpr (kOf == Operation::Dot) {
+        if constexpr (kOf == Operation::Dot && kChip) {
+            __m256 a[4], b[4];
+            for (unsigned c = 0; c < op.computed; c++)
+                a[c] = fetch(machine, from[3 * c], lane), b[c] = fetch(machine, from[3 * c + 1], lane);
+            result[0] = chip::eights::sum_of_products(a, b, op.computed);
+        } else if constexpr (kOf == Operation::Dot) {
             __m256 sum = _mm256_setzero_ps();
             for (unsigned c = 0; c < op.computed; c++)
                 sum = _mm256_add_ps(sum, _mm256_mul_ps(fetch(machine, from[3 * c], lane), fetch(machine, from[3 * c + 1], lane)));
@@ -110,7 +137,10 @@ VITAEMU_AVX2 void arithmetic(std::byte* machine, const UsseEights& op, const std
             for (unsigned c = 0; c < op.computed; c++) {
                 const __m256 a = fetch(machine, from[3 * c], lane);
                 const __m256 b = sources_of(kOf) > 1 ? fetch(machine, from[3 * c + 1], lane) : a, d = sources_of(kOf) > 2 ? fetch(machine, from[3 * c + 2], lane) : a;
-                result[c] = work<kOf>(a, b, d);
+                if constexpr (kChip)
+                    result[c] = chip_work<kOf>(a, b, d);
+                else
+                    result[c] = work<kOf>(a, b, d);
             }
         }
         for (unsigned n = 0; n < op.stored; n++) {
@@ -292,42 +322,46 @@ VITAEMU_AVX2 void blend_bytes(std::byte* machine, const UsseEights& op, const st
     _mm256_zeroupper();
 }
 
-// The kernels for floats: channel by channel, and two channels of 16-bit floats at once.
+// The kernels for floats: channel by channel, with 32-bit ones the chip's way, and two channels of
+// 16-bit floats at once.
 struct Kernels {
     UsseEights::Kernel each = nullptr, twos = nullptr;
 };
-template <Operation kOf>
-constexpr Kernels kernels() {
-    return {arithmetic<kOf>, arithmetic_twos<kOf>};
+template <Operation kOf, bool kTwos = false>
+constexpr Kernels kernels(bool chip) {
+    if constexpr (kTwos)
+        return {chip ? arithmetic<kOf, true> : arithmetic<kOf, false>, arithmetic_twos<kOf>};
+    else
+        return {chip ? arithmetic<kOf, true> : arithmetic<kOf, false>, nullptr};
 }
-Kernels kernels_of(Operation operation) {
+Kernels kernels_of(Operation operation, bool chip) {
     switch (operation) {
     case Operation::Mul:
-        return kernels<Operation::Mul>();
+        return kernels<Operation::Mul, true>(chip);
     case Operation::Add:
-        return kernels<Operation::Add>();
+        return kernels<Operation::Add, true>(chip);
     case Operation::Fraction:
-        return kernels<Operation::Fraction>();
-    case Operation::Min:
-        return kernels<Operation::Min>();
-    case Operation::Max:
-        return kernels<Operation::Max>();
+        return kernels<Operation::Fraction, true>(chip);
     case Operation::Mad:
-        return kernels<Operation::Mad>();
+        return kernels<Operation::Mad, true>(chip);
+    case Operation::Min:  // these have nothing to round
+        return kernels<Operation::Min, true>(false);
+    case Operation::Max:
+        return kernels<Operation::Max, true>(false);
     case Operation::Move:
-        return kernels<Operation::Move>();
+        return kernels<Operation::Move, true>(false);
     case Operation::Choose:
-        return kernels<Operation::Choose>();
+        return kernels<Operation::Choose, true>(false);
     case Operation::Dot:
-        return {arithmetic<Operation::Dot>, nullptr};
+        return kernels<Operation::Dot>(chip);
     case Operation::Reciprocal:
-        return {arithmetic<Operation::Reciprocal>, nullptr};
+        return kernels<Operation::Reciprocal>(chip);
     case Operation::ReciprocalRoot:
-        return {arithmetic<Operation::ReciprocalRoot>, nullptr};
+        return kernels<Operation::ReciprocalRoot>(chip);
     case Operation::Log2:
-        return {arithmetic<Operation::Log2>, nullptr};
+        return kernels<Operation::Log2>(chip);
     case Operation::Exp2:
-        return {arithmetic<Operation::Exp2>, nullptr};
+        return kernels<Operation::Exp2>(chip);
     default:
         return {};
     }
@@ -452,7 +486,7 @@ bool UsseMachine::look_up(UsseProgram& program, std::size_t number, UsseEights& 
     if (op.operation == Operation::Choose)
         return false;
     const Operation operation = packs ? Operation::Move : op.moves_halves() ? Operation::Choose : op.operation;
-    const Kernels kernels = kernels_of(operation);
+    const Kernels kernels = kernels_of(operation, op.from == UsseFormat::F32);
     const unsigned sources = sources_of(operation);
     const bool to_bytes = packs && op.to == UsseFormat::U8 && op.target.bank != Bank::Internal;
     if (!kernels.each || (!to_bytes && !is_float(op.to)))
@@ -670,7 +704,7 @@ void UsseMachine::find_results(UsseProgram& program, [[maybe_unused]] bool leave
         if (copy.kernel == bitwise<Operation::Or>)
             stays &= !b.step && !b.flip && program.sames[(b.at - place(measure.same_)) / sizeof measure.same_[0]] == UsseProgram::Same{false, 0};
         else
-            stays &= (copy.kernel == arithmetic<Operation::Move> || copy.kernel == arithmetic<Operation::Choose>) && copy.to[0].half == 0 && !a.half && a.keep == ~0u && !a.flip;
+            stays &= (copy.kernel == arithmetic<Operation::Move, false> || copy.kernel == arithmetic<Operation::Choose, false>) && copy.to[0].half == 0 && !a.half && a.keep == ~0u && !a.flip;
         for (std::size_t n = last + 1; stays && n < steps.size(); n++) {
             each_source(steps[n], [&](const From& f) { stays &= !(f.step && f.at == own); });
             for (unsigned k = 0; k < steps[n].stored; k++)

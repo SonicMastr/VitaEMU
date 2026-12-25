@@ -497,8 +497,9 @@ A program runs for up to 64 vertices or pixels (lanes) at once.
   corners, the depth test and the samples' mean (`lanes.cpp`).
 - What follows from constants alone is worked out once for each draw (`UsseMachine::settle`). A
   program that gives one colour does not run at all.
-- `log2` and `exp2` are our own, sums and products in one order: the C library's differ in the
-  last place from processor to processor.
+- Sums, products and functions of 32-bit floats are the chip's own, see below. Of 16-bit floats `log2`
+  and `exp2` are series of ours, sums and products in one order: the C library's differ in the last
+  place from processor to processor.
 - 32-bit floats smaller than a normal number are 0, given or taken; a move hands them on. A result
   that is not a number is always `0x7FFFFFFF`. The smaller and the larger of two know -0 from 0; if
   one is not a number they are the other.
@@ -514,9 +515,36 @@ A program runs for up to 64 vertices or pixels (lanes) at once.
 - Not so for what a texture or the corners give: there what is too large is infinite, and what is not
   a number is `0x7FFF` without a sign.
 
+### What a shader makes of 32-bit floats
+
+The chip's sums, products and functions are not the nearest floats that a PC gives. They follow
+simple rules, which `src/hw/gpu/chip_floats.h` has for one number and for eight at a time; with them
+some 38 million results of a dev kit are the same to the bit.
+
+- **Sum.** Both mantissas get one bit more, the smaller number is moved to the larger one's exponent and
+  what falls off is lost. The rest is added exactly and cut to 24 bits, not rounded.
+- **Product.** The rows of the multiplier are not added in full: each row, one for each bit of the first
+  factor's low 18, is rounded to a multiple of 2^18 by itself. Their sum is rounded as if the product
+  of the mantissas were below 2; if it is above, the one bit too many is cut. So `a * b` and `b * a`
+  can differ.
+- **Multiply and add** is such a product and then such a sum.
+- **Dot product.** Two to four products with four bits more each, moved to the largest one's exponent,
+  added exactly and cut once.
+- **Reciprocal, reciprocal root, `log2`, `exp2`.** Parabolas from tables: 128 pieces of 1 to 2 for the
+  reciprocal, 64 each of 1 to 2 and of 2 to 4 for the root, 64 for the other two. The square is that of
+  the place in the piece without its two lowest bits. All coefficients are whole numbers, and each
+  result is rounded once. The reciprocal of a power of two is exact, so is the root of a power of four,
+  but `log2(4)` is `0x40000001`.
+- `log2` of numbers below 1, and `exp2` of numbers below 0, are made by turning all bits round, without
+  adding one: so they are a step off where a whole number would be exact, but for `exp2` of a negative
+  power of two.
+- A division, a square root, a sine are programs of the compiler's, made of these.
+
+`gpu_shader_floats` holds hashes of what the dev kit gave.
+
 ## What was measured
 
-In December 2026 twelve programs of our own ran on a dev kit with modified firmware and wrote down
+In December 2026 fifteen programs of our own ran on a dev kit with modified firmware and wrote down
 what its GPU gives: textures, transfers, the arithmetic of the shaders,
 triangles, lines and points at odd places, two and four samples, depth with a bias, and the formats
 of colour surfaces. The same was then done here and compared. What this file says of mixing,
@@ -525,13 +553,11 @@ differs:
 
 - Values between the corners are the same at 98 of 100 pixels, or at 90 where w changes; the others are
   mostly a step of their 16 bits off. Where a texture is read, no texel was another one.
-- The 1 / w of a corner is a table's too: up to three steps off the nearest 32-bit float, which is what
-  is taken here. So with the viewport a depth of 32 bits is off, mostly by a step, at 45 of 100 pixels,
+- The 1 / w of a corner is a table's too, but not the shaders' one: up to three steps off the nearest
+  32-bit float, which is what is taken here. So with the viewport a depth of 32 bits is off, mostly by a step, at 45 of 100 pixels,
   and without it at 20. One of 16 bits is off at about 1 of 1,000.
 - Where a triangle is cut at the near or the far plane, the parting line is often the other one. The
   values there are then up to a sixteenth of a pixel's worth off.
-- Sums of 32 bits are mostly cut off on the chip and rounded here: the last bit. Products, roots,
-  logarithms and powers are off by a few in the last place.
 - The place of a line's moved end is one sixteenth of a pixel off for a few slanted lines: 2 or 3
   pixels of 1,090.
 - The level of a texture is a step of 1/64 off at 12 of 14,644 pixels of cube maps.
