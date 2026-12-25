@@ -15,6 +15,10 @@ foreach(case
         "--memory-stick;stick.img;--syscon;model"
         "--sd-card;card.img;--syscon;model"
         "--sd-card;card.img;--memory-stick;stick.img"
+        "--sd-adapter;card.img;--syscon;model"
+        "--sd-adapter;card.img;--sd-card;card.img"
+        "--sd-wiring;CMD=DATA1"
+        "--sd-wiring;CMD=CLK;--sd-adapter;card.img"
         "--usb-hub;--network;test;--network-adapter;realtek"
         "--arm-script")
     list(GET case 0 option)

@@ -29,7 +29,7 @@ struct InputStep {
 //   9070 battery 15         how full the battery is, in percent; it goes on from there
 //   9080 hdmi in            the cable to the monitor; `hdmi out`
 //   9090 memory stick in    in the memory card slot; `memory stick out`
-//   9095 sd card in         the same slot, with --sd-card; `sd card out`
+//   9095 sd card in         the same slot, with --sd-card or --sd-adapter; `sd card out`
 //   9100 tilt 45 -30        how it is held: pitch -90 to 90, roll -180 to 180, in degrees
 //   9200 turn -90           yaw, -180 to 180; to the left is positive
 //   9250 turn -50 in 3000   the same slowly, in so many milliseconds, by the shorter way; `tilt` too

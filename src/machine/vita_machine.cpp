@@ -603,23 +603,30 @@ void VitaMachine::map_msif() {
     arm_bus.map_device(armmap::msif, 0x1000, msif_);
 }
 
+void VitaMachine::slot_is_free() const {
+    if (stick_ || sd_adapter_)
+        throw std::logic_error("VitaMachine: there is something for the memory card slot already");
+}
+
 void VitaMachine::attach_memory_stick(std::shared_ptr<BlockDevice> storage) {
-    if (stick_)
-        throw std::logic_error("VitaMachine: there is a memory stick already");
+    slot_is_free();
     stick_ = std::make_unique<MemoryStick>(std::move(storage), cmep.diag);
 }
 
 void VitaMachine::attach_memory_card(std::shared_ptr<BlockDevice> storage, CardAuth card) {
-    if (stick_)
-        throw std::logic_error("VitaMachine: there is a memory stick already");
+    slot_is_free();
     stick_ = std::make_unique<MemoryStick>(std::move(storage), cmep.diag, std::move(card));
 }
 
 void VitaMachine::attach_sd_card(std::shared_ptr<BlockDevice> storage) {
-    if (stick_)
-        throw std::logic_error("VitaMachine: there is a memory stick already");
+    slot_is_free();
     stick_ = std::make_unique<MemoryStick>(std::move(storage), cmep.diag, MemoryStick::SdCard{});
     sd_card_ = true;
+}
+
+void VitaMachine::attach_sd_adapter(std::shared_ptr<BlockDevice> storage, const std::string& wiring) {
+    slot_is_free();
+    sd_adapter_ = std::make_unique<SlotAdapter>(std::move(storage), cmep.diag, wiring);
 }
 
 // The driver is there by the time it gives the slot its supply, and the card is not ready yet.
@@ -640,9 +647,10 @@ void VitaMachine::let_sd_card_in() {
 }
 
 void VitaMachine::set_memory_stick(bool in) {
-    if (in && !stick_)
+    if (in && !stick_ && !sd_adapter_)
         throw std::logic_error("VitaMachine: there is no memory stick to put in");
     msif_->plug(in ? stick_.get() : nullptr);
+    msif_->plug_adapter(in ? sd_adapter_.get() : nullptr);
     cmep.pervasive().set_memory_card(in);
 }
 
@@ -717,6 +725,8 @@ void VitaMachine::attach_ernie(std::unique_ptr<ErnieBoard> board) {
     ernie_->on_soc([this](bool on) { powered_off_ = powered_off_ || !on; });
     ernie_->on_card_power([this](bool on) {
         msif_->set_power(on);
+        if (const std::string heard = !on && sd_adapter_ ? sd_adapter_->report() : std::string(); !heard.empty())
+            cmep.event("sd adapter", heard);
         if (!on || !sd_card_)
             return;
         scheduler.schedule(now() - scheduler.now(), [this] { let_sd_card_in(); });  // when no core is running

@@ -959,6 +959,37 @@ void kernel_takes_sd_card() {
         CHECK(std::find(said.begin(), said.end(), never) == said.end());
 }
 
+// The real firmware and an SD card on a passive adapter (--sd-adapter): the driver sends the packet with
+// which it speaks to any stick, nobody is ready, and it takes the supply away. No command reaches the
+// card. docs/hardware/sd-adapter.md.
+void kernel_passes_over_adapter() {
+    const fs_path fw = env_or_skip("VITAEMU_FW_365");
+    const fs_path key_dir = env_or_skip("VITAEMU_KEYS");
+    RealFirmware real(fw, key_dir, {32});
+    Skbl s(real);
+    unsigned packets = 0, others = 0;
+    s.vm.cmep.diag.set_sink([&](const std::string& line) {
+        if (line.find("sd adapter: packet ") != std::string::npos)
+            (line.find("packet 8004 on one line, 82 clocks: nobody is ready") != std::string::npos ? packets : others)++;
+    });
+    s.vm.cmep.diag.enable(Channel::Emmc, true);
+    s.vm.attach_sd_adapter(std::make_shared<MemoryBlockDevice>(65536));
+    Controls in;
+    in.memory_stick = true;
+    s.vm.set_controls(in);
+    const auto reports = [&] {
+        const std::vector<MachineEvent>& events = s.vm.cmep.events();
+        return std::count_if(events.begin(), events.end(), [](const MachineEvent& e) { return e.kind == "sd adapter"; });
+    };
+    for (unsigned i = 0; i < 15000 && !reports() && !s.vm.cmep.diag.stopped(); i++)
+        s.vm.run(1'000'000);
+    for (unsigned i = 0; i < 500 && !s.vm.cmep.diag.stopped(); i++)
+        s.vm.run(1'000'000);  // and that was all
+    const SdCard::Heard& card = s.vm.sd_adapter()->card.heard();
+    CHECK(!s.vm.cmep.diag.stopped() && reports() == 1 && packets == 9 && others == 0);
+    CHECK(card.clocks == 9 * 82 && card.commands == 0 && card.answers == 0);
+}
+
 // The real firmware and a Vita memory card without a certificate. With the seed from the firmware and
 // any media id the card passes the console's challenge: command 0x4A is the console's own proof, which
 // it sends only when the card's MAC is the one it worked out. Then it looks at the exFAT volume and
@@ -1035,6 +1066,7 @@ void register_skbl_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["kernel_refuses_memory_stick"] = kernel_refuses_memory_stick;
     tests["kernel_memory_card_authenticates"] = kernel_memory_card_authenticates;
     tests["kernel_takes_sd_card"] = kernel_takes_sd_card;
+    tests["kernel_passes_over_adapter"] = kernel_passes_over_adapter;
     tests["card_seed_from_emmc"] = card_seed_from_emmc;
     tests["skbl_slice_1"] = [] { skbl_slice(1); };
     tests["skbl_slice_16"] = [] { skbl_slice(16); };

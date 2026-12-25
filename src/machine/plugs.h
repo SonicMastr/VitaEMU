@@ -13,7 +13,7 @@ namespace vitaemu {
 class Plugs {
 public:
     // Which of them there is: a PC at the end of the cable (--usb), a network (--network); and in
-    // sockets of their own a monitor (--hdmi) and a card (--sd-card, --memory-stick).
+    // sockets of their own a monitor (--hdmi) and a card (--sd-card, --sd-adapter, --memory-stick).
     Plugs(bool pc, bool network, bool monitor = false, bool stick = false) : pc_(pc), network_(network), monitor_(monitor), stick_(stick) {}
 
     // The adapter is in as the console is switched on, unless there is a PC too.

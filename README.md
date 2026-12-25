@@ -192,7 +192,8 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--network test|internet|<recording> [--network-lan] [--network-imported] [--network-record <file>]
              [--network-adapter smsc|realtek] [--usb-hub]]
             [--battery <percent>] [--hdmi <file>] [--scene room]
-            [--sd-card <file> | --memory-stick <file> [--memory-card <file>]]
+            [--sd-card <file> | --memory-stick <file> [--memory-card <file>] |
+             --sd-adapter <file> [--sd-wiring <wires>]]
 ```
 
 `run` puts the security processor in the state its boot ROM leaves it in (the loader
@@ -261,6 +262,10 @@ reported as information ("stopped beyond what this build models"). Anything else
   The firmware switches HDMI on by itself, at 720p, and sends its sound there. There is no HDCP.
 - `--sd-card <file>` puts an ordinary SD card into the memory card slot; see "A memory card" below. `sd card out` and
   `sd card in` in an `--input` file move it.
+- `--sd-adapter <file>` puts an SD card there on a passive adapter, which is wires, resistors and a diode. It is for
+  whoever wants to write a driver for such an adapter: the console's own finds no card. What the model says, and what
+  about the real controller it only assumes, is in [docs/hardware/sd-adapter.md](docs/hardware/sd-adapter.md).
+  `--sd-wiring` tries other wires.
 - `--scene room` puts a made-up room round the console. Both cameras see it from how the console is held; without it they
   see a test card. A console installed earlier needs `vitaemu-fw console motion` once, for the right calibration of the
   accelerometer: without it a panorama stays at its first picture.
@@ -272,7 +277,7 @@ reported as information ("stopped beyond what this build models"). Anything else
   `vitaemu-kit` (below). It sets the kit's DIP switch 195, so such a run differs from one without it. A console made with
   `--release` says nothing there.
 - `--keep-writes` puts what the console writes to its storage into the image or the overlay, and what
-  it writes to a card in the slot into the file of `--sd-card` or `--memory-stick`.
+  it writes to a card in the slot into the file of `--sd-card`, `--sd-adapter` or `--memory-stick`.
   Without it the writes last as long as the run. The console's clock is kept too, and goes on by
   the PC's time while the emulator is off.
 - `--measure` prints, for each second of the machine's clock, how long it took and what each processor

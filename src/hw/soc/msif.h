@@ -14,6 +14,7 @@
 #include "core/diagnostics.h"
 #include "core/scheduler.h"
 #include "hw/board/memory_stick.h"
+#include "hw/soc/msif_lines.h"
 
 namespace vitaemu {
 
@@ -28,6 +29,8 @@ public:
     static unsigned clock_of(std::uint32_t select);
 
     void plug(MemoryStick* stick);         // null: the slot is empty. The stick outlives its stay.
+    // An SD card on a passive adapter instead of a stick; null: none. What passes goes over the lines.
+    void plug_adapter(SlotAdapter* adapter);
     void set_power(bool on);               // the slot's supply, which the stick gets
 
     const char* name() const override { return "msif"; }
@@ -38,7 +41,7 @@ public:
 private:
     struct Packet {
         unsigned kind = 0, size = 0;
-        bool active = false, to_stick = false, arrived = false;
+        bool active = false, to_stick = false, arrived = false, sound = true;
         std::size_t moved = 0;  // bytes through the FIFO
         std::array<std::uint8_t, 0x800> data{};
     };
@@ -54,6 +57,7 @@ private:
     void fifo_write(std::uint32_t value);
     void line();
     unsigned width() const;
+    std::uint8_t calls() const;            // what the lines say between packets, as an interrupt register
     Picoseconds on_the_bus(std::size_t size) const;
     void after(std::uint64_t& event, Picoseconds time, std::function<void()> then);
     void drop(std::uint64_t& event);
@@ -62,6 +66,8 @@ private:
     void start_packet(std::uint32_t word, bool by_program);
     void send();
     bool exchange();              // with the stick
+    PacketResult pass_lines();    // with whatever is on the adapter
+    Picoseconds period() const;   // of the card's clock
     void packet_over(bool answered);
     void stick_works();
 
@@ -83,6 +89,7 @@ private:
     std::function<Picoseconds()> now_;
     std::function<void()> alarm_set_;
     MemoryStick* stick_ = nullptr;
+    SlotAdapter* adapter_ = nullptr;
     bool power_ = false, level_ = false;
 
     // The host part

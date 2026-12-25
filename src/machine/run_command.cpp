@@ -205,6 +205,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         throw std::invalid_argument("the monitor needs the syscon's firmware");
     if (request.memory_stick && !request.syscon)
         throw std::invalid_argument("the memory stick needs the syscon's firmware");
+    if (request.sd_adapter && (request.sd_card || request.memory_card || !request.memory_stick))
+        throw std::invalid_argument("the SD card on the adapter needs a file, and the slot takes one card");
     if (request.sd_card && (request.memory_card || !request.memory_stick))
         throw std::invalid_argument("the SD card needs a file, and is no memory card of the Vita's");
     if (request.memory_card && !request.memory_stick)
@@ -308,7 +310,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         if (next.hdmi_cable != user.hdmi_cable)
             say(next.hdmi_cable ? "hdmi: the cable is in" : "hdmi: the cable is out");
         if (next.memory_stick != user.memory_stick)
-            say(std::string(request.sd_card ? "sd card" : "memory stick") + (next.memory_stick ? ": it is in" : ": it is out"));
+            say(std::string(request.sd_adapter ? "sd adapter" : request.sd_card ? "sd card" : "memory stick") + (next.memory_stick ? ": it is in" : ": it is out"));
         if (next != user)
             on->set_controls(user = next);
     };
@@ -375,6 +377,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         if (request.memory_stick) {
             if (request.memory_card)
                 on->attach_memory_card(request.memory_stick, *request.memory_card);
+            else if (request.sd_adapter)
+                on->attach_sd_adapter(request.memory_stick, *request.sd_adapter);
             else if (request.sd_card)
                 on->attach_sd_card(request.memory_stick);
             else
@@ -504,6 +508,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
     if (end == VitaMachine::End::PoweredOff && time_is_up)
         end = VitaMachine::End::Ended;
     listen(time());
+    if (const std::string heard = vm.sd_adapter() ? vm.sd_adapter()->report() : std::string(); !heard.empty())
+        say("sd adapter: " + heard);
     if (request.measure) {
         say(meter.second(vm, time()));
         say("measure: memory " + memory_hash(vm));

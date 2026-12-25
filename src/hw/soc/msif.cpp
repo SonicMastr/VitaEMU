@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <optional>
 #include <utility>
 
 namespace vitaemu {
@@ -13,6 +14,10 @@ constexpr std::uint16_t kTimeout = 0x0100, kChecksum = 0x0200, kReady = 0x1000, 
 // Its control register.
 constexpr std::uint16_t kEight = 0x0040, kSerial = 0x0080, kCallsOn = 0x2000, kReadClears = 0x4000, kReset = 0x8000,
                         kControlAtReset = 0x20A5;
+// How long it waits for "ready": four times these bits, and 2 clocks (docs/STANDINS.md, 378).
+constexpr std::uint16_t kPatienceBits = 7;
+// The slot's lines between packets: the bus state is low and nobody drives the data.
+constexpr Pins kAtRest{1 << SlotAdapter::kBusState, 0};
 // The programs' control register: start, done, and taking note of it.
 constexpr std::uint16_t kStart = 1, kDone = 4, kSeen = 8, kMode = 0xF0;
 // How a program ended. The upper byte is what a console showed after a program of each mode.
@@ -78,8 +83,22 @@ void Msif::plug(MemoryStick* stick) {
     }
 }
 
+void Msif::plug_adapter(SlotAdapter* adapter) {
+    if (adapter_ == adapter)
+        return;
+    if (adapter_)
+        adapter_->set_power(false);
+    adapter_ = adapter;
+    if (adapter_)
+        adapter_->set_power(power_);
+}
+
 void Msif::set_power(bool on) {
-    if (std::exchange(power_, on) == on || !stick_)
+    if (std::exchange(power_, on) == on)
+        return;
+    if (adapter_)
+        adapter_->set_power(on);
+    if (!stick_)
         return;
     drop(stick_event_);
     stick_->set_power(on);
@@ -111,8 +130,19 @@ unsigned Msif::width() const { return control_ & kEight ? 8 : control_ & kSerial
 
 // The packet's kind, its bytes and their checksum, and the pauses in which the bus turns round.
 Picoseconds Msif::on_the_bus(std::size_t size) const {
-    const unsigned hz = card_clock();
-    return (8 * (1 + size + 2) / width() + 8) * (kSecond / 1000) / (hz / 1000);
+    return (8 * (1 + size + 2) / width() + 8) * (kSecond / 1000) / (card_clock() / 1000);
+}
+
+Picoseconds Msif::period() const { return (kSecond / 1000) / (card_clock() / 1000); }
+
+std::uint8_t Msif::calls() const {
+    if (width() == 1)
+        return 0;
+    if (adapter_) {  // DATA0 to DATA3 are bits 7, 6, 5 and 0
+        const unsigned lines = power_ ? adapter_->levels(kAtRest) : 0;
+        return static_cast<std::uint8_t>((lines & 1) << 7 | (lines & 2) << 5 | (lines & 4) << 3 | (lines >> 3 & 1));
+    }
+    return stick_ ? stick_->interrupt() : 0;
 }
 
 bool Msif::fifo_ready() const {
@@ -138,12 +168,26 @@ void Msif::start_packet(std::uint32_t word, bool by_program) {
     packet_.active = true;
     packet_.to_stick = to_stick;
     packet_.arrived = false;
+    packet_.sound = true;
     packet_.moved = 0;
     if (!to_stick && !by_program)
         send();
 }
 
 void Msif::send() {
+    if (adapter_) {
+        const PacketResult passed = pass_lines();
+        if (diag_.stopped())
+            return;
+        after(packet_event_, passed.clocks * period(), [this, passed] {
+            packet_.sound = passed.sound;
+            if (passed.ready && !packet_.to_stick)
+                packet_.arrived = true;
+            else
+                packet_over(passed.ready);
+        });
+        return;
+    }
     after(packet_event_, on_the_bus(packet_.size), [this] {
         const bool answered = exchange();
         if (diag_.stopped())
@@ -164,9 +208,33 @@ bool Msif::exchange() {
     return answered;
 }
 
+PacketResult Msif::pass_lines() {
+    const unsigned patience = control_ & kPatienceBits;
+    if (width() == 8 || !power_) {  // nobody there
+        PacketResult nobody;
+        nobody.clocks = on_the_bus(packet_.size) / period();
+        return nobody;
+    }
+    if (!patience) {
+        bad("a packet that waits for the card without end");
+        return {};
+    }
+    const PacketResult passed =
+        pass(*adapter_, {packet_.kind, packet_.to_stick, width(), 4 * patience + 2, std::span(packet_.data).first(packet_.size)}, now_(), period());
+    if (diag_.wants(vitaemu::Channel::Emmc))
+        diag_.event(vitaemu::Channel::Emmc, "sd adapter: packet " + hex4(packet_.kind << 12 | packet_.size) + (width() == 1 ? " on one line, " : " on four lines, ") +
+                                       std::to_string(passed.clocks) + " clocks: " + (passed.ready ? "ready" : "nobody is ready"));
+    return passed;
+}
+
 void Msif::packet_over(bool answered) {
     packet_.active = false;
     events_ |= answered ? kReady : kTimeout;
+    if (answered && !packet_.sound)
+        events_ |= kChecksum;
+    // Between packets a stick calls by pulling DATA0 up, which an adapter's resistor does all the time.
+    if (adapter_ && (control_ & kCallsOn) && adapter_->levels(kAtRest) & 1)
+        events_ |= kStickCalls;
     line();
 }
 
@@ -191,8 +259,7 @@ void Msif::fifo_write(std::uint32_t value) {
 }
 
 std::uint32_t Msif::status() {
-    const std::uint32_t lines = stick_ && width() != 1 ? stick_->interrupt() : 0;
-    const std::uint32_t value = lines | events_ | (fifo_ready() ? kFifoReady : 0);
+    const std::uint32_t value = calls() | events_ | (fifo_ready() ? kFifoReady : 0);
     if (control_ & kReadClears)
         events_ = 0;
     return value;
@@ -315,11 +382,14 @@ void Msif::run_packet(unsigned words, std::function<void()> then) {
     if (diag_.stopped())
         return;
     stick_called_ = false;
-    Picoseconds time = on_the_bus(packet_.size);
+    const std::optional<PacketResult> passed = adapter_ ? std::optional(pass_lines()) : std::nullopt;
+    if (diag_.stopped())
+        return;
+    Picoseconds time = passed ? passed->clocks * period() : on_the_bus(packet_.size);
     if (packet_.kind == tpc::read_long_data || packet_.kind == tpc::write_long_data)
         time = std::max(time, kSectorDma);
-    after(packet_event_, time, [this, then = std::move(then)] {
-        const bool answered = exchange();
+    after(packet_event_, time, [this, passed, then = std::move(then)] {
+        const bool answered = passed ? passed->ready && passed->sound : exchange();
         packet_.active = false;
         if (diag_.stopped())
             return;
@@ -369,7 +439,7 @@ bool Msif::instruction() {
             return false;
         }
         stick_called_ = false;
-        lines_ = stick_ && width() != 1 ? stick_->interrupt() : 0;
+        lines_ = calls();
         address_++;
         return true;
     case 0x24:

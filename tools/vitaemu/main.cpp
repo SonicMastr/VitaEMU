@@ -37,6 +37,7 @@
 #include "host/net/router.h"
 #include "host/usb/folder_host.h"
 #include "host/usb/qcma_bridge.h"
+#include "hw/board/slot_adapter.h"
 #include "machine/pace.h"
 #include "machine/plugs.h"
 #include "machine/run_command.h"
@@ -61,7 +62,8 @@ void usage(std::FILE* to) {
         "              [--network test|internet|<recording> [--network-lan] [--network-imported]\n"
         "               [--network-record <file>]\n"
         "               [--network-adapter smsc|realtek] [--usb-hub]]\n"
-        "              [--hdmi <file>] [--sd-card <file> | --memory-stick <file> [--memory-card <file>]]\n"
+        "              [--hdmi <file>] [--sd-card <file> | --memory-stick <file> [--memory-card <file>] |\n"
+        "               --sd-adapter <file> [--sd-wiring <wires>]]\n"
         "              [--scene room] [--keep-writes]\n"
         "              [--cp-time <seconds>] [--kit-port <n>] [--battery <percent>]\n"
         "              [--measure]\n"
@@ -130,6 +132,12 @@ void usage(std::FILE* to) {
         "       cards; the run leaves that check out, in memory (3.65 and 4.00). A card that no console\n"
         "       has formatted yet, also a file of zeros, it offers to format; give --keep-writes too. It\n"
         "       is in from the start; the input's sd card in|out moves it.\n"
+        "--sd-adapter puts an SD card into that slot on a passive adapter: wires, resistors and diodes.\n"
+        "       For experiments with drivers: the controller speaks to the card's contacts as to a\n"
+        "       Memory Stick's, the firmware stays as it is, and finds no card. The run says what the\n"
+        "       card saw. --sd-wiring gives other wires than \"CMD=DATA1 DAT0=DATA0 DATA0~CMD\": = is a wire\n"
+        "       from a contact of the card to a line of the slot (BS, DATA0 to DATA3), GND or VCC;\n"
+        "       ~ is a diode, through which the second pulls the first low.\n"
         "--memory-stick puts an ordinary Memory Stick PRO into the memory card slot, as large as the\n"
         "       file it is given, up to 32 GB. It is in from the start; the input moves it. Without it\n"
         "       the slot is empty. The console's 3.65 firmware finds such a stick and refuses it: it\n"
@@ -141,7 +149,8 @@ void usage(std::FILE* to) {
         "--image is an eMMC image made by `vitaemu-fw install --image`; --pup with --overlay\n"
         "       rebuilds the storage from the update and applies the overlay file.\n"
         "--keep-writes puts what the console writes to its storage into the image or the overlay,\n"
-        "       and what it writes to a memory card into the file of --sd-card or --memory-stick.\n"
+        "       and what it writes to a memory card into the file of --sd-card, --sd-adapter or\n"
+        "       --memory-stick.\n"
         "       Without it the writes last as long as the run.\n"
         "--cp-time is the time on the clock of the kit's communication processor as the run\n"
         "       begins, in seconds since 1970; without it, the PC's. A console that has no time\n"
@@ -180,7 +189,7 @@ using Options = std::map<std::string, std::string>;
 const std::map<std::string, bool> kOptions = {
     {"console", true}, {"image", true},     {"pup", true},        {"overlay", true},   {"keys", true}, {"trace", true},
     {"syscon", true}, {"picture", true}, {"sound", true}, {"microphone", true}, {"seconds", true}, {"keep-writes", false}, {"window", false}, {"input", true},
-    {"max-instructions", true}, {"until", true}, {"arm-slice", true}, {"arm-fresh", false}, {"measure", false}, {"usb", true}, {"cp-time", true}, {"kit-port", true}, {"network", true}, {"network-lan", false}, {"network-imported", false}, {"network-record", true}, {"usb-hub", false}, {"network-adapter", true}, {"battery", true}, {"hdmi", true}, {"memory-stick", true}, {"sd-card", true}, {"memory-card", true}, {"scene", true}
+    {"max-instructions", true}, {"until", true}, {"arm-slice", true}, {"arm-fresh", false}, {"measure", false}, {"usb", true}, {"cp-time", true}, {"kit-port", true}, {"network", true}, {"network-lan", false}, {"network-imported", false}, {"network-record", true}, {"usb-hub", false}, {"network-adapter", true}, {"battery", true}, {"hdmi", true}, {"memory-stick", true}, {"sd-card", true}, {"sd-adapter", true}, {"sd-wiring", true}, {"memory-card", true}, {"scene", true}
 };
 
 const std::string& need(const Options& options, const char* name) {
@@ -286,7 +295,7 @@ RunRequest request_from(const Options& options) {
         Controls start;
         start.network_adapter = Plugs(options.count("usb") != 0, options.count("network") != 0).network_at_first();
         start.hdmi_cable = options.count("hdmi") != 0;
-        start.memory_stick = options.count("memory-stick") + options.count("sd-card") != 0;
+        start.memory_stick = options.count("memory-stick") + options.count("sd-card") + options.count("sd-adapter") != 0;
         const Bytes text = read_file(it->second);
         try {
             request.input = parse_input_script(std::string(text.begin(), text.end()), start);
@@ -371,10 +380,24 @@ int run(const Options& options) {
         throw UsageError("--memory-stick needs --syscon firmware");
     if (!syscon_firmware && options.count("sd-card"))
         throw UsageError("--sd-card needs --syscon firmware");
+    if (!syscon_firmware && options.count("sd-adapter"))
+        throw UsageError("--sd-adapter needs --syscon firmware");
     request.sd_card = options.count("sd-card") != 0;
-    if (request.sd_card && options.count("memory-stick"))
-        throw UsageError("--sd-card and --memory-stick are for the same slot: it takes one of them");
-    if (const auto it = options.find(request.sd_card ? "sd-card" : "memory-stick"); it != options.end()) {
+    if (options.count("sd-card") + options.count("sd-adapter") + options.count("memory-stick") > 1)
+        throw UsageError("--sd-card, --sd-adapter and --memory-stick are for the same slot: it takes one of them");
+    if (options.count("sd-wiring") && !options.count("sd-adapter"))
+        throw UsageError("--sd-wiring needs --sd-adapter, the file with what is on the card");
+    if (options.count("sd-adapter")) {
+        const auto wiring = options.find("sd-wiring");
+        request.sd_adapter = wiring == options.end() ? SlotAdapter::kWiring : wiring->second;
+        try {
+            Diagnostics nobody;
+            SlotAdapter(std::make_shared<MemoryBlockDevice>(1024), nobody, *request.sd_adapter);
+        } catch (const std::invalid_argument& e) {
+            throw UsageError(std::string("--sd-wiring: ") + e.what());
+        }
+    }
+    if (const auto it = options.find(request.sd_card ? "sd-card" : request.sd_adapter ? "sd-adapter" : "memory-stick"); it != options.end()) {
         const bool keep = options.count("keep-writes") != 0;
         request.memory_stick = FileBlockDevice::open(it->second, keep);
         if (!keep)

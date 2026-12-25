@@ -171,6 +171,10 @@ public:
     // An ordinary SD card in that slot. Whenever the slot gets its supply the firmware's driver is
     // changed in memory so that it takes the card (card_check.h).
     void attach_sd_card(std::shared_ptr<BlockDevice> storage);
+    // An SD card on a passive adapter in that slot: the controller has to manage with what comes over
+    // the wires, and the firmware stays as it is. std::invalid_argument for the wiring (slot_adapter.h).
+    void attach_sd_adapter(std::shared_ptr<BlockDevice> storage, const std::string& wiring = SlotAdapter::kWiring);
+    SlotAdapter* sd_adapter() { return sd_adapter_.get(); }  // null: none
     // In or out, which set_controls does too. std::logic_error if it goes in and there is none.
     void set_memory_stick(bool in);
     Msif& msif() { return *msif_; }
@@ -362,11 +366,13 @@ private:
     std::shared_ptr<OledPanel> oled_;
     std::unique_ptr<HdmiTransmitter> hdmi_;
     std::shared_ptr<Msif> msif_;
+    void slot_is_free() const;  // std::logic_error if it is not
     void let_sd_card_in();
     bool sd_card_ = false;                 // what is in the slot is one
     std::vector<std::size_t> card_check_;  // where in DRAM the driver was changed for it
     bool sd_card_said_ = false;
     std::unique_ptr<MemoryStick> stick_;
+    std::unique_ptr<SlotAdapter> sd_adapter_;
     std::shared_ptr<Venezia> venezia_;
     std::shared_ptr<Vip> vip_;
     Picoseconds vip_instruction_ = 0;     // 0: it has no clock

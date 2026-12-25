@@ -99,6 +99,9 @@ struct RunRequest {
     std::optional<CardAuth> memory_card;
     // `memory_stick` is what an ordinary SD card holds, and the firmware is made to take it there.
     bool sd_card = false;
+    // `memory_stick` is what an SD card on a passive adapter holds; this is the adapter's wiring
+    // (slot_adapter.h).
+    std::optional<std::string> sd_adapter;
     // What the machine plays (SoundTrack), a little at a time: to a WAV file, and to whoever
     // listens.
     std::optional<std::filesystem::path> sound_file;

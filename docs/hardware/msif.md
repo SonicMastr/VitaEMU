@@ -91,8 +91,10 @@ ordinary entry of a PC's table for the exFAT partition, so a PC should be able t
 
 The kind of card does not matter once the proof is left out. In a trial build the card said that it was an ordinary
 Memory Stick PRO (attribute `0x10`, class 2, 8 GB, no id), as an adapter from microSD to Memory Stick PRO Duo may do:
-the 3.65 driver took it too, the console formatted it, restarted, and used it. An SD card's own contacts cannot go to
-this slot, since it has no command line for one and its controller waits for a Memory Stick's answers.
+the 3.65 driver took it too, the console formatted it, restarted, and used it.
+
+This is not what an SD card's own contacts would do in this slot, which has no command line for one. What they would
+do on an adapter of wires alone is a model of its own, `--sd-adapter`: [sd-adapter.md](sd-adapter.md).
 
 ## Around it
 
@@ -133,7 +135,7 @@ and so do unknown bits, packets and instructions.
 | `0x30` | 16/32 | a packet: its kind in bits 12-15, its size in 0-10. Writing it begins the packet |
 | `0x34` | 32 | the FIFO, two words at a time, however few bytes are left |
 | `0x38` | 16/32 | status: bit 8 no answer, bit 12 the packet is over, bit 13 the stick calls, bit 14 the FIFO is ready, bits 0-7 the stick's four lines when it calls. Ones written clear bits 8-13; with bit 14 of `0x3C` a read does |
-| `0x3C` | 16/32 | bit 15 reset (clears itself), bit 14 reading the status clears it, bit 13 hear the stick, bit 7 one line, not four. `0x20A5` after a reset |
+| `0x3C` | 16/32 | bit 15 reset (clears itself), bit 14 reading the status clears it, bit 13 hear the stick, bit 7 one line, not four, bits 0-2 probably how long it waits for the card to be ready (STANDINS 378). `0x20A5` after a reset |
 | `0x80`, `0x90` | 4 x 32 | the two DMA channels: address, next descriptor, control, and a word that is stored. Only `0x90` is used, both ways |
 
 A DMA control word: bits 0-15 the length in words (0 means 65,536), bit 30 a descriptor of three
