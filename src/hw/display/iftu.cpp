@@ -162,25 +162,14 @@ bool IftuEngine::matrix_in_doubt(unsigned bank) const {
     return kind != PixelKind::Unknown && kind == kind_of(target(bank).format) && (matrix(kind == PixelKind::Converted, k) || !k.nothing);
 }
 
-const char* IftuEngine::convert(Bus& bus, unsigned bank, Planes& out, const VipMemory& vip_memory, Lines lines) const {
+const char* IftuEngine::convert(Bus& bus, unsigned bank, Planes& out, const VipMemory& vip_memory) const {
     const Addr b = bank_at(bank);
-    Surface from = source(bank), to = target(bank);
+    Surface from = source(bank);
+    const Surface to = target(bank);
     if (kind_of(from.format) == PixelKind::Unknown || kind_of(to.format) == PixelKind::Unknown)
         return "a pixel format that is not modelled";
     if (!to.width || !to.height || to.width > 4096 || to.height > 4096)
         return "a target without a size";
-    if (lines != Lines::All) {
-        // Only the VIP's pictures are ever taken apart so, and whole (docs/STANDINS.md, 250).
-        if (from.format != kVipPicture)
-            return "one field of a picture that is not the VIP's";
-        for (const Addr other : {0x60, 0x64, 0x68, 0x6C, 0xC8, 0xCC, 0xD0, 0xD4})
-            if (at(b + other))
-                return "one field of a picture that is cut or moved";
-        if (from.height % 2 || to.height % 2)
-            return "one field of an odd number of lines";
-        from.lines = lines;
-        to.height /= 2;
-    }
     if (from.format == kVipPicture) {
         const unsigned space = static_cast<unsigned>(from.at[0] >> 29);
         if (space > 1 || !vip_memory)
@@ -190,9 +179,6 @@ const char* IftuEngine::convert(Bus& bus, unsigned bank, Planes& out, const VipM
     Planes in;
     if (!load_surface(bus, from, in))
         return "a source that is not all memory";
-
-    if (lines != Lines::All)
-        from.height /= 2;  // what there is of it now
 
     // The background is a colour of the source's kind: the driver of JPEG has black of Y, Cb and Cr.
     std::int32_t background[3];
@@ -487,18 +473,16 @@ void IftuConverter::write(Addr offset, unsigned size, std::uint32_t value) {
         if (value == 0)
             return;
         Planes pixels;
-        Surface to = engine_.target(0);
+        // One field is every other line of the whole picture's: measured on a dev kit (docs/hardware/display.md).
         const Lines lines = value == kUpperField ? Lines::Upper : value == kLowerField ? Lines::Lower : Lines::All;
         // Without a scale nothing is written, and that is all: measured on a console.
         const bool nothing = !engine_.at(bank_at(0) + 0xC0) && !engine_.at(bank_at(0) + 0xC4);
         const char* why = engine_.at(kField) || (lines == Lines::All && value != 1) ? "a mode for fields that is not known"
-                          : nothing ? nullptr : engine_.convert(bus_, 0, pixels, vip_memory, lines);
+                          : nothing ? nullptr : engine_.convert(bus_, 0, pixels, vip_memory);
         if (!why && !nothing) {
-            if (lines != Lines::All)
-                to.height /= 2;
             pixels.alpha.assign(pixels.c[0].size(), static_cast<std::uint16_t>(engine_.at(kAlpha) & 0xFF));
-            if (!store_surface(bus_, to, pixels, engine_.colours()))
-                why = "a target that is not all memory";
+            if (!store_surface(bus_, engine_.target(0), pixels, engine_.colours(), lines))
+                why = "a target that is not all memory, or one field by macroblocks";
         }
         if (why) {
             const Surface s = engine_.source(0), t = engine_.target(0);

@@ -27,7 +27,8 @@ enum class Colours { Between, OnFirst };
 // memories; at[1] is where that memory begins.
 inline constexpr std::uint32_t kVipPicture = 0x8014'0000;
 
-// Of a picture of two fields: all lines, or those of the upper field (0, 2, ...) or the lower.
+// What is stored of a picture: all lines, or one field of it: lines 0, 2, ... or 1, 3, ..., of the brightness
+// as of the colours. They are stored one after another.
 enum class Lines { All, Upper, Lower };
 
 struct Surface {
@@ -35,7 +36,6 @@ struct Surface {
     unsigned width = 0, height = 0;
     Addr at[3] = {};
     unsigned padding = 0, chroma_padding = 0;  // bytes at the end of a row: plane 0; 1 and 2
-    Lines lines = Lines::All;  // which to load: a field comes out half as high (kVipPicture only)
 };
 
 // The matrix is not between formats of one kind, only from one to the other. 0x1000 to 0x8000
@@ -44,9 +44,10 @@ enum class PixelKind { Unknown, Plain, Converted };
 PixelKind kind_of(std::uint32_t format);
 
 // Whole surfaces. False: a format or a size that is not modelled, or not all of it is memory.
-// What is stored has all three components for every pixel; the format may keep fewer.
+// What is stored has all three components for every pixel; the format may keep fewer. The size is that of the
+// whole picture for one field too, which is never stored by macroblocks.
 bool load_surface(Bus& bus, const Surface& from, Planes& to);
-bool store_surface(Bus& bus, const Surface& to, const Planes& from, Colours colours);
+bool store_surface(Bus& bus, const Surface& to, const Planes& from, Colours colours, Lines lines = Lines::All);
 
 struct Picture {  // what a panel shows: red in the low byte, 8 bits each
     unsigned width = 0, height = 0;

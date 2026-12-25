@@ -54,8 +54,9 @@ which has the brightness and the range of a television in it. A target with red 
 | camera | `0x200000` | `0x20000`, `0x10`, `0x20` | both |
 
 The word at `0x00` starts the converter: 1 for the whole picture, 5 for its upper field, 13 for the lower. The last two are for
-pictures of the VIP from an interlaced film, which the codec driver has made into two pictures of half the height
-(`STANDINS.md`, 250). A value of a register that no driver writes stops the run, by its name.
+pictures of the VIP from an interlaced film, which the codec driver has made into two pictures of half the height, the
+field that comes first in the film before the other ([below](#what-the-converter-does); `STANDINS.md`, 250). A value of a
+register that no driver writes stops the run, by its name.
 
 Format `0x80020000` is macroblock by macroblock, as Venezia's codecs have their pictures: 256 bytes of
 luma for each, and in the second plane 64 of Cb and 64 of Cr (`STANDINS.md`, 190).
@@ -83,6 +84,11 @@ The model below gave every byte of some 180 pictures. `iftu_as_on_a_kit` repeats
    `(sum + 256) >> 9`, within 0 to 1023. From RGB: the same sum, then the offset, then the limits.
 5. **Out.** Two bits, or more for the formats of 16 bits, are cut off. Fewer colours: the first of two pixels if the
    sample lies on it, else `(a + b) >> 1`; then the same of two rows.
+6. **One field.** All of the above is done with the lines of both fields, as if nothing were interlaced. Only then every
+   other line is written, one after another: 0, 2, ... for the upper field, 1, 3, ... for the lower, and the same of the
+   rows of colours. So at any other height than the film's own, a field has something of the other's lines in it.
+   Measured with interlaced films of our own, whose macroblocks are plain samples: 38 films in eight sizes, both orders,
+   every byte. `iftu_fields_as_on_a_kit` has 26 of the fields.
 
 From YCbCr to YCbCr at natural size the colours are not touched, though steps 3 and 5 would blur them.
 
@@ -176,5 +182,5 @@ backlight is a chip at `0xC8` on I2C bus 1, not the PWM block: register 5 is the
 64 every 16 ms, register 14 switches it on. DSI has 1120 clocks in a line and 585 lines, where the OLED has 1050 and 594 (the wiki).
 
 Tested by `picture_formats`, `iftu_planes`, `iftu_converts`, `iftu_matrices`,
-`iftu_kinds`, `iftu_fields`, `iftu_places`, `iftu_values`, `dsi_timing`, `oled_panel_commands`,
+`iftu_kinds`, `iftu_fields`, `iftu_places`, `iftu_colours`, `iftu_as_on_a_kit`, `iftu_fields_as_on_a_kit`, `iftu_values`, `dsi_timing`, `oled_panel_commands`,
 `png_layout` and `ernie_real_no_lcd_board`.

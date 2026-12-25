@@ -466,8 +466,8 @@ void iftu_kinds() {
     }
 }
 
-// Commands 5 and 13: only the upper or the lower field of a picture of the VIP, whose lines come
-// out one after another, though the registers have the height of both together.
+// Commands 5 and 13: of what would come out only lines 0, 2, ... or 1, 3, ..., one after another. The
+// registers have the height of both together.
 void iftu_fields() {
     Screen s;
     const auto put = [&](unsigned x, unsigned y, bool colour, std::uint32_t value) {
@@ -508,10 +508,13 @@ void iftu_fields() {
                 CHECK(byte(kC + y * 16 + x) == (x % 2 ? 0x80 : 0) + (2 * y + odd) * 8 + x / 2);
         CHECK(byte(kY + 8 * 16) == 0xEE && byte(kC + 4 * 16) == 0xEE);
     }
-    // Two thirds as high: from the field's lines, none of the other field's
+    // Two thirds as high: lines 0, 3, 6, ... of the picture, and between 1 and 2, 4 and 5, ...
     CHECK(run(5, {{0x2A8, 10}, {0x2C4, 0x18000}, {0x180, 1}}));
     for (unsigned y = 0; y < 5; y++)
         CHECK(byte(kY + y * 16) == 3 * y * 16 && byte(kY + y * 16 + 15) == 3 * y * 16 + 15);
+    CHECK(run(13, {{0x2A8, 10}, {0x2C4, 0x18000}, {0x180, 1}}));
+    for (unsigned y = 0; y < 5; y++)
+        CHECK(byte(kY + y * 16) == (3 * y + 1) * 16 + 8 && byte(kY + y * 16 + 15) == (3 * y + 1) * 16 + 8 + 15);
     // A target higher than the field has the background below, black, and nothing of what is behind it
     CHECK(run(5, {{0x2A8, 32}, {0x180, 1}, {0x2C0, 0x10001}}) && byte(kY + 7 * 16 + 1) != 0);
     for (unsigned x = 0; x < 16; x++)
@@ -520,9 +523,10 @@ void iftu_fields() {
     for (const std::uint32_t command : {2u, 4u, 9u, 15u})
         CHECK(!run(command, {}));
     CHECK(!run(1, {{0x90, 1}}) && !run(5, {{0x90, 1}}));
-    // With no other source, and with nothing cut off or moved
-    CHECK(!run(5, {{0x240, 0x20000}, {0x200, kRam}, {0x204, kRam}, {0x208, kRam}}));
-    CHECK(!run(5, {{0x260, 2}}) && !run(5, {{0x2CC, 2}}) && !run(5, {{0x2D4, 1}}) && !run(5, {{0x2A8, 15}}));
+    // Whatever the source is, and whatever is cut off of it; but no macroblocks come out
+    CHECK(run(13, {{0x240, 0x20000}, {0x200, kRam}, {0x204, kRam}, {0x208, kRam}}) && byte(kY) == byte(kRam + 16) && byte(kY + 16) == byte(kRam + 48));
+    CHECK(run(5, {{0x260, 3}}) && byte(kY) == 3 * 16 && byte(kY + 16) == 5 * 16);
+    CHECK(!run(5, {{0x2A0, 0x8002'0000}}));
 }
 
 // What a dev kit's converter made of pictures of noise: each conversion with the registers its drivers
@@ -606,6 +610,72 @@ void iftu_as_on_a_kit() {
         if (hash != one.hash)
             throw TestFailure("format " + std::to_string(one.from) + " to " + std::to_string(one.to) + ", " + std::to_string(one.width) + " by " +
                               std::to_string(one.height) + ", matrix " + std::to_string(one.matrix) + ", colours " + std::to_string(one.colours) + ": not as on a kit");
+    }
+}
+
+// An interlaced picture of noise as a dev kit's codec library handed it out, for one field and the other: the
+// FNV-1a hashes of what came out, without the room behind its lines. The kit scales the picture with all its
+// lines, and a field is every other line of the result (docs/hardware/display.md).
+void iftu_fields_as_on_a_kit() {
+    struct Case {
+        std::uint32_t to;
+        unsigned width, height;
+        bool lower;
+        std::uint64_t hash;
+    };
+    static constexpr Case kCases[] = {
+        {0x10, 128, 128, false, 0xe9779cb68fcb1712}, {0x10, 128, 128, true, 0x4b8d8761f6e8947b},
+        {0x20000, 128, 128, false, 0x5903441328d071ca}, {0x20000, 128, 128, true, 0xa2d12d99d7e7011a},
+        {0x10, 64, 64, false, 0x91469a91205f8b86}, {0x10, 64, 64, true, 0xc01115b410a19509},
+        {0x20000, 64, 64, false, 0x05e1e4e0b90c768f}, {0x20000, 64, 64, true, 0xf4abb09f78b3ceaa},
+        {0x10, 80, 96, false, 0x410bcb67bde72a93}, {0x10, 80, 96, true, 0xa1405a71dc4b231b},
+        {0x20000, 80, 96, false, 0x5900c227582b5983}, {0x20000, 80, 96, true, 0x21a25cc835a26045},
+        {0x10, 96, 112, false, 0x215391e235973fde}, {0x10, 96, 112, true, 0x0ac5b26d7fca6ff9},
+        {0x20000, 96, 112, false, 0xa77cb92d3ac9a828}, {0x20000, 96, 112, true, 0x39ff07b7a9f9b907},
+        {0x10, 128, 64, false, 0x71cecb8548abd823}, {0x10, 128, 64, true, 0x7228e8db1ec8851c},
+        {0x20000, 128, 64, false, 0xf447d32c5261aee7}, {0x20000, 128, 64, true, 0x2e53ef884896304e},
+        {0x10, 64, 128, false, 0x006b727f2fa3c52a}, {0x10, 64, 128, true, 0x519adfe4e697b84c},
+        {0x20000, 64, 128, false, 0x76c64f6534887ee3}, {0x20000, 64, 128, true, 0x6a4c73e4899112f3},
+        {0x10000, 112, 80, false, 0xe90dbc9c7d5a8d4e}, {0x10000, 112, 80, true, 0x2f9944e07a32c990},
+    };
+    constexpr unsigned kSide = 128;
+    constexpr Addr kTo = kRam + 0x10'0000;
+    Bus bus;
+    const auto ram = std::make_shared<Ram>(0x20'0000);
+    bus.map_ram(kRam, ram, 0, 0x20'0000, "ram");
+    // The VIP's own layout: 128 lines of brightness, then 64 of Cb and Cr in turn
+    std::uint32_t random = 2;
+    for (unsigned y = 0; y < kSide + kSide / 2; y++)
+        for (unsigned x = 0; x < kSide; x++) {
+            random = random * 1103515245 + 12345;
+            const bool colour = y >= kSide;
+            const unsigned line = colour ? y - kSide : y, field = line / 2;
+            const unsigned row = colour ? field * 3 + 1 : field / 2 * 3 + field % 2 * 2, column = x / 16 * 4 + x % 16 / 8 * 2 + line % 2;
+            ram->bytes()[row * 0x2000 + column * 8 + 7 - x % 8] = static_cast<std::uint8_t>((random >> 16) % 220 + 16);
+        }
+    for (const Case& one : kCases) {
+        Diagnostics diag;
+        IftuConverter iftu(bus, diag);
+        iftu.vip_memory = [](unsigned) { return kRam; };
+        const bool rgb = one.to == 0x10;
+        const std::size_t pixels = std::size_t{one.width} * one.height / 2, size = rgb ? pixels * 4 : pixels * 3 / 2;
+        static constexpr int kToRgb[] = {64, 514, 596, 0, 817, 596, -200, -416, 596, 1032, 0};
+        for (unsigned i = 0; i < 11; i++)
+            iftu.write(0x104 + 4 * i, 4, static_cast<std::uint32_t>(kToRgb[i]) & 0xFFF);
+        const std::pair<Addr, std::uint32_t> registers[] = {{0x240, kVipPicture}, {0x244, kSide}, {0x248, kSide}, {0x280, static_cast<std::uint32_t>(kTo)},
+            {0x284, static_cast<std::uint32_t>(kTo + pixels)}, {0x288, static_cast<std::uint32_t>(kTo + pixels * 5 / 4)}, {0x2A0, one.to}, {0x2A4, one.width},
+            {0x2A8, one.height}, {0x2C0, (kSide << 16) / one.width}, {0x2C4, (kSide << 16) / one.height}, {0x8C, 255}, {0x100, 1}, {0x180, 1}};
+        for (const auto& [offset, value] : registers)
+            iftu.write(offset, 4, value);
+        ram->bytes()[kTo - kRam + size] = 0xEE;
+        iftu.write(0, 4, one.lower ? 13 : 5);
+        CHECK(!diag.stopped() && ram->bytes()[kTo - kRam + size] == 0xEE);
+        std::uint64_t hash = 0xCBF29CE484222325;
+        for (std::size_t i = 0; i < size; i++)
+            hash = (hash ^ ram->bytes()[kTo - kRam + i]) * 0x100'0000'01B3;
+        if (hash != one.hash)
+            throw TestFailure("the " + std::string(one.lower ? "lower" : "upper") + " field to format " + std::to_string(one.to) + ", " + std::to_string(one.width) +
+                              " by " + std::to_string(one.height) + ": not as on a kit");
     }
 }
 
@@ -781,6 +851,7 @@ void register_display_tests(std::map<std::string, std::function<void()>>& tests)
     tests["iftu_places"] = iftu_places;
     tests["iftu_colours"] = iftu_colours;
     tests["iftu_as_on_a_kit"] = iftu_as_on_a_kit;
+    tests["iftu_fields_as_on_a_kit"] = iftu_fields_as_on_a_kit;
     tests["iftu_values"] = iftu_values;
     tests["dsi_timing"] = dsi_timing;
 }

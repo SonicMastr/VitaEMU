@@ -37,7 +37,7 @@ public:
     // The target's pixels: the source scaled, through the matrix when the formats are of two
     // kinds, and placed on the background. Null, or why it cannot be done. Of one field
     // the target is half as high as its registers say.
-    const char* convert(Bus& bus, unsigned bank, Planes& out, const VipMemory& vip_memory, Lines lines = Lines::All) const;
+    const char* convert(Bus& bus, unsigned bank, Planes& out, const VipMemory& vip_memory) const;
     Colours colours() const;            // where the samples of the colours lie, in what is read and what is written
     // Two formats of one kind take no matrix, as measured on the converter. For a panel the
     // driver has one ready all the same: whether it is used there is not known (docs/STANDINS.md, 251).
