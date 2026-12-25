@@ -284,7 +284,7 @@ void ram_gate_waits() {
 // Triangles of all sizes and kinds, over and through each other: the same bits however many
 // threads draw them, with and without AVX2, and as they were when each two lines of each
 // triangle were still shaded on their own.
-constexpr std::uint64_t kSameAsEver = 0x9352'2261'96D8'9591;
+constexpr std::uint64_t kSameAsEver = 0x2AA2'B668'A0CB'9523;
 void gpu_picture_same_every_way() {
     const auto drawn = [](unsigned seed, unsigned workers, bool allowed) {
         allow_eights(allowed);
@@ -668,6 +668,9 @@ void gpu_samples_mean() {
     const std::array far{0x133A'BB4Au, 0x0D6A'1D10u, 0x489E'9A07u, 0xC6F4'CC44u}, small{0xB775'94CFu, 0x8690'838Fu, 0x961F'0701u, 0x00DE'1510u};
     CHECK(mean(Channels::Halves, false, far) == std::pair(0x3890'C47Eu, 0xC2F4'C844u) && mean(Channels::Halves, true, far).first == 0x3891'C47E);
     CHECK(mean(Channels::Halves, false, small) == std::pair(0xAF7B'0188u, 0x8348'1110u) && mean(Channels::Halves, false, {0x0479, 0x0221, 0x02F9, 0x03B5}).first == 0x11F);
+    // What is not a number always has the same bits then, whatever it came from
+    CHECK(mean_of_samples(Channels::Halves, false, std::array{0x0C00'3BFFu, 0xFE00'5FFFu}) == 0x7E00'5C01 && mean_of_samples(Channels::Halves, false, std::array{0x7C00'7FFFu, 0xFC00'0001u}) == 0x7E00'7E00);
+    CHECK(mean_of_samples(Channels::Halves, false, std::array{0x7C01'8000u, 0x7BFF'7C00u, 0x3400'0000u, 0u}) == 0x7E00'7C00);
     CHECK(mean_of_samples(Channels::Halves, false, std::array{0x808A'808Au, 0x8239'877Du}) == 0x83BF && mean_of_samples(Channels::Halves, true, std::array{0x808Au, 0x8239u}) == 0x8000);  // of two too small ones the sign is lost
     // The last sum may be larger than any number, one before it is none then
     CHECK(mean(Channels::Halves, true, {0x3024, 0x770C, 0x7A01, 0xEE9B}).first == 0x745A && (mean(Channels::Halves, true, {0x77E4, 0x7864, 0x2B79, 0x08C5}).first & 0x7FFF) > 0x7C00);
@@ -704,6 +707,107 @@ void gpu_picture_interpolates() {
             CHECK(std::abs(red - static_cast<int>(std::lround(value * 255))) <= 1);
         }
     }
+    // A pixel's bits are the value's: it has 15 bits after its first, and what is left over is cut off
+    const auto across = [](float from, float to, unsigned x) {
+        Scene s;
+        s.outputs = 8u << 24 | 0x1000, s.coordinates = 7, s.iterator = 0x0E40'000F, s.iterate = 0x0700'0012, s.pixels = {kStart, show(0, 0), kEnd};
+        s.draw(corners({corner(-1, -1, 0, 1, from, 0, 0, 0), corner(1, -1, 0, 1, to, 0, 0, 0), corner(-1, 1, 0, 1, from, 0, 0, 0), corner(1, 1, 0, 1, to, 0, 0, 0)}), {0, 1, 2, 2, 1, 3});
+        s.render();
+        return s.at(x, 20);
+    };
+    CHECK(across(65440, 65450, 0) == 0x477F'A000 && across(65440, 65450, 7) == 0x477F'A000 && across(65440, 65450, 8) == 0x477F'A100);
+    CHECK(across(-65440, -65450, 7) == 0xC77F'A000 && across(1.0f / 3, 1.0f / 3, 5) == 0x3EAA'AA00);
+    // One that is no number has every bit but those, and no sign
+    for (const std::uint32_t none : {0x7FC0'0000u, 0xFFC1'2345u})
+        CHECK(across(std::bit_cast<float>(none), 1, 20) == 0x7FFF'FF00);
+}
+
+// To the last bit, as a dev kit has it: values between the corners, and the depth.
+void gpu_picture_to_the_bit() {
+    struct At {
+        int x, y;  // in sixteenths of a pixel
+        std::uint32_t value, over = 0x3F80'0000;  // that is 1 / w
+    };
+    struct Drawn {
+        unsigned pixels = 0;
+        std::uint64_t sum = 0xCBF2'9CE4'8422'2325;
+        void add(std::uint32_t word) { pixels++, sum = (sum ^ word) * 0x100'0000'01B3; }
+    };
+    const auto place = [](int at) { return static_cast<float>(at) / 16; };
+    const auto values = [&](Scene& s, const std::array<At, 3>& all) {
+        Words vertices;
+        for (const At& at : all)
+            for (const std::uint32_t word : {bits(place(at.x)), bits(place(at.y)), bits(0.5f), at.over, at.value, 0u, 0u, 0u})
+                vertices.push_back(word);
+        s.cull = 0x1'0000, s.outputs = 8u << 24 | 0x1000, s.coordinates = 7, s.iterator = 0x0E40'000F, s.iterate = 0x0700'0012, s.pixels = {kStart, show(0, 0), kEnd};
+        s.draw(vertices, {0, 1, 2});
+        s.render();
+    };
+    // Whole triangles, line by line, where w is 1
+    struct Whole {
+        std::array<At, 3> corners;
+        unsigned pixels;
+        std::uint64_t sum;
+    };
+    const Whole even[] = {{{{{837, 88, 0x3D4D'0000}, {223, 705, 0xC081'1800}, {69, 280, 0x3F1F'5000}}}, 684, 0xB063'3B06'E251'9C15},
+                {{{{864, 275, 0x4022'3C00}, {925, 654, 0x4062'F800}, {55, 322, 0xBF42'E000}}}, 604, 0x87D5'E320'6E65'1AD5},
+                {{{{666, 107, 0x4024'8C00}, {81, 647, 0x40E2'0800}, {702, 371, 0x4096'4800}}}, 341, 0xD1B9'3D8B'1BE0'FE0F}};
+    for (const auto& c : even) {
+        Scene s;
+        values(s, c.corners);
+        Drawn all;
+        for (unsigned y = 0; y < s.kHeight; y++)
+            for (unsigned x = 0; x < s.kWidth; x++)
+                if (const std::uint32_t word = s.at(x, y); word != s.at(79, 47))
+                    all.add(word);
+        CHECK(all.pixels == c.pixels && all.sum == c.sum);
+    }
+    // Pixels of one that leads away
+    Scene s;
+    values(s, {{{984, 264, 0x40CD'8800, 0x3F57'D85F}, {355, 271, 0x40D8'EA00, 0x3ED4'BC6E}, {885, 534, 0x40ED'5200, 0x3F42'40B0}}});
+    struct Pixel {
+        unsigned x, y;
+        std::uint32_t value;
+    };
+    const Pixel away[] = {{23, 17, 0x40DA'0D00}, {44, 17, 0x40D2'5A00}, {31, 18, 0x40D9'0A00}, {51, 18, 0x40D2'C300}, {37, 19, 0x40D9'1300}, {58, 19, 0x40D3'1700}, {47, 20, 0x40D7'C400}, {40, 21, 0x40DC'8C00},
+                {33, 22, 0x40E2'B300}, {54, 22, 0x40D9'7600}, {52, 23, 0x40DC'0000}, {53, 24, 0x40DD'8700}, {54, 25, 0x40DF'0400}, {43, 27, 0x40E8'8A00}, {54, 28, 0x40E4'9C00}, {55, 32, 0x40EB'9400}};
+    for (const Pixel& c : away)
+        CHECK(s.at(c.x, c.y) == c.value);
+    // Pixels of one that the viewport places: its first corner is half way between two sixteenths,
+    // but 1 / w is rounded first, which leaves it just below
+    Scene placed;
+    placed.outputs = 8u << 24 | 0x1000, placed.coordinates = 7, placed.iterator = 0x0E40'000F, placed.iterate = 0x0700'0012, placed.pixels = {kStart, show(0, 0), kEnd};
+    placed.viewport = {256, 256, 64, 256, 0, 1};
+    placed.draw({0xBF29'8E7C, 0xBE13'68DE, 0, 0x3F36'8000, 0x40B4'1200, 0, 0, 0,   //
+                 0xC008'49C9, 0xBE96'43A4, 0, 0x400F'5800, 0xC0B2'5800, 0, 0, 0,   //
+                 0xBF56'FFD4, 0xBD08'7A2E, 0, 0x3F7B'C000, 0xC081'B600, 0, 0, 0},
+                {0, 1, 2});
+    placed.render();
+    const Pixel through[] = {{19, 17, 0x4095'6700}, {19, 21, 0x406A'B900}, {19, 24, 0x402F'7B00}, {14, 27, 0xBF23'E000}, {24, 28, 0x4020'B100}, {22, 30, 0x3FA8'2C00},
+                             {19, 32, 0xBF74'8800}, {18, 34, 0xC049'E200}, {19, 36, 0xC080'F300}, {26, 38, 0xBF40'A700}, {27, 41, 0xBFEB'A800}, {28, 45, 0xC06D'8100}};
+    for (const Pixel& c : through)
+        CHECK(placed.at(c.x, c.y) == c.value);
+    // The depth, again of whole triangles
+    const Whole depths[] = {{{{{864, 275, 0x3E3F'AD40}, {925, 654, 0x3F61'1890}, {55, 322, 0x3F11'3E00}}}, 604, 0xEBF7'F20C'7847'62CC},
+                  {{{{666, 107, 0x3F05'D960}, {81, 647, 0x3F4D'10A0}, {702, 371, 0x3EDC'95A0}}}, 341, 0x6761'F11F'8641'70B4},
+                  {{{{122, 169, 0x3DFC'1400}, {713, 151, 0x3F1B'C590}, {562, 416, 0x3F61'2CB0}}}, 301, 0x6A2B'402A'FB61'165A}};
+    for (const auto& c : depths) {
+        Scene scene;
+        const std::uint32_t depth = scene.put(Words(96 * 64, 0xABAB'ABAB), 4096);
+        scene.front = 0x01C0'0000, scene.cull = 0x1'0000;
+        scene.detail_words = {{27, 0x10'0000 | 2u << 3 | 2u << 17 | 4}, {29, depth}};
+        Words vertices;
+        for (const At& at : c.corners)
+            for (const std::uint32_t word : {bits(place(at.x)), bits(place(at.y)), at.value, at.over, 0u, 0u, 0u, 0u})
+                vertices.push_back(word);
+        scene.draw(vertices, {0, 1, 2});
+        scene.render();
+        Drawn all;
+        for (unsigned n = 0; n < 96 * 64; n++)
+            if (const std::uint32_t word = scene.memory().word(depth + 4 * n); word != 0xABAB'ABAB && word != bits(1.0f))
+                all.add(word);
+        CHECK(all.pixels == c.pixels && all.sum == c.sum);
+    }
 }
 
 void gpu_picture_coordinates() {
@@ -723,14 +827,14 @@ void gpu_picture_coordinates() {
             std::printf("  %x %x: %08x\n", c.outputs, c.coordinates, s.at(40, 20));
         CHECK(s.at(40, 20) == c.picture);
     }
-    // Coordinates kept as 16-bit floats: a little less than a half becomes one
+    // Coordinates kept as 16-bit floats: the nearest one is the next byte's
     for (const std::uint32_t halves : {0u, 1u, 2u}) {
         Scene s;
         s.outputs = 8u << 24 | 0x1000, s.coordinates = 7 << 3, s.halves = halves;
         s.iterator = 0x0EC0'000F, s.iterate = 0x0700'0032, s.pixels = {kStart, {0x40A4'0C3D, 0xA01D'8002}};
-        s.draw(sheet(-1, -1, 1, 1, 0, 0.49999f, 0.49999f, 0.49999f, 0.49999f), {0, 1, 2, 3}, 3);
+        s.draw(sheet(-1, -1, 1, 1, 0, 0.58232f, 0.58232f, 0.58232f, 0.58232f), {0, 1, 2, 3}, 3);
         s.render();
-        CHECK(s.at(40, 20) == (halves == 2 ? 0x8080'8080 : 0x7F7F'7F7F));
+        CHECK(s.at(40, 20) == (halves == 2 ? 0x9595'9595 : 0x9494'9494));
     }
     {
         Scene s;
@@ -745,18 +849,19 @@ void gpu_picture_coordinates() {
 }
 
 void gpu_picture_formats() {
-    // The same colour as 32-bit floats and as bytes; and where on the screen the pixel is
+    // The same colour as 32-bit floats and as bytes; and where on the screen the pixel is, 40.5 and
+    // 20.5, of which the nearest even bytes are made
     const struct {
         std::uint32_t iterator, iterate;
         std::array<std::uint32_t, 2> shade;
         std::uint32_t picture;
     } cases[] = {{0x0ED0'A00F, 0x0700'0032, {0x40A4'0C3D, 0xA01D'8002}, 0x80FF'6633},
                  {0x0EC0'A00F, 0x0700'0002, {0x5004'0001, 0xA000'0000}, 0x80FF'6633},
-                 {0x0E40'D00F, 0x0700'0012, {0x40A4'0C3D, 0xA009'0002}, 0x1529'1529}};
+                 {0x0E40'D00F, 0x0700'0012, {0x40A4'0C3D, 0xA009'0002}, 0x1428'1428}};
     for (const auto& c : cases) {
         Scene s;
         s.iterator = c.iterator, s.iterate = c.iterate, s.pixels = {kStart, c.shade};
-        s.draw(sheet(-1, -1, 1, 1, 0, 0.2f, 0.4f, 1, 0.5f), {0, 1, 2, 3}, 3);
+        s.draw(sheet(-1, -1, 1, 1, 0, 0.2f, 0.4f, 1, 0.503f), {0, 1, 2, 3}, 3);
         s.render();
         if (s.at(40, 20) != c.picture)
             std::printf("  %x: %08x\n", c.iterator, s.at(40, 20));
@@ -1260,8 +1365,9 @@ void gpu_picture_texture_fetch() {
         CHECK(throws<GpuUnknown>([&] { same(1, 0); }));
         CHECK(throws<GpuUnknown>([&] { same(2, 1u << 4); }));
     }
-    // Too few registers, and coordinates that are not there
-    CHECK(throws<GpuUnknown>([&] { draw(kLinearType, kFloat, 1, 1, {0}, 1, 1, 3u << 4, 0, 0, 0, 1); }));
+    // Too few registers, unless there is one channel only; and coordinates that are not there
+    CHECK(throws<GpuUnknown>([&] { draw(kLinearType, kBytes, 1, 1, {0}, 1, 1, 3u << 4, 0, 0, 0, 1); }));
+    CHECK(draw(kLinearType, kFloat, 1, 1, {0x3F80'1234}, 1, 1, 3u << 4, 0, 0, 0, 1) == 0x3F80'1234);
     CHECK(throws<GpuUnknown>([&] { draw(kLinearType, kBytes, 2, 1, two, 0, 1, 0, 0, 0, 0, 1); }));
 }
 
@@ -1527,8 +1633,66 @@ void gpu_picture_points() {
         CHECK(only(lit_points({{30.25f, 20.25f, 4.5f}}, coordinates), [](int x, int y) { return x >= 28 && x <= 31 && y >= 18 && y <= 21; }));
         // None is narrower than a pixel, as a dev kit has it
         CHECK(only(lit_points({{32.64453125f, 32.01953125f, 0}}, coordinates), [](int x, int y) { return x == 32 && y == 31; }));
+        for (const float size : {511.0f, 512.0f, 6000.0f, std::numeric_limits<float>::infinity()})  // the widest that there is
+            CHECK(only(lit_points({{300.25f, 20.25f, size}}, coordinates), [](int x, int) { return x >= 45; }));
         CHECK(only(lit_points({{32.75390625f, 32.26171875f, 0.25f}, {60.89453125f, 32.71484375f, 0.5f}}, coordinates), [](int x, int y) { return (x == 32 || x == 60) && y == 32; }));
     }
+}
+
+// A value, or the place of a texel, that is not that of the pixel's middle where that lies outside of
+// a triangle: of the second of four samples, or the third, the fourth, the first, if it is inside. As
+// a dev kit has it.
+void gpu_picture_centroids() {
+    // Coordinates from 0 to 1 over pixel (10, 20); what is right of or below an edge is not drawn
+    const auto at = [](bool texel, bool inside, std::uint32_t places, float right, float bottom, float hidden = 0, int slope = 0) {
+        Scene s;
+        s.samples = places == 0xEAA2'6E26 ? 0xC000'0000 : places == 0xCC44 ? 0x4000'0000 : 0, s.places = places, s.mean = s.samples ? 0x40'0000 : 0;
+        s.outputs = 8u << 24 | 0x1000, s.coordinates = 7;
+        if (texel) {  // four bits across in one byte, four down in the next
+            Words texels(256);
+            for (std::uint32_t n = 0; n < 256; n++)
+                texels[n] = n % 16 * 16 | n / 16 << 12;
+            const std::uint32_t from = s.put(texels, 4096);
+            s.texture = {2u << 6 | 2u << 3, 3u << 29 | 0x0Cu << 24 | 15u << 12 | 15u, from, 0x8000'0000u};
+            s.iterator = 0xF100 | (inside ? 0x10 : 0), s.iterate = 0x0700'0002, s.pixels = {kStart, show(0, 0), kEnd};
+        } else {
+            s.iterator = 0x0E40'000F | (inside ? 0x1'0000 : 0), s.iterate = 0x0700'0012, s.pixels = {kStart, {0x40A4'0C3D, 0xA01D'8002}};  // from 0 to 1 as bytes
+        }
+        if (slope)  // how much further it is in the next pixel, or in the next line
+            s.pixels.insert(s.pixels.begin() + 1, {0x08A4'4186, slope == 1 ? 0xA004'3000 : 0xA004'4000});
+        const auto lay = [&](float wide, float high, float z) {
+            Words corners;
+            for (const auto& [x, y] : {std::pair{0.0f, 0.0f}, {wide, 0.0f}, {0.0f, high}, {wide, high}})
+                for (const float v : {x / 40 - 1, 1 - y / 24, z, 1.0f, x - 10, y - 20, 0.0f, 1.0f})
+                    corners.push_back(bits(v));
+            s.draw(corners, {0, 1, 2, 3}, 3);
+        };
+        if (hidden > 0) {  // something nearer that far across, in black
+            const auto shown = s.pixels;
+            s.front = 0x00C0'0000, s.pixels = {kStart, {0xFCA0'0001, 0}, kEnd};
+            lay(hidden, 40, -0.5f);
+            s.pixels = shown;
+        }
+        lay(right, bottom, 0);
+        s.render();
+        return s.at(10, 20) & 0xFFFF;
+    };
+    const auto bytes = [](float u, float v, unsigned drawn, unsigned of) {
+        const auto one = [&](float c) { return static_cast<std::uint32_t>(c * 255 + 0.5f) * drawn / of; };
+        return one(u) | one(v) << 8;
+    };
+    constexpr std::uint32_t kOne = 0x88, kFour = 0xEAA2'6E26;
+    CHECK(at(false, false, kFour, 30, 30) == bytes(0.5f, 0.5f, 4, 4) && at(false, true, kFour, 30, 30) == bytes(14 / 16.0f, 6 / 16.0f, 4, 4));
+    CHECK(at(false, false, kFour, 10.5f, 30) == bytes(0.5f, 0.5f, 2, 4) && at(false, true, kFour, 10.5f, 30) == bytes(2 / 16.0f, 10 / 16.0f, 2, 4));
+    CHECK(at(false, true, kFour, 30, 20.25f) == bytes(6 / 16.0f, 2 / 16.0f, 1, 4) && at(false, true, kFour, 10.25f, 30) == bytes(2 / 16.0f, 10 / 16.0f, 1, 4));
+    CHECK(at(true, false, kFour, 30, 30) == 0x8080 && at(true, true, kFour, 30, 30) == 0x60E0 && at(true, true, kFour, 10.5f, 30) == 0x5010);
+    CHECK(at(false, true, kOne, 30, 30) == bytes(0.5f, 0.5f, 1, 1) && at(true, true, kOne, 30, 30) == 0x8080);
+    // A sample that lies behind something else is not one
+    CHECK(at(false, true, kFour, 30, 30, 10.5f) == bytes(14 / 16.0f, 6 / 16.0f, 2, 4) && at(false, true, kFour, 30, 30, 11) == 0);
+    CHECK(at(false, true, kFour, 10.75f, 30) == bytes(2 / 16.0f, 10 / 16.0f, 3, 4) && at(false, true, kFour, 10.75f, 30, 10.25f) == bytes(10 / 16.0f, 14 / 16.0f, 2, 4));
+    // Where the pixel beside it has none, that one's place for the slopes is its first sample's
+    CHECK(at(false, true, kFour, 30, 30, 0, 1) == bytes(1, 0, 4, 4) && at(false, true, kFour, 11, 30, 0, 1) == bytes(0.5f, 0, 4, 4));
+    CHECK(at(false, true, kFour, 30, 30, 0, 2) == bytes(0, 1, 4, 4) && at(false, true, kFour, 30, 21, 0, 2) == bytes(0, 0.75f, 4, 4));
 }
 
 // What tells a program its place in a point, in the three modes that points have. As a dev kit has it.
@@ -1565,6 +1729,15 @@ void gpu_picture_sprites() {
     };
     CHECK(texel(kDown, 17, 17) == 0xFF00'0001 && texel(kDown, 22, 17) == 0xFF00'0002 && texel(kDown, 17, 22) == 0xFF00'0003 && texel(kDown, 22, 22) == 0xFF00'0004);
     CHECK(texel(kUp, 17, 17) == 0xFF00'0003 && texel(kUp, 22, 22) == 0xFF00'0002 && texel(kNone, 22, 22) == 0xFF00'0001);
+    // At a triangle's corners the place is always 0, and none, as any value, if it has no area
+    for (const auto& [last, place] : {std::pair{35.5f, 0u}, {5.5f, 0x7FFF'FF00u}}) {
+        Scene s;
+        ready(s, 0x3'0000);
+        s.pixels = {kStart, show(0, 0), kEnd};
+        s.draw(corners({dot(10.5f, 5.5f, 1, 0, 5), dot(40.5f, 5.5f, 1, 0, 5), dot(20.5f, last, 1, 0, 5)}), {0, 1, 2}, 0);
+        s.render();
+        CHECK(s.at(10, 5) == place && s.at(40, 5) == place && s.at(20, static_cast<unsigned>(last)) == place && s.at(20, 20) != place);
+    }
     // What is no point has no such place
     Scene s;
     ready(s, 0);
@@ -1663,6 +1836,7 @@ void register_gpu_draw_tests(std::map<std::string, std::function<void()>>& tests
     tests["gpu_picture_samples"] = gpu_picture_samples;
     tests["gpu_samples_mean"] = gpu_samples_mean;
     tests["gpu_picture_interpolates"] = gpu_picture_interpolates;
+    tests["gpu_picture_to_the_bit"] = gpu_picture_to_the_bit;
     tests["gpu_picture_coordinates"] = gpu_picture_coordinates;
     tests["gpu_picture_formats"] = gpu_picture_formats;
     tests["gpu_picture_depth_and_clip"] = gpu_picture_depth_and_clip;
@@ -1683,6 +1857,7 @@ void register_gpu_draw_tests(std::map<std::string, std::function<void()>>& tests
     tests["gpu_picture_two_sides_and_bias"] = gpu_picture_two_sides_and_bias;
     tests["gpu_picture_outlines"] = gpu_picture_outlines;
     tests["gpu_picture_points"] = gpu_picture_points;
+    tests["gpu_picture_centroids"] = gpu_picture_centroids;
     tests["gpu_picture_sprites"] = gpu_picture_sprites;
     tests["gpu_picture_depth_kept"] = gpu_picture_depth_kept;
     tests["gpu_picture_lines"] = gpu_picture_lines;

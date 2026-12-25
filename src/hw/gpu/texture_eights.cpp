@@ -134,17 +134,20 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m256i halves(__m256 low, __m256 high) {
     return _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(a, b)), _mm_unpackhi_epi16(a, b), 1);
 }
 
-VITAEMU_AVX2 unsigned smaller_of(const float* levels) {
-    return static_cast<unsigned>(_mm256_movemask_ps(_mm256_cmp_ps(_mm256_loadu_ps(levels), _mm256_setzero_ps(), _CMP_GT_OQ)));
+VITAEMU_AVX2 unsigned from_level_on(const float* levels, float from) {
+    return static_cast<unsigned>(_mm256_movemask_ps(_mm256_cmp_ps(_mm256_loadu_ps(levels), _mm256_set1_ps(from), _CMP_GE_OQ)));
 }
 }  // namespace
 
 bool Texture::eight_alike(const float* levels, bool& smooth) const {
     if (!eights() || least != 0.0f || !rim.empty())
         return false;
-    const unsigned small = levels ? smaller_of(levels) : 0;
+    const unsigned small = levels ? from_level_on(levels, shown_small()) : 0;
     smooth = (small ? smooth_small : smooth_large) && kind != Kind::Words;
-    return (!small || (small == 255 && smaller.empty())) && (!smooth || floats.empty());
+    if ((small && small != 255) || (smooth && !floats.empty()))
+        return false;
+    // The first copy comes in a step of 1/64 above 0, or half way to it.
+    return !small || smaller.empty() || !from_level_on(levels, mixes_levels() ? 1.0f / 64 : 0.5f);
 }
 
 VITAEMU_AVX2 void Texture::sample_eight(const float* at_u, const float* at_v, bool smooth, float (*out)[8]) const {
@@ -160,19 +163,18 @@ VITAEMU_AVX2 void Texture::sample_eight(const float* at_u, const float* at_v, bo
     _mm256_zeroupper();
 }
 
-VITAEMU_AVX2 void Texture::read_eight(As as, unsigned values, const float* at_u, const float* at_v, bool smooth, std::uint32_t (*out)[64], unsigned lane) const {
+VITAEMU_AVX2 void Texture::read_eight(As as, const Share& share, const float* at_u, const float* at_v, bool smooth, std::uint32_t (*out)[64], unsigned lane) const {
     const Picks picks = picks_of(*this, at_u, at_v, smooth);
     const __m256i bytes = bytes_of(*this, picks, smooth);
     __m256 of[4];
     if (as != As::Stored)
         channels_of(*this, bytes, of);
     if (as == As::Half) {
-        store(out[0] + lane, halves(of[0], values > 1 ? of[1] : _mm256_setzero_ps()));
-        if (values > 2)
-            store(out[1] + lane, halves(of[2], values > 3 ? of[3] : _mm256_setzero_ps()));
+        for (unsigned c = 0; c < share.count; c += 2)
+            store(out[c / 2] + lane, halves(of[share.of[c]], c + 1 < share.count ? of[share.of[c + 1]] : _mm256_setzero_ps()));
     } else if (as == As::Float) {
-        for (unsigned c = 0; c < values; c++)
-            store(out[c] + lane, _mm256_castps_si256(of[c]));
+        for (unsigned c = 0; c < share.count; c++)
+            store(out[c] + lane, _mm256_castps_si256(of[share.of[c]]));
     } else {
         store(out[0] + lane, bytes);
     }
@@ -181,23 +183,23 @@ VITAEMU_AVX2 void Texture::read_eight(As as, unsigned values, const float* at_u,
 #else
 bool Texture::eight_alike(const float*, bool&) const { return false; }
 void Texture::sample_eight(const float*, const float*, bool, float (*)[8]) const {}
-void Texture::read_eight(As, unsigned, const float*, const float*, bool, std::uint32_t (*)[64], unsigned) const {}
+void Texture::read_eight(As, const Share&, const float*, const float*, bool, std::uint32_t (*)[64], unsigned) const {}
 #endif
 
-unsigned Texture::read(As as, unsigned values, const float* at_u, const float* at_v, const float* levels, std::uint32_t (*out)[64], unsigned count) const {
+unsigned Texture::read(As as, const Share& share, const float* at_u, const float* at_v, const float* levels, std::uint32_t (*out)[64], unsigned count) const {
     const bool plain = floats.empty() && sides.empty() && (as != As::Stored || raw == Raw::Byte);
-    unsigned words = as == As::Stored ? 1 : as == As::Half ? (values + 1) / 2 : values;
+    const unsigned words = registers(as, share.count);
     for (unsigned n = 0; n < count; n += 8) {
         const float* const level = levels ? levels + n : nullptr;
         if (bool smooth; plain && n + 8 <= count && eight_alike(level, smooth)) {
-            read_eight(as, values, at_u + n, at_v + n, smooth, out, n);
+            read_eight(as, share, at_u + n, at_v + n, smooth, out, n);
             continue;
         }
         const unsigned lanes = plain ? std::min(8u, count - n) : count;  // all the rest at once
         float between[4][64];
         std::uint32_t given[4][64];
         sample(at_u + n, at_v + n, level, between, lanes);
-        words = registers(as, values, between, given, lanes);
+        registers(as, share, between, given, lanes);
         for (unsigned w = 0; w < words; w++)
             std::memcpy(out[w] + n, given[w], lanes * sizeof given[w][0]);
         if (!plain)

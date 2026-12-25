@@ -377,11 +377,38 @@ void gpu_usse_special_values() {
                          Two{0x7FFF'FFFF, 0x7FC1'2345, 0x7FC1'2345, 0x7FC1'2345}, Two{kMost, kLeast, kLeast, kMost}, Two{0x3F80'0001, kOne, kOne, 0x3F80'0001}})
         CHECK(result(Operation::Min, t.a, t.b, false) == t.least && result(Operation::Max, t.a, t.b, false) == t.most);
     // As 16-bit floats: the nearest, the largest one for all that is larger, and one pattern with its sign for what is no number
-    constexpr std::uint32_t kHalves[][2] = {{0, 0}, {0x8000'0000, 0x8000}, {0x007F'FFFF, 0}, {0x3380'0000, 1}, {0x3300'0000, 0}, {0x387F'C000, 0x3FF}, {0x3F7F'FFFF, 0x3C00}, {0x477F'E000, 0x7BFF}, {0x477F'F000, 0x7BFF},
+    constexpr std::uint32_t kHalves[][2] = {{0, 0}, {0x8000'0000, 0x8000}, {0x007F'FFFF, 0}, {0x3380'0000, 1}, {0x3300'0000, 0}, {0x387F'C000, 0x3FF}, {0x3F7F'FFFF, 0x3C00}, {0x477F'E000, 0x7BFF}, {0x477F'EFFF, 0x7BFF}, {0x477F'F000, 0x7C00}, {0x477F'FFFF, 0x7C00},
                                             {0x4780'0000, 0x7BFF}, {0x7F7F'FFFF, 0x7BFF}, {0xFF7F'FFFF, 0xFBFF}, {kMost, 0x7C00}, {kLeast, 0xFC00}, {0x7FC0'0000, 0x7FFF}, {0xFFC0'0000, 0xFFFF}, {0x7F81'2345, 0x7FFF}, {0xFF81'2345, 0xFFFF}};
     for (const auto& [value, half] : kHalves)
         CHECK(result(Operation::Move, value, 0, true) == half);
     CHECK(result(Operation::Reciprocal, 0x0080'0000, 0, true) == 0x7BFF && result(Operation::Reciprocal, 1, 0, true) == 0x7C00 && result(Operation::ReciprocalRoot, 0xBF80'0000, 0, true) == 0x7FFF);
+}
+
+// A move of 16-bit floats keeps the bits of what is not a number, which any arithmetic makes one of its own.
+void gpu_usse_moved_halves() {
+    Lab lab;
+    GpuView view = lab.w.view();
+    UsseProgram program = read_usse(view, lab.w.bases, lab.w.shader({kStart, {0x3880'0421, 0x8500'0000}, kEnd}), false);  // mov.f16 o0, pa0
+    for (const bool quick : {false, true}) {
+        if (quick)
+            UsseMachine::prepare(program);
+        for (const std::uint32_t both : {0xFE00'7E00u, 0x7FFF'7E12u, 0xFFFF'7C00u, 0x8001'0001u, 0xFBFF'7BFFu}) {
+            lab.machine.primary[0].fill(both);
+            lab.machine.run(program, lab.uniforms, {}, 8, &view);
+            CHECK(lab.out(0) == both);
+        }
+    }
+}
+
+// The numbers of the core and of the pipe, with which programs find memory of their own: there is one of each here
+void gpu_usse_which_core() {
+    Lab lab;
+    GpuView view = lab.w.view();
+    // sa17 = the low half of sa16 * the core's number + the pipe's
+    const UsseProgram program = read_usse(view, lab.w.bases, lab.w.shader({{0xA883'0086, 0x5224'36D1}, kEnd}), true);
+    lab.uniforms[16] = 0x1234, lab.uniforms[17] = ~0u;
+    lab.machine.run(program, lab.uniforms, {}, 1, &view, false);
+    CHECK(lab.uniforms[17] == 0);
 }
 
 // The logarithm and the power of 2: close to what 64 bits give, exact where that is a whole number.
@@ -495,31 +522,58 @@ void gpu_lanes() {
     const auto unit = [&] { return static_cast<float>(random() % 1400) / 1000.0f - 0.2f; };
     const auto any = [&] { return random() % 16 ? unit() : std::bit_cast<float>(static_cast<std::uint32_t>(random() % 2 ? random() : 0x7F80'0000 | random())); };
     unsigned narrow = 0;
-    for (const bool allowed : {true, false})
+    std::uint64_t both[2]{};
+    for (const bool allowed : {true, false}) {
+        random.seed(3);
+        std::uint64_t& products = both[allowed];
         for (unsigned round = 0; round < 200; round++) {
             allow_eights(allowed);
             CHECK(allowed || !eights());
-            const float value[3] = {some(), some(), some()};
-            float x[64], y[64], w[64], out[64];
+            // Values between the corners, with 15 bits after the first; what is no number has all of them
+            const double none = std::numeric_limits<double>::quiet_NaN();
+            const TilePlane value{round % 9 ? some() : -none, some() / 64.0, round % 13 ? some() / 64.0 : 0.0};
+            const auto shorter = [](double v) {
+                int up = 0;
+                const double part = std::frexp(v, &up);
+                return v != v ? 0x7FFF'FF00 : bits(static_cast<float>(std::ldexp(std::trunc(std::ldexp(part, 16)), up - 16)));
+            };
+            float x[64], y[64], w[64], out[64], over[64];
             for (unsigned n = 0; n < 64; n++)
-                x[n] = some(), y[n] = some(), w[n] = some();
-            for (const unsigned lanes : {64u, 24u, 13u})
-                for (const float* const by : {static_cast<const float*>(nullptr), static_cast<const float*>(w)}) {
-                    interpolate(value, x, y, by, out, lanes);
-                    for (unsigned n = 0; n < lanes; n++)
-                        CHECK(out[n] == (value[0] + value[1] * x[n] + value[2] * y[n]) * (by ? w[n] : 1.0f));
+                x[n] = static_cast<float>(random() % 512) / 16, y[n] = static_cast<float>(random() % 512) / 16;
+            for (const unsigned lanes : {64u, 24u, 13u}) {
+                interpolate(value, x, y, out, lanes);
+                for (unsigned n = 0; n < lanes; n++)
+                    CHECK(bits(out[n]) == shorter(value.start + value.across * x[n] + value.down * y[n]));
+            }
+            // Over another one: nearly right, and exactly by a power of two. Where that is 0, has no
+            // end or is no number, or the outcome is, as it is with floats.
+            const auto shortened = [&](float v) { return std::bit_cast<float>(shorter(v)); };
+            for (unsigned n = 0; n < 64; n++) {
+                const auto odd = [&] { return std::array{0.0f, -0.0f, INFINITY, -INFINITY, std::bit_cast<float>(0x7FFF'FF00u), shortened(3e38f), shortened(2e-38f)}[random() % 7]; };
+                w[n] = random() % 8 ? shortened(some()) : random() % 4 ? std::ldexp(random() % 2 ? 1.0f : -1.0f, static_cast<int>(random() % 9) - 4) : odd();
+                out[n] = random() % 16 ? shortened(some()) : odd();
+            }
+            for (const unsigned lanes : {64u, 24u, 8u, 5u}) {
+                Divisors by;
+                find_divisors(w, by, lanes);
+                std::copy_n(out, 64, over);
+                divide(over, by, lanes);
+                for (unsigned n = 0; n < 64; n++) {
+                    const float plain = out[n] * (1.0f / w[n]), size = std::abs(plain);
+                    int power = 0;
+                    if (n >= lanes)
+                        CHECK(bits(over[n]) == bits(out[n]));
+                    else if (std::abs(std::frexp(w[n], &power)) == 0.5f || !(size > 1e-37f && size < INFINITY))
+                        CHECK(bits(over[n]) == shorter(plain) || size < 1e-37f);
+                    else
+                        CHECK((bits(over[n]) & 0xFF) == 0 && std::abs(over[n] / plain - 1) < 1e-4f);
+                    products = (products ^ (n < lanes ? bits(over[n]) : 0)) * 0x100'0000'01B3;
                 }
-            for (const unsigned lanes : {64u, 16u, 5u}) {
-                std::copy_n(w, 64, out);
-                out[3] = 0;
-                invert(out, lanes);
-                for (unsigned n = 0; n < 64; n++)
-                    CHECK(out[n] == (n == 3 ? INFINITY : n < lanes ? 1.0f / w[n] : w[n]));
             }
             const unsigned pixel = random() % 4096;
-            middles(pixel, value[0], out);
+            middles(pixel, out);
             for (unsigned n = 0; n < 8; n++)
-                CHECK(out[n] == static_cast<float>(pixel + n) + 0.5f - value[0]);
+                CHECK(out[n] == static_cast<float>(pixel + n) + 0.5f);
             // Numbers of the size that a triangle across the guard band has
             std::int64_t start[3], across[3];
             for (unsigned n = 0; n < 3; n++) {
@@ -553,12 +607,16 @@ void gpu_lanes() {
                     v = any();
             std::uint32_t words[64];
             for (const unsigned lanes : {64u, 16u, 5u}) {
+                // What is not a number always has the same bits, without a sign
+                four[0][round % 5] = -std::numeric_limits<float>::quiet_NaN();
+                four[1][(round + 2) % 5] = std::numeric_limits<float>::quiet_NaN();
                 as_halves(four[0], four[1], words, lanes);
+                const auto half = [](float v) { return v == v ? to_half(v) : 0x7FFF; };
                 for (unsigned n = 0; n < lanes; n++)
-                    CHECK(words[n] == (to_half(four[0][n]) | to_half(four[1][n]) << 16));
+                    CHECK(words[n] == (half(four[0][n]) | half(four[1][n]) << 16));
                 as_halves(four[2], nullptr, words, lanes);
                 for (unsigned n = 0; n < lanes; n++)
-                    CHECK(words[n] == to_half(four[2][n]));
+                    CHECK(words[n] == half(four[2][n]));
                 const unsigned count = 1 + round % 4;
                 const float* from[4] = {};
                 std::copy_n(std::initializer_list<const float*>{four[0], four[1], four[2], four[3]}.begin(), count, from);
@@ -572,13 +630,18 @@ void gpu_lanes() {
             }
 
             // The depth of a row
-            DepthRow row{unit(), some() / 5000.0f, some() / 5000.0f, static_cast<float>(random() % 30 * 32), -some(), some(), static_cast<std::uint32_t>(round % 8), round % 16 > 7};
+            DepthRow row{{unit(), some() / 5000.0f, some() / 5000.0f}, static_cast<float>(random() % 16) / 16, static_cast<float>(random() % 512) / 16, static_cast<std::uint32_t>(round % 8), round % 16 > 7};
             if (round % 11 == 0)
-                row.across = row.down = 0;
+                row.plane.across = row.plane.down = 0;
             if (round % 23 == 0)
-                row.start = NAN;
+                row.plane.start = none;
             float kept[32], was[32];
-            const auto depth_at = [&](unsigned n) { return row.start + row.across * (row.left + static_cast<float>(n) + row.x) + row.down * row.y; };
+            for (unsigned n = 0; n < 32; n++) {  // cut off to a float
+                const double exact = row.plane.start + row.plane.down * row.y + row.plane.across * (n + row.x);
+                const float z = row.depth_at(n);
+                CHECK(exact != exact ? z != z : std::abs(z) <= std::abs(exact) && std::abs(std::nextafter(z, exact < 0 ? -9.0f : 9.0f)) > std::abs(exact));
+            }
+            const auto depth_at = [&](unsigned n) { return row.depth_at(n); };
             for (unsigned n = 0; n < 32; n++)
                 was[n] = kept[n] = random() % 3 ? unit() : std::max(depth_at(n), 0.0f);
             const std::uint32_t bits_of = random() % 5 ? random() : ~0u, passed = test_depth(row, bits_of, kept);
@@ -616,7 +679,9 @@ void gpu_lanes() {
             place_colour(rows[3], 7, 0);
             CHECK(rows[3][0] != 7 && rows[3][31] != 7);
         }
+    }
     allow_eights(true);
+    CHECK(both[0] == both[1]);
     CHECK(narrow > 50 && narrow < 350);
 }
 
@@ -776,22 +841,41 @@ void gpu_usse_whole_numbers() {
 void gpu_usse_selects() {
     Lab lab;
     const auto f = [](float v) { return bits(v); };
-    // pa2 = a byte for each of four channels: pa0.xyzw > sa4.xyzw
+    // pa2 = a byte for each of four channels, and pa3 = 0: pa0.xyzw > sa4.xyzw. Of the second
+    // operand only two 32-bit numbers are read, the other two are 0. This and what follows is
+    // what a dev kit gives.
     for (unsigned n = 0; n < 4; n++)
-        lab.uniforms[4 + n] = f(2.0f);
-    lab.run({{0x7800'8A82, 0xB033'8002}}, {f(3), f(1), f(2), f(5)});
-    CHECK(lab.machine.primary[2][0] == 0xFF00'00FF);
-    // The same with four registers: ge
-    lab.run({{0x7800'8922, 0xB033'8002}}, {f(3), f(1), f(2), f(5)});
-    CHECK(lab.machine.primary[2][0] == ~0u && lab.machine.primary[3][0] == 0 && lab.machine.primary[4][0] == ~0u);
+        lab.uniforms[4 + n] = f(n < 2 ? 2.0f : n == 2 ? -2.0f : 6.0f);
+    const Words four{f(3), f(1), f(-1), f(5)};
+    lab.run({{0x7800'8A82, 0xB033'8002}}, four);
+    CHECK(lab.machine.primary[2][0] == 0xFF00'00FF && lab.machine.primary[3][0] == 0 && lab.machine.primary[4][0] == 0);
+    // A register for each of the first two: all ones (gt), or the number 1 (ge). The others stay.
+    lab.machine.primary[4].fill(7);
+    lab.run({{0x7800'8A92, 0xB033'8002}}, four);
+    CHECK(lab.machine.primary[2][0] == ~0u && lab.machine.primary[3][0] == 0 && lab.machine.primary[4][0] == 7);
+    lab.run({{0x7800'8922, 0xB033'8002}}, four);
+    CHECK(lab.machine.primary[2][0] == f(1) && lab.machine.primary[3][0] == 0 && lab.machine.primary[4][0] == 7);
+    // Four 16-bit floats, all of them read: 1, 2, 3, 4 > 2, 1, 4, 3
+    lab.uniforms[4] = 0x3C00'4000, lab.uniforms[5] = 0x4200'4400;
+    const auto halves = [&](unsigned way) {
+        lab.run({{0x7800'0A82 | way << 4, 0xB033'8002}}, {0x4000'3C00, 0x4400'4200, 9, 9});
+        return std::array{lab.machine.primary[2][0], lab.machine.primary[3][0]};
+    };
+    CHECK((halves(0) == std::array{0xFF00'FF00u, 0u}) && (halves(1) == std::array{0xFFFF'0000u, 0xFFFF'0000u}) && (halves(2) == std::array{0x3C00'0000u, 0x3C00'0000u}));
+    CHECK(throws<GpuUnknown>([&] { halves(3); }));
     // One whole number: pa3 = pa1 < sa2
     lab.uniforms[2] = 7;
-    lab.run({{0x7800'0692, 0xB077'8082}}, {0, 6});
-    CHECK(lab.machine.primary[3][0] == ~0u);
-    // cmov8.i32: pa10 = sa3 or pa2, byte by byte as the bytes of pa1 say
+    const auto whole = [&](unsigned way) {
+        lab.run({{0x7800'0682 | way << 4, 0xB077'8082}}, {0, 6});
+        return lab.machine.primary[3][0];
+    };
+    CHECK(whole(0) == 0xFF && whole(1) == ~0u && whole(2) == 1);
+    // cmov8.i32: pa10 = sa3 or pa2, all of it by the first byte of pa1
     lab.uniforms[3] = 0x4433'2211;
-    lab.run({{0x3800'82A6, 0xBF28'1083}}, {0, 0x00FF'00FF, 0xAABB'CCDD});
-    CHECK(lab.machine.primary[10][0] == 0x44BB'22DD);
+    lab.run({{0x3800'82A6, 0xBF28'1083}}, {0, 0x0000'0001, 0xAABB'CCDD});
+    CHECK(lab.machine.primary[10][0] == 0xAABB'CCDD);
+    lab.run({{0x3800'82A6, 0xBF28'1083}}, {0, 0xFFFF'FF00, 0xAABB'CCDD});
+    CHECK(lab.machine.primary[10][0] == 0x4433'2211);
     // cmov.i32: all of it, by the whole register
     lab.run({{0x3800'42A6, 0xBF28'1083}}, {0, 0x0000'0100, 0xAABB'CCDD});
     CHECK(lab.machine.primary[10][0] == 0xAABB'CCDD);
@@ -891,8 +975,9 @@ void gpu_usse_textures() {
         return lab.out(0) & 255;
     };
     const float middle = 0.4999f;
-    CHECK(red(0, 0, {bits(middle), bits(middle)}) == 255);                    // nothing says that it is small
-    CHECK(red(0, 2, {bits(middle), bits(middle), bits(0.0f)}) == 255);        // the level
+    CHECK(red(0, 0, {bits(middle), bits(middle)}) == 68);                     // without neighbours the level is 0, which counts as small
+    CHECK(red(0, 2, {bits(middle), bits(middle), bits(-0.1f)}) == 255);       // the level
+    CHECK(red(0, 2, {bits(middle), bits(middle), bits(0.0f)}) == 68);
     CHECK(red(0, 2, {bits(middle), bits(middle), bits(1.0f)}) == 68);       // 33 of 64 steps twice, rounded
     CHECK(red(0, 3, {bits(middle), bits(middle), 0, 0, 0, 0}) == 255);        // the slopes
     CHECK(red(0, 3, {bits(middle), bits(middle), 0, 0, 0, bits(0.6f)}) == 68);
@@ -952,13 +1037,21 @@ void gpu_usse_texture_forms() {
     CHECK(level(2) == 0x84);  // and is the third coordinate too: towards +z
     CHECK(level(1) == 0x84);
     set(2, 0);
-    set(4, 0.9f);
-    CHECK(level(3) == 0);  // less than a pixel of the face for a pixel of the screen
-    set(4, 2.0f);
+    // They count as ways across and down the face, whose width is 1, and not as ways of the
+    // direction: how far that points is all the same, and so is a way out of the face.
+    set(4, 0.6f);
+    CHECK(level(3) == 0);
+    set(4, 0.8f);
     CHECK(level(3) == 0x80);
-    set(4, 0), set(8, 2.0f);
+    set(4, 0), set(8, 0.8f);
     CHECK(level(3) == 0x80);
-    set(8, 0);
+    set(8, 0), set(0, 100);
+    CHECK(level(3) == 0);
+    set(4, 0.8f);
+    CHECK(level(3) == 0x80);
+    set(4, 0), set(0, 1), set(6, 100);
+    CHECK(level(3) == 0);
+    set(6, 0);
     // The level of the neighbours: the direction turns by far from one pixel to the next
     for (const float step : {0.001f, 0.9f}) {
         for (unsigned n = 0; n < 64; n++) {
@@ -975,6 +1068,11 @@ void gpu_usse_texture_forms() {
         large.sides.push_back(plain(64, n));
     CHECK(std::abs(large.cube_level_between({0.47457123f, 0.16547394f, -0.52853394f}, {0.47621155f, 0.11103249f, -0.63705444f}, {0.3965149f, 0.17546082f, -0.3550415f}) - 3.25f) <= 1.0f / 32);
     CHECK(std::abs(large.cube_level_between({0.32173157f, 0.07656097f, -0.39860535f}, {0.32337189f, 0.022118568f, -0.50712585f}, {0.24367523f, 0.08654594f, -0.22511673f}) - 3.5f) <= 1.0f / 32);
+    const auto steps = [&](std::array<float, 9> v) { return static_cast<int>(std::floor(large.cube_level_between({v[0], v[1], v[2]}, {v[3], v[4], v[5]}, {v[6], v[7], v[8]}) * 64)); };
+    CHECK(steps({-0.217880249f, -0.0845813751f, -0.733596802f, -0.214889526f, -0.0745620728f, -0.732772827f, -0.197288513f, -0.0589418411f, -0.722930908f}) == 30);
+    CHECK(steps({0.802871704f, -0.944015503f, -0.851501465f, 0.835159302f, -0.954071045f, -0.878448486f, 0.818634033f, -0.957733154f, -0.862228394f}) == 5);
+    CHECK(steps({1.17453003f, 1.09140015f, 0.909988403f, 1.22897339f, 1.1736145f, 0.874313354f, 1.15097046f, 1.10107422f, 0.881378174f}) == 77);
+    CHECK(steps({0.9243927f, 0.985107422f, 0.809707642f, 0.97883606f, 1.06735229f, 0.774047852f, 0.900848389f, 0.994812012f, 0.781112671f}) == 110);
     // Two coordinates: the level is added to as well
     Texture flat = plain(2, 7);
     flat.smaller.push_back(plain(1, 9));
@@ -998,42 +1096,39 @@ void gpu_usse_texture_forms() {
     Texture words = plain(1, 0);
     words.pixels.clear();
     words.kind = Texture::Kind::Words;
-    words.raw = Texture::Raw::Word, words.raw_bits = 32, words.channels = 2;
+    words.raw = Texture::Raw::Word, words.raw_bits = 32, words.for_fewer.floats = {2, {0, 1}}, words.for_four.floats = {4, {1, 0, 2, 3}};
     words.floats = {{std::bit_cast<float>(0x8000'0000u), std::bit_cast<float>(0x7FA0'0001u), 0, 0}};
     for (const unsigned format : {0u, 3u}) {
         lab.machine.primary[12].fill(77);
         sample(words, 2, 0, format, true);
         CHECK(got(0) == 0x8000'0000 && got(1) == 0x7FA0'0001 && got(2) == 77);  // two channels, and no more
     }
-    words.channels = 1;
+    words.for_fewer.floats = {1, {0}};
     lab.machine.primary[11].fill(77);
     sample(words, 2, 0, 3, true);
     CHECK(got(0) == 0x8000'0000 && got(1) == 77);
     // All four channels where the program asks for four
     sample(words, 2, 0, 3, false);
-    CHECK(got(1) == 0x7FA0'0001 && got(2) == 0);
+    CHECK(got(0) == 0x7FA0'0001 && got(1) == 0x8000'0000 && got(2) == 0);
     // As stored: 16 bits with a sign, two to a register; bytes with a sign
     Texture pair = plain(1, 0);
     pair.pixels.clear();
     pair.kind = Texture::Kind::Halves;  // as they are here
     pair.floats = {{-1.0f, 0.5f, 0.25f, -0.25f}};
-    pair.raw = Texture::Raw::Signed, pair.raw_bits = 16, pair.raw_scale = 32767, pair.channels = 2;
+    pair.raw = Texture::Raw::Signed, pair.raw_bits = 16, pair.raw_scale = 32767, pair.for_four.halves = {2, {0, 1}};
     lab.machine.primary[11].fill(77);
     sample(pair, 2, 0, 0, false);
     CHECK(got(0) == 0x4000'8001 && got(1) == 77);
-    pair.raw_bits = 8, pair.raw_scale = 127, pair.channels = 4;
+    pair.raw_bits = 8, pair.raw_scale = 127, pair.for_four.halves = {};
     sample(pair, 2, 0, 0, false);
     CHECK(got(0) == 0xE020'4081);
-    // 16-bit floats: two to a register, one channel in the first half
+    // 16-bit floats: two to a register, one channel with the last of the four
     sample(pair, 2, 0, 2, false);
     CHECK(got(0) == 0x3800'BC00 && got(1) == 0xB400'3400);
-    pair.channels = 1;
+    pair.for_fewer.halves = {2, {0, 3}};
     lab.machine.primary[11].fill(77);
     sample(pair, 2, 0, 2, true);
-    CHECK(got(0) == 0xBC00 && got(1) == 77);
-    // Fewer than four channels of a texture that has four is not known
-    pair.channels = 4;
-    CHECK(throws<GpuUnknown>([&] { sample(pair, 2, 0, 3, true); }));
+    CHECK(got(0) == 0xB400'BC00 && got(1) == 77);
     pair.raw = Texture::Raw::None;
     CHECK(throws<GpuUnknown>([&] { sample(pair, 2, 0, 0, false); }));
 }
@@ -1054,15 +1149,265 @@ void gpu_usse_fixed_point() {
         return std::pair{lab.machine.primary[0][0], lab.machine.primary[1][0]};
     };
     // What is not written stays
-    CHECK((pack(1.99f, -1, 0.125f, 1) == std::pair{0x020C'05FBu, (bits(-1.0f) & ~0x3FFu) | 0xFF}));
-    CHECK((pack(1, 1, 0, -2).first == 0x0003'FCFFu && (lab.machine.primary[1][0] & 0x3FF) == 0x202));
-    CHECK((pack(10, -10, 0, 0).first & 0xFFFFF) == (511u | 512u << 10));
-    lab.machine.primary[0].fill(0x020C'05FB);
-    lab.machine.primary[1].fill(0x202);
+    CHECK((pack(1.99f, -1, 0.125f, 1) == std::pair{0xC20C'05FBu, (bits(-1.0f) & ~0xFFu) | 0x3F}));
+    CHECK((pack(1, 1, 0, -2).first == 0x8003'FCFFu && (lab.machine.primary[1][0] & 0xFF) == 0x80));
+    CHECK((pack(10, -10, NAN, 0).first & 0x3FFF'FFFF) == (510u | 514u << 10));
+    CHECK((pack(0.5f, 1.5f, -1.5f, 0).first & 0x3FFF'FFFF) == (128u | 382u << 10 | (1024u - 382) << 20));  // of two that are as near, the even one
+    lab.machine.primary[0].fill(0x820C'05FB);
+    lab.machine.primary[1].fill(0xABCD'EF80);
     run({0x4081'0F7E, 0xA01D'8000});  // and back as 16-bit floats
     CHECK(lab.machine.primary[0][0] == (to_half(507 / 255.0f) | to_half(-1.0f) << 16));
     CHECK(lab.machine.primary[1][0] == (to_half(32 / 255.0f) | to_half(-510 / 255.0f) << 16));
     CHECK(throws<GpuUnknown>([&] { run({0x4081'0F7E, 0xA019'8000}); }));  // read without the bit of normalizing
+}
+
+// Four numbers of 10-bit fixed point, one behind the other in 40 bits of two registers.
+std::array<std::uint32_t, 2> tens(int x, int y, int z, int w) {
+    std::uint64_t all = 0;
+    for (const int v : {w, z, y, x})
+        all = all << 10 | (static_cast<std::uint32_t>(v) & 0x3FF);
+    return {static_cast<std::uint32_t>(all), static_cast<std::uint32_t>(all >> 32)};
+}
+// a / 255 to the nearest whole number, for any sign
+int over_255(int v) { return static_cast<int>(std::floor((v + 127) / 255.0)); }
+
+// Sums and products of 10-bit fixed point: register numbers from 64 on, of what are bytes otherwise.
+void gpu_usse_fixed_sums() {
+    Lab lab;
+    const std::array<int, 4> a{510, -510, 100, -77}, b{255, 200, -300, 33}, c{-5, 400, 510, -255};
+    const auto put = [&](unsigned reg, const std::array<int, 4>& v) {
+        const auto words = tens(v[0], v[1], v[2], v[3]);
+        lab.machine.primary[reg].fill(words[0]), lab.machine.primary[reg + 1].fill(words[1] | 0x5A5A'5A00);
+    };
+    const auto run = [&](std::array<std::uint32_t, 2> word) {
+        put(0, a), put(2, b), put(4, c);
+        for (auto& reg : lab.machine.output)
+            reg.fill(0x1234'5678);
+        GpuView view = lab.w.view();
+        lab.machine.run(read_usse(view, lab.w.bases, lab.w.shader({kStart, word, kEnd}), false), lab.uniforms, {}, 5);
+    };
+    // o0 = the numbers that f gives; what is behind the 40 bits stays
+    const auto is = [&](auto&& f) {
+        std::array<int, 4> v{};
+        for (unsigned n = 0; n < 4; n++)
+            v[n] = std::clamp(f(n), -510, 510);
+        const auto words = tens(v[0], v[1], v[2], v[3]);
+        return lab.out(0) == words[0] && lab.out(1) == (0x1234'5600 | words[1]) && lab.machine.output[0][4] == words[0];
+    };
+    // o0 = pa0 * the first factor, then + or -, or the smaller or the larger, pa2 * the second
+    const auto two = [](unsigned meets, unsigned first, unsigned first_less, unsigned second, unsigned second_less) {
+        return op(0x12, {{32, 1}, {21, 64}, {30, kPrimary}, {7, 64}, {28, kPrimary}, {0, 64 + 2}, {43, 15}, {52, meets}, {41, meets}, {38, first}, {56, first_less}, {35, second}, {47, second_less}});
+    };
+    run(two(0, 0, 1, 0, 1));
+    CHECK(is([&](unsigned n) { return a[n] + b[n]; }));
+    run(two(1, 0, 1, 0, 1));
+    CHECK(is([&](unsigned n) { return a[n] - b[n]; }));
+    run(two(2, 0, 1, 0, 1));
+    CHECK(is([&](unsigned n) { return std::min(a[n], b[n]); }));
+    run(two(3, 0, 1, 0, 1));
+    CHECK(is([&](unsigned n) { return std::max(a[n], b[n]); }));
+    run(two(0, 6, 0, 0, 0));
+    CHECK(is([&](unsigned n) { return over_255(a[n] * b[n]); }));
+    run(two(0, 3, 0, 7, 1));  // by the first alpha, and by 1 less the second
+    CHECK(is([&](unsigned n) { return over_255(a[n] * a[3] + b[n] * (255 - b[3])); }));
+    // The same to bytes, held between 0 and 255
+    auto bytes = two(0, 0, 1, 0, 1);
+    bytes[1] ^= 64u << 21;
+    run(bytes);
+    CHECK(lab.out(0) == 0x0000'00FF && lab.out(1) == 0x1234'5678);
+    // Three sources: o0 = pa0 * pa4 + pa2, and pa0 * pa4 + pa2 * (1 - pa4)
+    const auto three = [](unsigned second, unsigned second_less) {
+        return op(0x11, {{32, 1}, {21, 64}, {34, 1}, {14, 64 + 4}, {30, kPrimary}, {7, 64}, {28, kPrimary}, {0, 64 + 2}, {38, 4}, {35, second}, {47, second_less}, {44, 1}});
+    };
+    run(three(0, 1));
+    CHECK(is([&](unsigned n) { return over_255(a[n] * c[n]) + b[n]; }));
+    run(three(4, 1));
+    CHECK(is([&](unsigned n) { return over_255(a[n] * c[n] + b[n] * (255 - c[n])); }));
+    // No number counts for more than 510, whatever the 10 bits say
+    lab.machine.primary[6].fill(tens(-512, 511, -511, 0)[0]);
+    lab.machine.primary[7].fill(0);
+    auto least = two(0, 0, 1, 0, 0);
+    least[1] += 6 << 7;
+    run(least);
+    CHECK(is([](unsigned n) { return std::array{-510, 510, -510, 0}[n]; }));
+    // Moves: pa2.z to o0.y alone, and all four in another order
+    run(op(0x08, {{41, 7}, {38, 7}, {34, 2}, {32, 1}, {30, kPrimary}, {7, 2}, {0, 2}}));
+    CHECK(lab.out(0) == ((0x1234'5678 & ~(0x3FFu << 10)) | (static_cast<std::uint32_t>(b[2]) & 0x3FF) << 10));
+    run(op(0x07, {{40, 3}, {35, 0}, {32, 1}, {30, kPrimary}, {24, 15}, {6, 1}}));
+    CHECK(is([&](unsigned) { return b[0]; }));
+    // p0: whether pa0.x is below pa4.x, with their signs; then o0 = 1
+    const auto below = [&](unsigned channel, unsigned first, unsigned second) {
+        lab.machine.output[0].fill(0);
+        const auto test = op(0x09, {{50, 1}, {42, 1}, {40, 2}, {39, 1}, {36, channel}, {30, kPrimary}, {7, 64 + first}, {28, kPrimary}, {18, 2}, {14, 8}, {0, 64 + second}});
+        const auto mark = op(0x1F, {{58, 1}, {53, 1}, {55, 1}, {41, 1}, {32, 1}, {0, 1}});
+        put(0, a), put(2, b), put(4, c);
+        GpuView view = lab.w.view();
+        lab.machine.run(read_usse(view, lab.w.bases, lab.w.shader({kStart, test, mark, kEnd}), false), lab.uniforms, {}, 1);
+        return lab.out(0) == 1;
+    };
+    for (unsigned channel = 0; channel < 4; channel++)
+        CHECK(below(channel, 0, 4) == (a[channel] < c[channel]) && below(channel, 4, 0) == (c[channel] < a[channel]));
+}
+
+// Four bytes at once: a * b + c of whole numbers, and the factors of colours as they are numbered.
+void gpu_usse_four_bytes() {
+    Lab lab;
+    const std::uint32_t a = 0x80FE'1003, b = 0x0203'0405, c = 0xFF01'0A7F;
+    const auto byte = [](std::uint32_t v, unsigned n) { return static_cast<int>(v >> (8 * n) & 255); };
+    const auto run = [&](std::array<std::uint32_t, 2> word) {
+        lab.machine.output[0].fill(0x1234'5678);
+        lab.run({word}, {a, b, c});
+    };
+    const auto is = [&](auto&& f) {
+        for (unsigned n = 0; n < 4; n++)
+            if (byte(lab.out(0), n) != (f(n) & 255))
+                return false;
+        return true;
+    };
+    // o0 = pa0 * pa1 + pa2, and what else a bit says
+    const auto mad = [](std::initializer_list<std::pair<unsigned, std::uint64_t>> more) {
+        auto word = op(0x13, {{32, 1}, {30, kPrimary}, {7, 0}, {28, kPrimary}, {0, 1}, {34, 1}, {14, 2}});
+        for (const auto& [at, value] : more)
+            word[0] |= static_cast<std::uint32_t>(value << (at - 32));
+        return word;
+    };
+    run(mad({}));
+    CHECK(is([&](unsigned n) { return byte(a, n) * byte(b, n) + byte(c, n); }));
+    run(mad({{35, 1}}));
+    CHECK(is([&](unsigned n) { return byte(a, n) * byte(b, n) - byte(c, n); }));
+    run(mad({{43, 1}}));  // held at 255
+    CHECK(is([&](unsigned n) { return std::min(byte(a, n) * byte(b, n) + byte(c, n), 255); }));
+    run(mad({{56, 1}, {40, 1}, {42, 1}}));  // 1 less the first's colour, the second's alpha, the third's colour
+    CHECK(is([&](unsigned n) { return n < 3 ? (255 - byte(a, n)) * byte(b, n) + 255 - byte(c, n) : byte(a, n) * (255 - byte(b, n)) + byte(c, n); }));
+    run(mad({{37, 1}, {36, 1}}));  // the colours of both are their alphas
+    CHECK(is([&](unsigned n) { return byte(a, 3) * byte(b, 3) + byte(c, n); }));
+    run(mad({{52, 1}}));  // the first is added to its own product, but for the alpha; then that alone
+    CHECK(is([&](unsigned n) { return byte(a, n) * byte(b, n) + byte(n < 3 ? a : c, n); }));
+    run(mad({{41, 1}, {52, 2}}));
+    CHECK(is([&](unsigned n) { return byte(a, n) * byte(b, n) + (n < 3 ? byte(c, 3) : byte(a, 3)); }));
+    // Twice, with the steps that an instruction before it gives: of the target, c, a and b
+    lab.run({{0xFA10'0000, 0x0101'0000}, mad({{44, 1}})}, {a, b, c, 0x0101'0101});
+    CHECK(is([&](unsigned n) { return byte(a, n) * byte(b, n) + byte(c, n); }));
+    CHECK(byte(lab.out(1), 1) == ((byte(a, 1) * byte(b, 1) + 1) & 255));
+
+    // o0 = pa0 * the first factor + pa1 * the second: which is which by its number
+    const auto over = [](int v) { return (v + 127) / 255; };
+    const auto shared = [&](unsigned first, unsigned second) {
+        run(op(0x12, {{32, 1}, {30, kPrimary}, {28, kPrimary}, {0, 1}, {43, 15}, {38, first}, {35, second}}));
+    };
+    shared(6, 0);
+    CHECK(is([&](unsigned n) { return over(byte(a, n) * byte(b, n)); }));
+    shared(2, 0);
+    CHECK(is([&](unsigned n) { return over(byte(a, n) * byte(a, n)); }));
+    shared(3, 7);
+    CHECK(is([&](unsigned n) { return over(byte(a, n) * byte(a, 3) + byte(b, n) * byte(b, 3)); }));
+    CHECK(throws<GpuUnknown>([&] { shared(4, 0); }));
+    CHECK(throws<GpuUnknown>([&] { shared(0, 5); }));
+    // The other form: the smaller of the first alpha and 1 less the second, for the colour; and 1 less the first
+    const auto separate = [&](std::initializer_list<std::pair<unsigned, std::uint64_t>> more) {
+        auto word = op(0x10, {{32, 1}, {30, kPrimary}, {28, kPrimary}, {0, 1}});
+        for (const auto& [at, value] : more)
+            word[at / 32 ^ 1] |= static_cast<std::uint32_t>(value << (at % 32));
+        run(word);
+    };
+    separate({{38, 5}, {52, 1}});
+    CHECK(is([&](unsigned n) { return over(byte(a, n) * (n < 3 ? std::min(byte(a, 3), 255 - byte(b, 3)) : byte(a, 3))); }));
+    separate({{20, 1}, {38, 2}, {52, 2}});
+    CHECK(is([&](unsigned n) { return over((n < 3 ? 255 - byte(a, n) : byte(a, n)) * byte(b, n)); }));
+    CHECK(throws<GpuUnknown>([&] { separate({{38, 6}}); }));
+    CHECK(throws<GpuUnknown>([&] { separate({{14, 1}}); }));
+}
+
+// What a dev kit gave: the order in which a pack names its channels, how it rounds, and where the
+// whole numbers lie that go into an internal register.
+void gpu_usse_packs_as_measured() {
+    Lab lab;
+    enum : unsigned { U8, S8, U16 = 3, S16, F16, F32 };
+    constexpr unsigned kOutput = 1, kInternal0 = 124;
+    // From pa0 on, or from pa0 alone, to the register of that bank; parts: one for each channel that is written
+    const auto packing = [](unsigned from, unsigned to, unsigned mask, std::array<unsigned, 4> parts, unsigned normalize = 0, unsigned bank = 1, unsigned reg = 0) {
+        const bool wide = from == F32;
+        return op(0x08, {{41, from}, {38, to}, {34, mask}, {32, bank}, {21, reg}, {30, kPrimary}, {28, kPrimary}, {1, wide ? 1 : 0},
+                         {0, wide ? parts[0] & 1 : parts[0]}, {7, wide ? parts[0] >> 1 : 0}, {16, parts[1]}, {14, parts[2]}, {19, parts[3]}, {18, normalize}});
+    };
+    const auto of_floats = [&](unsigned to, float x, float y, unsigned normalize = 0) {
+        lab.machine.output[0].fill(0);
+        lab.run({packing(F32, to, 3, {0, 1, 0, 0}, normalize)}, {bits(x), bits(y), 0, 0});
+        return lab.out(0);
+    };
+    // y and z of the target get the first two that are named
+    lab.machine.output[0].fill(0x1111'1111);
+    lab.run({packing(F32, U8, 6, {3, 0, 1, 1})}, {bits(1.0f), bits(2.0f), bits(3.0f), bits(4.0f)});
+    CHECK(lab.out(0) == 0x1101'0411);
+    lab.machine.output[0].fill(0x1111'1111);
+    lab.run({packing(U8, U8, 9, {2, 1, 3, 3})}, {0x4433'2211});
+    CHECK(lab.out(0) == 0x2211'1133);
+    // To the nearest, of two to the even one
+    CHECK(of_floats(U8, 0.5f, 1.5f) == 0x0200 && of_floats(U8, 2.5f, 254.5f) == 0xFE02);
+    CHECK(of_floats(U16, 31528.5f, 3.5f) == 0x0004'7B28 && of_floats(S16, -0.5f, -1.5f) == 0xFFFE'0000);
+    // The least of a signed number, but not where 1.0 is the greatest; and what is no number
+    CHECK(of_floats(S16, -40000.0f, 40000.0f) == 0x7FFF'8000 && of_floats(S16, -2.0f, 2.0f, 1) == 0x7FFF'8001);
+    CHECK(of_floats(S8, -1000.0f, 1000.0f) == 0x7F80 && of_floats(S8, -2.0f, 2.0f, 1) == 0x7F81);
+    CHECK(of_floats(S16, NAN, -NAN) == 0 && of_floats(U8, NAN, 1.0f) == 0x0100);
+    // A whole number that no 16-bit float reaches
+    lab.run({packing(U16, F16, 3, {0, 1, 0, 0})}, {0xFFEF'FFF0});
+    CHECK(lab.out(0) == 0x7BFF'7C00);
+    // i0 has them as an ordinary register would: one behind the other
+    const auto show_i0 = op(0x0A, {{35, 1}, {32, kOutput}, {7, kInternal0}, {48, 1}, {28, kImmediate}});
+    lab.run({packing(F32, U16, 3, {0, 1, 0, 0}, 0, 0, kInternal0), show_i0}, {bits(258.0f), bits(772.0f), 0, 0});
+    CHECK(lab.out(0) == 0x0304'0102);
+    lab.run({op(0x07, {{40, 1}, {35, 4}, {24, 2}, {18, 60}, {30, kPrimary}, {6, 1}}), show_i0}, {0, 0x8765'4321});  // mov.i16 i0.y, pa1.y
+    CHECK(lab.out(0) == 0x8765'0000);
+    lab.run({op(0x07, {{40, 2}, {35, 4}, {24, 15}, {18, 60}, {30, kPrimary}, {6, 1}}), show_i0}, {0, 0x8765'4321});  // mov.i32
+    CHECK(lab.out(0) == 0x8765'4321);
+    // And gives them back so: the bytes of i0, the last first
+    lab.run({op(0x07, {{40, 2}, {35, 4}, {24, 15}, {18, 60}, {30, kPrimary}, {6, 1}}),
+             op(0x08, {{41, U8}, {38, U8}, {34, 15}, {32, kOutput}, {7, kInternal0}, {0, 3}, {16, 2}, {14, 1}, {19, 0}})}, {0, 0x8765'4321});
+    CHECK(lab.out(0) == 0x2143'6587);
+}
+
+// Shifts of whole registers and of their halves, and numbers of 16 bits.
+void gpu_usse_shorts() {
+    Lab lab;
+    const auto bits_of = [&](unsigned group, unsigned second, std::uint32_t a, std::uint32_t b, unsigned halves = 0, unsigned inverted = 0) {
+        lab.run({op(group, {{35, second}, {34, halves}, {43, inverted}, {32, 1}, {30, kPrimary}, {28, kPrimary}, {0, 1}})}, {a, b});
+        return lab.out(0);
+    };
+    // Nothing is left after 32 steps, whatever the higher bits of the number are; a turn goes round
+    CHECK(bits_of(0x0C, 0, 0x8000'0001, 31) == 0x8000'0000 && bits_of(0x0C, 0, ~0u, 32) == 0 && bits_of(0x0C, 0, ~0u, 0x6322'900C) == 0);
+    CHECK(bits_of(0x0D, 0, ~0u, 31) == 1 && bits_of(0x0D, 0, ~0u, 33) == 0);
+    CHECK(bits_of(0x0D, 1, 0x8000'0000, 40) == ~0u && bits_of(0x0D, 1, 0x7FFF'FFFF, 0xFFFF'FFFF) == 0);
+    CHECK(bits_of(0x0C, 1, 0x8000'0001, 33) == 3);
+    // The second one with every bit the other way
+    CHECK(bits_of(0x0A, 0, 0xFFFF'0000, 0x0F0F'0F0F, 0, 1) == 0xF0F0'0000 && bits_of(0x0A, 1, 0xFFFF'0000, 0x0F0F'0F0F, 0, 1) == 0xFFFF'F0F0);
+    // Halves, each by its own number
+    CHECK(bits_of(0x0C, 0, 0x8001'8001, 0x0001'0004, 1) == 0x0002'0010 && bits_of(0x0D, 0, 0x8001'8001, 0x000F'0010, 1) == 0x0001'0000);
+    CHECK(bits_of(0x0D, 1, 0x8000'7000, 0x0004'0004, 1) == 0xF800'0700);
+    // A number of 16 bits in the instruction is there for both
+    lab.run({op(0x0A, {{34, 1}, {32, 1}, {30, kPrimary}, {48, 1}, {28, kImmediate}, {0, 0x1F}, {14, 0x3E}})}, {0xFFFF'FFFF});
+    CHECK(lab.out(0) == 0x1F1F'1F1F);
+    CHECK(throws<GpuUnknown>([&] { lab.run({op(0x0A, {{34, 1}, {32, 1}, {30, kPrimary}, {48, 1}, {38, 4}, {28, kImmediate}, {0, 0x1F}})}, {}); }));  // and turned: not known
+
+    // p0 by a test, then o0 = 1: 16 bits are compared as the numbers they are
+    const auto lower = [&](unsigned operation, std::uint32_t a, std::uint32_t b) {
+        lab.uniforms[2] = b;
+        lab.machine.output[0].fill(0);
+        lab.run({whole_test(1, operation, 1, 2, 1), op(0x1F, {{58, 1}, {53, 1}, {55, 1}, {41, 1}, {32, 1}, {0, 1}})}, {0, a});
+        return lab.out(0) == 1;
+    };
+    CHECK(lower(10, 0, 1) && lower(10, 1, 0xFFFF) && !lower(10, 0xFFFF, 1));
+    CHECK(lower(7, 0x8000, 1) && !lower(7, 0x7FFF, 0x8000));
+    // a * b + c in both halves, and with only the low bytes of b and c
+    const auto mad = [&](std::initializer_list<std::pair<unsigned, std::uint64_t>> more) {
+        auto word = op(0x14, {{43, 1}, {32, 1}, {34, 1}, {30, kPrimary}, {7, 1}, {28, kPrimary}, {0, 2}});
+        for (const auto& [at, value] : more)
+            word[0] |= static_cast<std::uint32_t>(value << (at - 32));
+        lab.run({word}, {0xFFFF'0102, 0x0002'0103, 0x0005'FFFF});
+        return lab.out(0);
+    };
+    CHECK(mad({}) == (((0xFFFFu * 2 + 5) & 0xFFFF) << 16 | ((0x102u * 0x103 - 1) & 0xFFFF)));
+    CHECK(mad({{53, 1}}) == (((0xFFFFu * 2 - 5) & 0xFFFF) << 16 | ((0x102u * 0x103 + 1) & 0xFFFF)));
+    CHECK(mad({{38, 1}, {40, 1}}) == (((0xFFFFu * 2 + 5) & 0xFFFF) << 16 | ((0x102u * 3 + 0xFF) & 0xFFFF)));
 }
 
 // The memory that is each instance's own. The words are a compiler's: stl32 [sa8, r0], r2 and
@@ -1086,6 +1431,17 @@ void gpu_usse_local_memory() {
     value[0] &= ~0x0080'0000u;  // the other form of the same instruction
     run({kStart, offset, value, kStore, kLoad, kEnd}, 2);
     CHECK(lab.machine.temporary[4][0] == 77 && lab.machine.temporary[4][1] == 77);
+    // Both in one number: the word in four bits, and above it how many pairs of words the part has.
+    // stl32 [sa8, 0x45], r2 and ldl32 r4, [sa8, 0x42]; bit 22 is set in the second of two in a row.
+    constexpr std::array<std::uint32_t, 2> kStoreAt = {0xF0A6'0404, 0x8002'2282}, kLoadAt = {0xE8A7'0404, 0xA082'2100};
+    for (const std::uint32_t second : {0u, 0x40'0000u}) {
+        run({kStart, set(0, 0x0020'0008), value, {kStore[0] | second, kStore[1]}, kLoadAt, kEnd}, 2);
+        CHECK(lab.machine.temporary[4][0] == 77 && lab.machine.temporary[4][1] == 77);
+        lab.machine.primary[1][0] = lab.machine.primary[1][1] = 0x0020'0014;
+        run({kStart, value, {kStoreAt[0] | second, kStoreAt[1]}, kLoad, kEnd}, 2);
+        CHECK(lab.machine.temporary[4][0] == 77 && lab.machine.temporary[4][1] == 77);
+    }
+    CHECK(throws<GpuUnknown>([&] { run({kStart, value, {kStoreAt[0], 0x8002'2402}, kEnd}, 1); }));  // word 8 of 8
     // Each instance keeps its own: the program reads what the other program wrote nowhere
     CHECK(throws<GpuUnknown>([&] { run({kStart, kLoad, kEnd}, 2); }));
     // Beyond the part of an instance
@@ -1134,6 +1490,8 @@ void register_usse_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["gpu_usse_lanes_agree"] = gpu_usse_lanes_agree;
     tests["gpu_usse_eights_agree"] = gpu_usse_eights_agree;
     tests["gpu_usse_special_values"] = gpu_usse_special_values;
+    tests["gpu_usse_moved_halves"] = gpu_usse_moved_halves;
+    tests["gpu_usse_which_core"] = gpu_usse_which_core;
     tests["gpu_usse_settled"] = gpu_usse_settled;
     tests["gpu_usse_powers"] = gpu_usse_powers;
     tests["gpu_lanes"] = gpu_lanes;
@@ -1149,6 +1507,10 @@ void register_usse_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["gpu_usse_textures"] = gpu_usse_textures;
     tests["gpu_usse_texture_forms"] = gpu_usse_texture_forms;
     tests["gpu_usse_fixed_point"] = gpu_usse_fixed_point;
+    tests["gpu_usse_fixed_sums"] = gpu_usse_fixed_sums;
+    tests["gpu_usse_four_bytes"] = gpu_usse_four_bytes;
+    tests["gpu_usse_packs_as_measured"] = gpu_usse_packs_as_measured;
+    tests["gpu_usse_shorts"] = gpu_usse_shorts;
     tests["gpu_usse_local_memory"] = gpu_usse_local_memory;
     tests["gpu_usse_byte_tests"] = gpu_usse_byte_tests;
     tests["gpu_usse_unknown"] = gpu_usse_unknown;

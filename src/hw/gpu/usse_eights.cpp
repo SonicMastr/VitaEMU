@@ -92,7 +92,9 @@ constexpr unsigned sources_of(Operation operation) {
     }
 }
 
-VITAEMU_AVX2 VITAEMU_ALWAYS __m256i halves(__m256 value) { return _mm256_cvtepu16_epi32(lanes::shader_halves(value)); }
+// The kernel for Choose is that of a move of 16-bit floats (UsseInstruction::moves_halves).
+template <Operation kOf>
+VITAEMU_AVX2 VITAEMU_ALWAYS __m256i halves(__m256 value) { return _mm256_cvtepu16_epi32(lanes::shader_halves<kOf == Operation::Choose>(value)); }
 
 template <Operation kOf>
 VITAEMU_AVX2 void arithmetic(std::byte* machine, const UsseEights& op, const std::uint32_t* active, unsigned lanes) {
@@ -121,13 +123,13 @@ VITAEMU_AVX2 void arithmetic(std::byte* machine, const UsseEights& op, const std
                 put(at, _mm256_castps_si256(value), active, lane);
                 break;
             case 1:
-                put(at, _mm256_blend_epi16(there(), halves(value), 0x55), active, lane);
+                put(at, _mm256_blend_epi16(there(), halves<kOf>(value), 0x55), active, lane);
                 break;
             case 2:
-                put(at, _mm256_blend_epi16(there(), _mm256_slli_epi32(halves(value), 16), 0xAA), active, lane);
+                put(at, _mm256_blend_epi16(there(), _mm256_slli_epi32(halves<kOf>(value), 16), 0xAA), active, lane);
                 break;
             default:
-                put(at, _mm256_or_si256(halves(value), _mm256_slli_epi32(halves(result[to.channel + 1]), 16)), active, lane);
+                put(at, _mm256_or_si256(halves<kOf>(value), _mm256_slli_epi32(halves<kOf>(result[to.channel + 1]), 16)), active, lane);
                 break;
             }
         }
@@ -160,8 +162,9 @@ VITAEMU_AVX2 void arithmetic_twos(std::byte* machine, const UsseEights& op, cons
         for (unsigned p = 0; p < op.computed; p++) {
             const Two a = fetch_two(machine, from[3 * p], lane);
             const Two b = sources_of(kOf) > 1 ? fetch_two(machine, from[3 * p + 1], lane) : a, c = sources_of(kOf) > 2 ? fetch_two(machine, from[3 * p + 2], lane) : a;
-            result[p] = _mm256_inserti128_si256(_mm256_castsi128_si256(lanes::shader_halves(work<kOf>(a.first, b.first, c.first))),
-                                                lanes::shader_halves(work<kOf>(a.second, b.second, c.second)), 1);
+            constexpr bool kMoves = kOf == Operation::Choose;
+            result[p] = _mm256_inserti128_si256(_mm256_castsi128_si256(lanes::shader_halves<kMoves>(work<kOf>(a.first, b.first, c.first))),
+                                                lanes::shader_halves<kMoves>(work<kOf>(a.second, b.second, c.second)), 1);
         }
         for (unsigned p = 0; p < op.stored; p++) {
             auto* const at = reinterpret_cast<std::uint32_t*>(machine + op.to[p].at);
@@ -176,9 +179,9 @@ VITAEMU_AVX2 void arithmetic_twos(std::byte* machine, const UsseEights& op, cons
     _mm256_zeroupper();
 }
 
+// The nearest, the even one of two; 0 for what is not a number
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256i byte_of(__m256 value, __m256 scale) {
-    const __m256 held = _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(value, scale), _mm256_setzero_ps()), _mm256_set1_ps(255.0f));
-    return _mm256_cvttps_epi32(_mm256_add_ps(held, _mm256_set1_ps(0.5f)));
+    return _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(value, scale), _mm256_setzero_ps()), _mm256_set1_ps(255.0f)));
 }
 
 VITAEMU_AVX2 VITAEMU_ALWAYS void put_bytes(std::uint32_t* at, __m256i out, const UsseEights& op, const std::uint32_t* active, std::size_t lane) {
@@ -220,8 +223,9 @@ template <Operation kOf>
 VITAEMU_AVX2 void bitwise(std::byte* machine, const UsseEights& op, const std::uint32_t* active, unsigned lanes) {
     for (std::size_t lane = 0; lane < lanes; lane += 8)
         for (unsigned r = 0; r < op.stored; r++) {
-            const __m256i a = words_of(machine, op.from[3 * r], lane), b = words_of(machine, op.from[3 * r + 1], lane), by = _mm256_and_si256(b, all(31));
-            __m256i out;
+            const __m256i a = words_of(machine, op.from[3 * r], lane);
+            const __m256i b = _mm256_xor_si256(words_of(machine, op.from[3 * r + 1], lane), all(op.from[3 * r + 1].flip)), by = _mm256_and_si256(b, all(31));
+            __m256i out;  // a shift by 32 or more leaves nothing, or the sign: just as these instructions have it
             if constexpr (kOf == Operation::And)
                 out = _mm256_and_si256(a, b);
             else if constexpr (kOf == Operation::Or)
@@ -229,13 +233,13 @@ VITAEMU_AVX2 void bitwise(std::byte* machine, const UsseEights& op, const std::u
             else if constexpr (kOf == Operation::Xor)
                 out = _mm256_xor_si256(a, b);
             else if constexpr (kOf == Operation::ShiftLeft)
-                out = _mm256_sllv_epi32(a, by);
+                out = _mm256_sllv_epi32(a, b);
             else if constexpr (kOf == Operation::RotateLeft)
                 out = _mm256_or_si256(_mm256_sllv_epi32(a, by), _mm256_srlv_epi32(a, _mm256_sub_epi32(all(32), by)));
             else if constexpr (kOf == Operation::ShiftRight)
-                out = _mm256_srlv_epi32(a, by);
+                out = _mm256_srlv_epi32(a, b);
             else
-                out = _mm256_srav_epi32(a, by);
+                out = _mm256_srav_epi32(a, b);
             put(reinterpret_cast<std::uint32_t*>(machine + op.to[r].at), out, active, lane);
         }
     _mm256_zeroupper();
@@ -312,6 +316,8 @@ Kernels kernels_of(Operation operation) {
         return kernels<Operation::Mad>();
     case Operation::Move:
         return kernels<Operation::Move>();
+    case Operation::Choose:
+        return kernels<Operation::Choose>();
     case Operation::Dot:
         return {arithmetic<Operation::Dot>, nullptr};
     case Operation::Reciprocal:
@@ -412,7 +418,7 @@ bool UsseMachine::look_up(UsseProgram& program, std::size_t number, UsseEights& 
     };
 
     if (op.operation == Operation::Blend) {
-        if (op.repeat != 1 || op.target.bank == Bank::Secondary || op.target.bank == Bank::Internal || !word_of(op.source[0], 0, out.from[0]) ||
+        if (!op.blends_bytes() || op.repeat != 1 || op.target.bank == Bank::Secondary || op.target.bank == Bank::Internal || !word_of(op.source[0], 0, out.from[0]) ||
             !word_of(op.source[1], 0, out.from[1]))
             return false;
         out.kernel = blend_bytes;
@@ -427,11 +433,12 @@ bool UsseMachine::look_up(UsseProgram& program, std::size_t number, UsseEights& 
         return true;
     }
     if (const UsseEights::Kernel kernel = bitwise_of(op.operation)) {
-        if (op.target.bank == Bank::Secondary || op.repeat > out.to.size())
+        if (op.target.bank == Bank::Secondary || op.repeat > out.to.size() || op.from == UsseFormat::U16)
             return false;
         for (unsigned r = 0; r < op.repeat; r++) {
             if (!word_of(op.source[0], r, out.from[3 * r]) || !word_of(op.source[1], op.source[1].bank == Bank::Immediate ? 0 : r, out.from[3 * r + 1]))
                 return false;
+            out.from[3 * r + 1].flip = op.source[1].negate ? ~0u : 0;
             out.to[out.stored++] = {own(op.target, r), 0, 0};
         }
         out.computed = out.stored;
@@ -442,7 +449,9 @@ bool UsseMachine::look_up(UsseProgram& program, std::size_t number, UsseEights& 
     if (!is_float(op.from) || op.target.bank == Bank::Secondary)
         return false;
     const bool packs = op.operation == Operation::Pack, dot = op.operation == Operation::Dot, one = dot || (op.single && !packs);
-    const Operation operation = packs ? Operation::Move : op.operation;
+    if (op.operation == Operation::Choose)
+        return false;
+    const Operation operation = packs ? Operation::Move : op.moves_halves() ? Operation::Choose : op.operation;
     const Kernels kernels = kernels_of(operation);
     const unsigned sources = sources_of(operation);
     const bool to_bytes = packs && op.to == UsseFormat::U8 && op.target.bank != Bank::Internal;
@@ -659,9 +668,9 @@ void UsseMachine::find_results(UsseProgram& program, [[maybe_unused]] bool leave
         const From &a = copy.from[0], &b = copy.from[1];
         bool stays = leaves_out && copy.stored == 1 && a.step && a.at != own;
         if (copy.kernel == bitwise<Operation::Or>)
-            stays &= !b.step && program.sames[(b.at - place(measure.same_)) / sizeof measure.same_[0]] == UsseProgram::Same{false, 0};
+            stays &= !b.step && !b.flip && program.sames[(b.at - place(measure.same_)) / sizeof measure.same_[0]] == UsseProgram::Same{false, 0};
         else
-            stays &= copy.kernel == arithmetic<Operation::Move> && copy.to[0].half == 0 && !a.half && a.keep == ~0u && !a.flip;
+            stays &= (copy.kernel == arithmetic<Operation::Move> || copy.kernel == arithmetic<Operation::Choose>) && copy.to[0].half == 0 && !a.half && a.keep == ~0u && !a.flip;
         for (std::size_t n = last + 1; stays && n < steps.size(); n++) {
             each_source(steps[n], [&](const From& f) { stays &= !(f.step && f.at == own); });
             for (unsigned k = 0; k < steps[n].stored; k++)

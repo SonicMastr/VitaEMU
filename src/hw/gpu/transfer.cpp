@@ -163,10 +163,11 @@ void check(const Side& s, unsigned most = 1024) {
         refuse("of a swizzled surface that is not known");
 }
 
-std::vector<std::uint8_t> read(GpuView& memory, const Side& s) {
+// The rows from first on and before last, to their places in the whole.
+void read(GpuView& memory, const Side& s, std::vector<std::uint8_t>& out, unsigned first, unsigned last) {
     const unsigned across = s.across(), bytes = s.f.bytes;
-    std::vector<std::uint8_t> out(std::size_t{across} * s.h * bytes);
-    for (unsigned row = 0; row < s.h; row++) {
+    out.resize(std::size_t{across} * s.h * bytes);
+    for (unsigned row = first; row < last; row++) {
         std::uint8_t* to = out.data() + std::size_t{row} * across * bytes;
         if (s.layout == kLinear)
             memory.read(s.address(0, row), to, std::size_t{across} * bytes);
@@ -174,6 +175,10 @@ std::vector<std::uint8_t> read(GpuView& memory, const Side& s) {
             for (unsigned n = 0; n < across; n++)
                 memory.read(s.address(n, row), to + n * bytes, bytes);
     }
+}
+std::vector<std::uint8_t> read(GpuView& memory, const Side& s) {
+    std::vector<std::uint8_t> out;
+    read(memory, s, out, 0, s.h);
     return out;
 }
 void write(GpuView& memory, std::uint32_t at, const std::uint8_t* from, std::size_t size) {
@@ -184,26 +189,31 @@ void write(GpuView& memory, std::uint32_t at, const std::uint8_t* from, std::siz
         done += length;
     }
 }
-// Row by row, the lowest x first. Only the elements that wanted names, if it is not empty.
-void write(GpuView& memory, const Side& s, const std::vector<std::uint8_t>& from, const std::vector<bool>& wanted = {}) {
+// A row, the lowest x first. Only the elements that wanted names, if it is not empty.
+void write_row(GpuView& memory, const Side& s, unsigned row, const std::uint8_t* line, const std::vector<bool>& wanted = {}) {
     const unsigned across = s.across(), bytes = s.f.bytes;
-    for (unsigned row = 0; row < s.h; row++) {
-        const std::uint8_t* line = from.data() + std::size_t{row} * across * bytes;
-        if (s.layout == kLinear && wanted.empty())
-            write(memory, s.address(0, row), line, std::size_t{across} * bytes);
-        else
-            for (unsigned n = 0; n < across; n++)
-                if (wanted.empty() || wanted[std::size_t{row} * across + n])
-                    write(memory, s.address(n, row), line + n * bytes, bytes);
-    }
+    if (s.layout == kLinear && wanted.empty())
+        return write(memory, s.address(0, row), line, std::size_t{across} * bytes);
+    for (unsigned n = 0; n < across; n++)
+        if (wanted.empty() || wanted[n])
+            write(memory, s.address(n, row), line + n * bytes, bytes);
 }
+void write(GpuView& memory, const Side& s, const std::vector<std::uint8_t>& from) {
+    for (unsigned row = 0; row < s.h; row++)
+        write_row(memory, s, row, from.data() + std::size_t{row} * s.across() * s.f.bytes);
+}
+
+// How many pixels the engine has read and not yet written, about: where the two overlap, on the
+// kit up to 384 behave as if all had been read before, from 512 or, in wide rows, 1,024 on none
+// does, and between them it changes from run to run.
+constexpr unsigned kAhead = 480;
 
 struct Key {
     std::uint32_t value, mask;
     bool pass;
 };
 
-// The whole source is read before anything is written, so the two may overlap.
+// Row by row, reading ahead: what is written may be read again if the two overlap.
 void copy(GpuView& memory, const Side& from, const Side& to, const Key* key) {
     if (from.f.kind != to.f.kind || (from.f.kind == Kind::Raw && from.code != to.code))
         refuse("between formats that do not go together");
@@ -215,34 +225,42 @@ void copy(GpuView& memory, const Side& from, const Side& to, const Key* key) {
     if (key && (from.layout != kLinear || to.layout != kLinear || from.f.kind == Kind::Raw ||
                 (!deep && (from.code == kRgb2101010 || to.code == kRgb2101010))))
         refuse("with a colour key that the library refuses");
-    const std::vector<std::uint8_t> in = read(memory, from);
-    if (from.code == to.code && !key)
-        return write(memory, to, in);
-    const std::size_t count = std::size_t{to.across()} * to.h;
-    std::vector<std::uint8_t> out(count * to.f.bytes);
+    const unsigned ahead = from.layout == kLinear && to.layout == kLinear ? (kAhead + from.w - 1) / from.w : from.h;
+    const unsigned count = to.across();
+    std::vector<std::uint8_t> in, out(std::size_t{count} * to.f.bytes);
     std::vector<bool> wanted(key ? count : 0);
-    for (std::size_t n = 0; n < count; n++) {
-        const std::uint8_t* element = in.data() + n * from.f.bytes;
-        std::uint8_t* result = out.data() + n * to.f.bytes;
-        std::uint32_t seen = 0;  // what the key looks at
-        if (from.code == to.code) {
-            std::memcpy(result, element, to.f.bytes);
-            if (key)
-                seen = from.f.kind == Kind::Yuv || deep ? little(element, from.f.bytes)
-                                                        : encode(format_of(kRgba8888), decode(from.f, little(element, from.f.bytes), 8), 8);
-        } else if (from.f.kind == Kind::Yuv) {
-            for (unsigned c = 0; c < 4; c++)
-                result[to.f.places[c]] = element[from.f.places[c]];
-            seen = little(result, 4);  // in the layout of the destination
-        } else {
-            const Channels channels = decode(from.f, little(element, from.f.bytes), 8);
-            little(result, to.f.bytes, encode(to.f, channels, 8));
-            seen = encode(format_of(kRgba8888), channels, 8);
+    for (unsigned row = 0, had = 0; row < to.h; row++) {
+        const unsigned need = std::min(from.h, row + ahead + 1);
+        read(memory, from, in, had, need);
+        had = need;
+        const std::uint8_t* const line = in.data() + std::size_t{row} * count * from.f.bytes;
+        if (from.code == to.code && !key) {
+            write_row(memory, to, row, line);
+            continue;
         }
-        if (key)
-            wanted[n] = !((seen ^ key->value) & key->mask) == key->pass;
+        for (unsigned n = 0; n < count; n++) {
+            const std::uint8_t* element = line + std::size_t{n} * from.f.bytes;
+            std::uint8_t* result = out.data() + n * to.f.bytes;
+            std::uint32_t seen = 0;  // what the key looks at
+            if (from.code == to.code) {
+                std::memcpy(result, element, to.f.bytes);
+                if (key)
+                    seen = from.f.kind == Kind::Yuv || deep ? little(element, from.f.bytes)
+                                                            : encode(format_of(kRgba8888), decode(from.f, little(element, from.f.bytes), 8), 8);
+            } else if (from.f.kind == Kind::Yuv) {
+                for (unsigned c = 0; c < 4; c++)
+                    result[to.f.places[c]] = element[from.f.places[c]];
+                seen = little(result, 4);  // in the layout of the destination
+            } else {
+                const Channels channels = decode(from.f, little(element, from.f.bytes), 8);
+                little(result, to.f.bytes, encode(to.f, channels, 8));
+                seen = encode(format_of(kRgba8888), channels, 8);
+            }
+            if (key)
+                wanted[n] = !((seen ^ key->value) & key->mask) == key->pass;
+        }
+        write_row(memory, to, row, out.data(), wanted);
     }
-    write(memory, to, out, wanted);
 }
 
 // To half the width and height: means of two pixels across, then of two of those, both cut down.

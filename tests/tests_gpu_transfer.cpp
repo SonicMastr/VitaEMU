@@ -148,7 +148,7 @@ void gpu_transfer_copy() {
     p.run(copy({U8888, kSrc + 48, -16, 0, 1}, {U8888, kDst, 16}, 4, 1));
     CHECK(p.get(kDst, 16) == p.get(kSrc + 32, 16));
 
-    // Overlapping: the source is read whole first, so both ways keep what was there
+    // Overlapping: a small source is read whole first, so both ways keep what was there
     const Data before = pattern(32 * 8);
     p.set(kSrc, before);
     p.run(copy({U8888, kSrc, 32}, {U8888, kSrc, 32, 1, 2}, 6, 5));
@@ -163,6 +163,20 @@ void gpu_transfer_copy() {
     p.run(copy({U8888, kSrc, 32}, {U8888, kSrc + 7 * 32, -32}, 8, 8));
     for (unsigned y = 0; y < 8; y++)
         CHECK(p.get(kSrc + y * 32, 32) == Data(before.begin() + (7 - y) * 32, before.begin() + (7 - y) * 32 + 32));
+
+    // The engine reads some 480 pixels ahead of what it writes: onto rows further down than that, what
+    // it wrote itself comes round again, by any of the ways that a pixel is made
+    for (const auto& [w, down, again] : {std::tuple{128u, 3u, false}, {128u, 10u, true}, {32u, 8u, false}, {32u, 16u, true}, {16u, 16u, false}, {16u, 32u, true}})
+        for (const bool key : {false, true}) {  // one that takes every pixel
+            const Side here{U8888, kSrc, 512}, there{U8888, kSrc, 512, 0, down};
+            const Data was = pattern(512 * 104);
+            p.set(kSrc, was);
+            p.run(key ? keyed(here, there, w, 64, 0, 0, true) : copy(here, there, w, 64));
+            for (unsigned y = 0; y < 64; y++) {
+                const unsigned from = again ? y % down : y;
+                CHECK(p.get(kSrc + (y + down) * 512, w * 4) == Data(was.begin() + from * 512, was.begin() + from * 512 + w * 4));
+            }
+        }
 
     // The places furthest out that the library takes, and the largest rectangle
     p.set(kSrc, pattern(16));

@@ -2,6 +2,8 @@
 // with the same outcome where it cannot.
 #pragma once
 
+#include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 
@@ -49,13 +51,27 @@ inline constexpr unsigned kPiece = 16, kBelow = 8;
 float log2_of(float v);
 float exp2_of(float v);
 
-// value[0] + value[1] * x + value[2] * y at each lane, times w if there is one.
-void interpolate(const float* value, const float* x, const float* y, const float* w, float* out, unsigned lanes);
+// What changes evenly over a tile: its value at the upper left corner, and what it grows by with
+// each pixel to the right and down.
+struct TilePlane {
+    double start, across, down;
+};
+// Its value at each lane, as the interpolators have it: of a number 15 bits after the first, the
+// others cut off, and of what is none all of them.
+void interpolate(const TilePlane& value, const float* x, const float* y, float* out, unsigned lanes);
+// Such values over others, which is how they get there where w is not the same everywhere: times
+// the reciprocal of those, both with their 16 bits (planes.h).
+struct Divisors {
+    alignas(32) std::uint32_t by[64];  // the reciprocal's bits
+    alignas(32) std::int32_t up[64];   // what it adds to the exponent
+    alignas(32) float plain[64];       // the reciprocal as floats have it, for what is no ordinary number
+    alignas(32) std::uint16_t parts[11][64];  // of eight at a time only
+};
+void find_divisors(const float* w, Divisors& out, unsigned lanes);
+void divide(float* v, const Divisors& by, unsigned lanes);
 
-// The middles of eight pixels of a line, the first of which is the pixel `first`, less `from`.
-void middles(unsigned first, float from, float out[8]);
-// 1 / v at each lane.
-void invert(float* v, unsigned lanes);
+// The middles of eight pixels of a line, the first of which is the pixel `first`.
+void middles(unsigned first, float out[8]);
 
 // For 32 pixels of a row, a bit for each: none of the three sides' values is below 0. They are
 // `start` at the first pixel, and `across` more at each next one.
@@ -70,16 +86,26 @@ struct Sides {
 void inside_lines(const Sides& sides, unsigned first, unsigned last, std::uint32_t columns, std::uint32_t lines[32]);
 
 // Pairs of values as 16-bit floats, the first ones in the low half; and four values, held
-// between 0 and 1, as bytes, the first one the lowest.
+// between 0 and 1, as bytes, the first one the lowest. What is not a number is 7FFF, and as a byte 0.
 void as_halves(const float* low, const float* high, std::uint32_t* out, unsigned lanes);
 void as_bytes(const float* const from[4], std::uint32_t* out, unsigned lanes);
 
+// For the panel: pixels of 8-bit colours over others, which they hide by `alpha` 255ths or, if that is
+// below 0, by their own highest byte. `added`: their colours are multiplied by it already. It is done
+// with 10 bits a colour, and the highest byte of what comes out is 255.
+void mix_over(const std::uint32_t* above, std::uint32_t* under, std::size_t count, int alpha, bool added);
+
 // The depth test of a row of 32 pixels: of those in `bits`, the ones that pass.
 struct DepthRow {
-    float start, across, down;  // the plane of the depth
-    float left, x, y;           // the row's first pixel on the screen, and what it is off by in the plane; its line in it
-    std::uint32_t compare;      // a bit each for less, equal and greater
-    bool stays;                 // what passes does not leave its depth there
+    TilePlane plane;
+    float x, y;             // where in the tile the row's first pixel is looked at
+    std::uint32_t compare;  // a bit each for less, equal and greater
+    bool stays;             // what passes does not leave its depth there
+    // Of a pixel: worked out in full, then cut off
+    float depth_at(unsigned n) const {
+        const double all = plane.start + plane.down * y + plane.across * (n + x);
+        return static_cast<float>(std::bit_cast<double>(std::bit_cast<std::uint64_t>(all) & ~((1ull << 29) - 1)));
+    }
 };
 std::uint32_t test_depth(const DepthRow& row, std::uint32_t bits, float kept[32]);
 
@@ -104,7 +130,8 @@ inline constexpr float kInfinite = std::numeric_limits<float>::infinity();
 inline constexpr float kMostExp2 = 129.0f, kLeastExp2 = -152.0f;  // from here on it is infinite, or 0
 
 #if VITAEMU_EIGHTS
-// What to_shader_half gives (usse.h).
+// What to_shader_half gives (usse.h); of a move, what is not a number keeps its bits.
+template <bool kMoves = false>
 VITAEMU_AVX2 VITAEMU_ALWAYS __m128i shader_halves(__m256 v) {
     __m128i out = _mm256_cvtps_ph(v, 0);
     const __m128i most = _mm_set1_epi16(0x7C00), odd = _mm_cmpeq_epi16(_mm_and_si128(out, most), most);
@@ -114,9 +141,11 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m128i shader_halves(__m256 v) {
             return _mm_packs_epi32(_mm256_castsi256_si128(words), _mm256_extracti128_si256(words, 1));
         };
         const __m256 size = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), v);
-        const __m128i finite = narrow(_mm256_cmp_ps(size, _mm256_set1_ps(kInfinite), _CMP_LT_OQ)), none = narrow(_mm256_cmp_ps(v, v, _CMP_UNORD_Q));
+        const __m256 beyond = _mm256_and_ps(_mm256_cmp_ps(size, _mm256_set1_ps(kInfinite), _CMP_LT_OQ), _mm256_cmp_ps(size, _mm256_set1_ps(65536.0f), _CMP_GE_OQ));
+        const __m128i finite = narrow(beyond), none = narrow(_mm256_cmp_ps(v, v, _CMP_UNORD_Q));
         out = _mm_add_epi16(out, _mm_and_si128(odd, finite));  // one less
-        out = _mm_or_si128(out, _mm_srli_epi16(none, 1));
+        if constexpr (!kMoves)
+            out = _mm_or_si128(out, _mm_srli_epi16(none, 1));
     }
     return out;
 }

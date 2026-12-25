@@ -144,10 +144,9 @@ void gpu_texture_numbers() {
     // Depth above (SD) or below (DS) 8 bits that are not read: its bits behind the point, so never quite 1
     CHECK(pixel(one(m, 0x15, 0, {0xABC0'0000}), 0)[0] == 0.75f && pixel(one(m, 0x15, 1, {0x8000'00AB}), 0)[0] == 0.5f);
     CHECK(pixel(one(m, 0x15, 1, {0xFFFF'FF00}), 0)[0] == 0x1.FFFFFEp-1f && pixel(one(m, 0x15, 0, {0xAB12'3456}, false), 0)[0] == 1193046.0f);
-    CHECK(one(m, 0x15, 0, {0}).channels == 1);
-    // 32-bit integers: the bits as they are, and 1 is the integer
+    // 32-bit integers: the bits as they are, and 1 is the largest of them
     CHECK(bits_at(one(m, 0x17, 0, {0xDEAD'BEEF}), 0) == 0xDEAD'BEEF && bits_at(one(m, 0x18, 3, {0x8000'0000}), 3) == 0x8000'0000);
-    CHECK(bits_at(one(m, 0x17, 2, {7}), 1) == 1 && bits_at(one(m, 0x1F, 0, {7, 0xFFFF'FFFF}), 1) == 0xFFFF'FFFF);
+    CHECK(bits_at(one(m, 0x17, 2, {7}), 1) == ~0u && bits_at(one(m, 0x18, 2, {7}), 1) == 0x7FFF'FFFF && bits_at(one(m, 0x1F, 0, {7, 0xFFFF'FFFF}), 1) == 0xFFFF'FFFF);
     // Orders that a format does not have, and formats that there are not
     CHECK(stops(m, 0x08, 6) && stops(m, 0x99, 2) && stops(m, 0x03, 1) && stops(m, 0x15, 2) && stops(m, 0x85, 1));
     CHECK(stops(m, 0x84, 0) && stops(m, 0x16, 0) && stops(m, 0x93, 0));
@@ -211,6 +210,8 @@ void gpu_texture_mixing() {
     CHECK(read(0x0B, {0xC3CE'BDC4, 0x457C'47DE}, 2, 25, 46, true) == 0x1.14p+2f);
     CHECK(read(0x0B, {0xC3CE'BDC4, 0x457C'47DE}, 2, 25, 0, true) == -0x1.338p+1f);
     CHECK(std::bit_cast<std::uint32_t>(read(0x0B, {0x7C00'FC00, 0x3C00'3C00}, 2, 25, 0, true)) == 0x7FFF'E000);
+    for (const std::uint32_t none : {0x7E00'3C00u, 0x3C00'FE00u})  // on either side
+        CHECK(std::bit_cast<std::uint32_t>(read(0x0B, {none, none}, 2, 25, 0, true)) == 0x7FFF'E000);
     // One byte is that byte over 255, to the last bit
     for (unsigned n = 0; n < 256; n++)
         CHECK(read(0x0C, {n, n, n, n}, 4, 17, 5, true) == static_cast<float>(n) / 255.0f);
@@ -251,6 +252,52 @@ void gpu_texture_levels_of_floats() {
     CHECK(out[0][0] == 0.0f);
     m.get(words).sample(&across, &down, &none, out, 1);
     CHECK(to_half(out[0][0]) == 0x02A9);
+}
+
+// What a query gives: which of the four values, and how many registers. As a dev kit has it.
+void gpu_texture_queries() {
+    using As = Texture::As;
+    Memory m;
+    const auto asked = [&](std::uint32_t format, std::uint32_t swizzle, const Words& data, As as, bool partial) {
+        const Texture& t = one(m, format, swizzle, data);
+        float texel[4][64];
+        std::uint32_t out[4][64];
+        t.pixel(0, 0, 0, texel);
+        const unsigned count = t.registers(as, t.share(as, partial), texel, out, 1);
+        Words given;
+        for (unsigned n = 0; n < count; n++)
+            given.push_back(out[n][0]);
+        return given;
+    };
+    const auto both = [&](std::uint32_t format, std::uint32_t swizzle, const Words& data, As as, const Words& whole, const Words& partial) {
+        return asked(format, swizzle, data, as, false) == whole && asked(format, swizzle, data, as, true) == partial;
+    };
+    constexpr std::uint32_t kOne = 0x3F80'0000, X = 0x4049'0FDB, Y = 0xC000'0000;
+    // One or two channels in the first order are all there is; in any other all four are given. A
+    // query for fewer gets the channels that are stored, in the order in which they come up.
+    for (const As as : {As::Stored, As::Float}) {
+        CHECK(both(0x12, 0, {X}, as, {X}, {X}) && both(0x12, 1, {X}, as, {X, 0, 0, 0}, {X}));
+        CHECK(both(0x12, 2, {X}, as, {X, kOne, kOne, kOne}, {X}) && both(0x12, 6, {X}, as, {0, 0, 0, X}, {X}) && both(0x12, 7, {X}, as, {kOne, kOne, kOne, X}, {X}));
+        CHECK(both(0x1E, 0, {X, Y}, as, {X, Y}, {X, Y}) && both(0x1E, 1, {X, Y}, as, {X, Y, 0, 0}, {X, Y}) && both(0x1E, 2, {X, Y}, as, {X, X, X, Y}, {X, Y}));
+        CHECK(both(0x1E, 3, {X, Y}, as, {Y, Y, Y, X}, {Y, X}) && both(0x1E, 4, {X, Y}, as, {X, Y, X, Y}, {X, Y}) && both(0x1E, 5, {X, Y}, as, {Y, X, 0, 0}, {Y, X}));
+    }
+    // By halves of registers one channel comes with the last of the four.
+    CHECK(both(0x00, 0, {0xFF}, As::Half, {0x3C00}, {0x3C00}) && both(0x00, 1, {0xFF}, As::Half, {0x3C00, 0}, {0x3C00}));
+    CHECK(both(0x00, 5, {0}, As::Half, {0, 0x3C00'0000}, {0x3C00'0000}) && both(0x00, 6, {0xFF}, As::Half, {0, 0x3C00'0000}, {0x3C00'0000}));
+    CHECK(both(0x07, 0, {0x00FF}, As::Half, {0x3C00}, {0x3C00}) && both(0x07, 3, {0x00FF}, As::Half, {0, 0x3C00'0000}, {0x3C00'0000}));
+    // As stored, a 1 of the order is the largest number, and floats keep their bits.
+    CHECK(both(0x0A, 0, {0x4000}, As::Stored, {0x4000}, {0x4000}) && both(0x0A, 2, {0x4000}, As::Stored, {0x7FFF'4000, 0x7FFF'7FFF}, {0x7FFF'4000}));
+    CHECK(both(0x0A, 6, {0x4000}, As::Stored, {0, 0x4000'0000}, {0x4000'0000}));
+    CHECK(both(0x0F, 0, {0x8000'1234}, As::Stored, {0x8000'1234}, {0x8000'1234}) && both(0x0F, 3, {0x8000'1234}, As::Stored, {0x8000'8000, 0x1234'8000}, {0x1234'8000}));
+    CHECK(both(0x0B, 0, {0xFD5B}, As::Stored, {0xFD5B}, {0xFD5B}) && both(0x0B, 0, {0xFD5B}, As::Half, {0xFD5B}, {0xFD5B}) && both(0x0B, 2, {0xFD5B}, As::Stored, {0x3C00'FD5B, 0x3C00'3C00}, {0x3C00'FD5B}));
+    CHECK(both(0x17, 2, {7}, As::Stored, {7, ~0u, ~0u, ~0u}, {7}) && both(0x18, 5, {7}, As::Stored, {7, 7, 7, 0x7FFF'FFFF}, {7}));
+    // Three channels or four, and bytes, are the same for both.
+    CHECK(both(0x00, 2, {0x80}, As::Stored, {0xFFFF'FF80}, {0xFFFF'FF80}) && both(0x07, 0, {0x8040}, As::Stored, {0x8040}, {0x8040}));
+    CHECK(both(0x98, 0, {0x11'2233}, As::Stored, {0xFF11'2233}, {0xFF11'2233}) && both(0x98, 0, {0xFF'FFFF}, As::Float, {kOne, kOne, kOne, kOne}, {kOne, kOne, kOne, kOne}));
+    CHECK(both(0x0C, 0, {0xFF00'00FF}, As::Half, {0x3C00, 0x3C00'0000}, {0x3C00, 0x3C00'0000}));
+    // The depth, wherever it is, is one number of 24 bits.
+    CHECK(both(0x15, 0, {0xAB80'0000}, As::Float, {0x3F00'0000}, {0x3F00'0000}) && both(0x15, 1, {0x8000'00AB}, As::Float, {0x3F00'0000}, {0x3F00'0000}));
+    CHECK(both(0x15, 0, {0xAB12'3456}, As::Stored, {0x12'3456}, {0x12'3456}) && both(0x15, 1, {0xAB12'3456}, As::Stored, {0xAB'1234}, {0xAB'1234}));
 }
 
 float as_half(float v) { return from_half(to_half(v)); }
@@ -452,6 +499,28 @@ void gpu_texture_yuv() {
     // As they are: 0 to 255
     words[3] &= 0x7FFF'FFFF;
     CHECK(near(pixel(m.get(words), 0), {10, 2, 1, 255}));
+    // Each smaller copy is a picture with planes of its own, behind the one before: 60 x 36 in
+    // lines of 64, for 64 x 64, behind 120 x 72, for 128 x 128
+    Raw copies(128 * 128 * 3 / 2 + 64 * 64 * 3 / 2);
+    copies[0] = 1, copies[128 * 128] = 2, copies[128 * 128 + 1] = 3, copies[128 * 128 + 64 * 64] = 4;
+    Raw::value_type* const second = &copies[128 * 128 * 3 / 2];
+    second[0] = 10, second[64 + 2] = 11;                        // Y: the first line and the next one
+    second[64 * 64] = 20, second[64 * 64 + 1] = 21;             // two planes in one: the first pair
+    second[64 * 64 + 2 + 64] = 22, second[64 * 64 + 3 + 64] = 23;  // and one of the next line
+    second[64 * 64 + 32 * 32] = 24;                             // a third plane
+    const std::uint32_t behind = m.put(copies);
+    const auto with_copies = [&](std::uint32_t format, unsigned width, unsigned height, std::uint32_t count) {
+        TextureWords made = words_of(kLinear, format, width, height, behind);
+        made[0] |= count << 17;
+        return made;
+    };
+    const Texture& two = m.get(with_copies(0x90, 120, 72, 1));
+    CHECK(two.pixel(0, 0) == rgba(1, 3, 2) && two.smaller.size() == 1 && two.smaller[0].width == 60 && two.smaller[0].height == 36);
+    CHECK(two.smaller[0].pixel(0, 0) == rgba(10, 21, 20) && two.smaller[0].pixel(2, 1) == rgba(11, 0, 0) && two.smaller[0].pixel(2, 2) == rgba(0, 23, 22));
+    const Texture& three = m.get(with_copies(0x91, 120, 72, 1));
+    CHECK(three.pixel(0, 0) == rgba(1, 2, 4) && three.smaller[0].pixel(0, 0) == rgba(10, 20, 24) && three.smaller[0].width == 60);
+    CHECK(stops(m, with_copies(0x91, 120, 72, 15)));  // which the library does not make
+    CHECK(!stops(m, with_copies(0x90, 16, 32, 0)) && stops(m, with_copies(0x90, 16, 32, 1)));  // narrower than any that was looked at
     CHECK(stops(m, words_of(kSwizzled, 0x92, 4, 4, at)) && stops(m, words_of(kLinear, 0x92, 3, 2, at)) && stops(m, words_of(kTiled, 0x90, 32, 32, at)));
 }
 
@@ -599,6 +668,7 @@ void register_gpu_texture_tests(std::map<std::string, std::function<void()>>& te
     tests["gpu_texture_mixing"] = gpu_texture_mixing;
     tests["gpu_texture_levels_of_floats"] = gpu_texture_levels_of_floats;
     tests["gpu_texture_gamma"] = gpu_texture_gamma;
+    tests["gpu_texture_queries"] = gpu_texture_queries;
     tests["gpu_texture_blocks"] = gpu_texture_blocks;
     tests["gpu_texture_pvrt"] = gpu_texture_pvrt;
     tests["gpu_texture_pvrt_second"] = gpu_texture_pvrt_second;

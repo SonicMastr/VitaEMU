@@ -69,14 +69,12 @@ unsigned width_of(UsseFormat format) {
         return 10;
     return format == UsseFormat::U8 || format == UsseFormat::S8 ? 8 : format == UsseFormat::F32 || format == UsseFormat::S32 || format == UsseFormat::U32 ? 32 : 16;
 }
-// Where a channel of a narrow format is: in which register, from which bit. Of 10-bit fixed
-// point, three are in one register and the fourth in the next.
+// Where a channel of a narrow format is: in which register, from which bit. Not of 10-bit fixed
+// point, whose fourth is in two registers: the four lie one behind the other in 40 bits.
 struct Place {
     unsigned word, shift;
 };
 Place place_of(UsseFormat format, unsigned channel) {
-    if (format == UsseFormat::C10)
-        return {channel / 3, channel % 3 * 10};
     const unsigned width = width_of(format), each = 32 / width;
     return {channel / each, channel % each * width};
 }
@@ -113,7 +111,8 @@ std::uint32_t to_half(float value) {  // to the nearest, and to the even one of 
 
 std::uint32_t to_shader_half(float value) {
     const std::uint32_t half = to_half(value), sign = half & 0x8000;
-    return value != value ? sign | 0x7FFF : (half & 0x7FFF) == 0x7C00 && std::isfinite(value) ? sign | 0x7BFF : half;
+    const bool beyond = (half & 0x7FFF) == 0x7C00 && std::isfinite(value) && std::abs(value) >= 65536.0f;
+    return value != value ? sign | 0x7FFF : beyond ? sign | 0x7BFF : half;
 }
 
 void from_halves(const std::uint32_t* words, unsigned half, float* out, unsigned count) {
@@ -156,6 +155,40 @@ void to_shader_halves(const float* values, std::uint32_t* out, unsigned count) {
             out[n] = to_shader_half(values[n]);
 }
 
+namespace {
+constexpr std::int32_t kMostOfTen = 510;  // no number of 10-bit fixed point counts for more, with either sign
+std::int32_t ten_of(std::uint32_t low, std::uint32_t high, unsigned channel) {
+    const std::uint32_t v = channel == 3 ? low >> 30 | high << 2 : low >> (10 * channel);
+    return std::clamp(static_cast<std::int32_t>(v << 22) >> 22, -kMostOfTen, kMostOfTen);
+}
+// The nearest whole number, the even one of two.
+float nearest(float v) { return std::nearbyint(v); }
+// Every bit is gone after as many steps as there are; what is signed leaves its sign.
+std::uint32_t shifted(Operation operation, std::uint32_t v, std::uint32_t by) {
+    switch (operation) {
+    case Operation::ShiftLeft:
+        return by > 31 ? 0 : v << by;
+    case Operation::RotateLeft:
+        return std::rotl(v, static_cast<int>(by & 31));
+    case Operation::ShiftRight:
+        return by > 31 ? 0 : v >> by;
+    default:
+        return static_cast<std::uint32_t>(static_cast<std::int32_t>(v) >> std::min(by, 31u));
+    }
+}
+// The same of 16 bits.
+std::uint32_t shifted_short(Operation operation, std::uint32_t v, std::uint32_t by) {
+    switch (operation) {
+    case Operation::RotateLeft:
+        return std::rotl(static_cast<std::uint16_t>(v), static_cast<int>(by & 15));
+    case Operation::ShiftRightSigned:
+        return shifted(operation, static_cast<std::uint32_t>(static_cast<std::int16_t>(v)), by) & 0xFFFF;
+    default:
+        return shifted(operation, v, by) & 0xFFFF;
+    }
+}
+}  // namespace
+
 std::uint32_t UsseMachine::same_word(const UsseOperand& o, unsigned offset) {
     return o.bank == Bank::Constant ? kConstants[o.reg & 63][offset & 1] : o.value;
 }
@@ -189,6 +222,8 @@ std::uint32_t* UsseMachine::target(const UsseOperand& o, unsigned offset) {
         return output[reg].data();
     case Bank::Secondary:
         return &(*secondary_)[reg];  // only a program that runs once writes there
+    case Bank::Internal:  // whole numbers lie there as in any registers
+        return reinterpret_cast<std::uint32_t*>(internal_[o.reg][offset & 3].data());
     default:
         return temporary[reg].data();
     }
@@ -199,8 +234,13 @@ void UsseMachine::load(const UsseOperand& o, UsseFormat format, unsigned channel
     if (from >= 4) {
         static constexpr float kFixed[4] = {0.0f, 1.0f, 2.0f, 0.5f};
         std::fill_n(out, lanes_, kFixed[from - 4]);
-    } else if (o.bank == Bank::Internal) {
+    } else if (o.bank == Bank::Internal && !whole(format)) {
         std::copy_n(internal_[o.reg][from].data(), lanes_, out);
+    } else if (format == UsseFormat::C10) {
+        alignas(32) Register scratch[2];
+        const std::uint32_t *const low = words(o, 0, scratch[0]), *const high = words(o, 1, scratch[1]);
+        for (unsigned n = 0; n < lanes_; n++)
+            out[n] = static_cast<float>(ten_of(low[n], high[n], from));
     } else {
         alignas(32) Register scratch;
         const unsigned width = width_of(format);
@@ -239,21 +279,36 @@ void UsseMachine::put(std::uint32_t* to, const std::uint32_t* from, std::uint32_
 }
 
 // Results as numbers of the target's format.
-void UsseMachine::store(const UsseOperand& o, UsseFormat format, unsigned mask, const Results& results) {
+void UsseMachine::store(const UsseInstruction& op, const Results& results) {
+    const UsseOperand& o = op.target;
+    const UsseFormat format = op.to;
     const unsigned width = width_of(format);
     for (unsigned c = 0; c < 4; c++) {
-        if (!(mask >> c & 1))
+        if (!(op.mask >> c & 1))
             continue;
         const float* const from = results[c].data();
-        if (o.bank == Bank::Internal || format == UsseFormat::F32) {
-            std::uint32_t* const to = o.bank == Bank::Internal ? reinterpret_cast<std::uint32_t*>(internal_[o.reg][c].data()) : target(o, c);
-            put(to, reinterpret_cast<const std::uint32_t*>(from));
+        if (format == UsseFormat::F32 || (o.bank == Bank::Internal && !whole(format))) {
+            put(target(o, c), reinterpret_cast<const std::uint32_t*>(from));
             continue;
         }
         alignas(32) Register raw;
+        if (format == UsseFormat::C10) {
+            for (unsigned n = 0; n < lanes_; n++)
+                raw[n] = static_cast<std::uint32_t>(static_cast<std::int32_t>(from[n])) << (10 * c);
+            put(target(o, 0), raw.data(), 0x3FFu << (10 * c));
+            if (c == 3) {
+                for (unsigned n = 0; n < lanes_; n++)
+                    raw[n] = static_cast<std::uint32_t>(static_cast<std::int32_t>(from[n])) >> 2;
+                put(target(o, 1), raw.data(), 0xFF);
+            }
+            continue;
+        }
         const std::uint32_t all = (1u << width) - 1;
         const auto [word, shift] = place_of(format, c);
-        if (format == UsseFormat::F16)
+        if (format == UsseFormat::F16 && op.moves_halves())
+            for (unsigned n = 0; n < lanes_; n++)
+                raw[n] = from[n] == from[n] ? to_shader_half(from[n]) : to_half(from[n]);
+        else if (format == UsseFormat::F16)
             to_shader_halves(from, raw.data(), lanes_);
         else
             for (unsigned n = 0; n < lanes_; n++)
@@ -267,9 +322,10 @@ void UsseMachine::store(const UsseOperand& o, UsseFormat format, unsigned mask, 
 
 void UsseMachine::pack(const UsseInstruction& op) {
     const float up = whole(op.from) && op.normalize ? 1.0f / largest(op.from) : 1.0f;
-    const float down = whole(op.to) && (op.normalize || op.to == UsseFormat::C10) ? largest(op.to) : 1.0f;
-    const bool fixed = op.to == UsseFormat::C10;  // all 10 bits of it
-    const float most = fixed ? 511.0f : largest(op.to), least = fixed ? -512.0f : is_signed(op.to) ? -most : 0.0f, scale = up * down;
+    const float down = whole(op.to) && (op.normalize || (op.to == UsseFormat::C10 && op.from != op.to)) ? largest(op.to) : 1.0f;
+    const bool fixed = op.to == UsseFormat::C10;
+    const float most = fixed ? static_cast<float>(kMostOfTen) : largest(op.to), scale = up * down;
+    const float least = !is_signed(op.to) ? 0.0f : fixed || op.normalize ? -most : -most - 1;
     for (unsigned c = 0; c < 4; c++) {
         if (!(op.mask >> c & 1))
             continue;
@@ -287,27 +343,28 @@ void UsseMachine::pack(const UsseInstruction& op) {
         unsigned done = 0;
 #if VITAEMU_F16C
         for (; whole(op.to) && done + 4 <= lanes_; done += 4) {  // the same steps as below
-            const __m128 held = _mm_min_ps(_mm_max_ps(_mm_loadu_ps(v + done), _mm_set1_ps(least)), _mm_set1_ps(most));
-            const __m128 half = _mm_or_ps(_mm_set1_ps(0.5f), _mm_and_ps(_mm_cmplt_ps(held, _mm_setzero_ps()), _mm_set1_ps(-0.0f)));
-            _mm_storeu_ps(v + done, _mm_cvtepi32_ps(_mm_cvttps_epi32(_mm_add_ps(held, half))));
+            const __m128 value = _mm_loadu_ps(v + done), held = _mm_min_ps(_mm_max_ps(value, _mm_set1_ps(least)), _mm_set1_ps(most));
+            _mm_storeu_ps(v + done, _mm_cvtepi32_ps(_mm_cvtps_epi32(_mm_and_ps(held, _mm_cmpord_ps(value, value)))));
         }
 #endif
         if (whole(op.to))
             for (unsigned n = done; n < lanes_; n++) {
-                const float held = v[n] > least ? (v[n] < most ? v[n] : most) : least;  // not a number is the least
-                v[n] = static_cast<float>(static_cast<std::int32_t>(held + (held < 0 ? -0.5f : 0.5f)));
+                const float held = v[n] > least ? (v[n] < most ? v[n] : most) : least;
+                v[n] = v[n] == v[n] ? static_cast<float>(static_cast<std::int32_t>(nearest(held))) : 0.0f;
             }
     }
-    store(op.target, op.to, op.mask, result_);
+    store(op, result_);
 }
 
 void UsseMachine::bits(const UsseInstruction& op) {
     alignas(32) Register a, b, out;
+    const std::uint32_t turned = op.source[1].negate ? ~0u : 0;
+    const bool halves = op.from == UsseFormat::U16;
     for (unsigned r = 0; r < op.repeat; r++) {
         const std::uint32_t* const x = words(op.source[0], r, a);
         const std::uint32_t* const y = words(op.source[1], op.source[1].bank == Bank::Immediate ? 0 : r, b);
         for (unsigned n = 0; n < lanes_; n++) {
-            const std::uint32_t v = x[n], w = y[n], by = w & 31;
+            const std::uint32_t v = x[n], w = y[n] ^ turned;
             switch (op.operation) {
             case Operation::And:
                 out[n] = v & w;
@@ -318,26 +375,143 @@ void UsseMachine::bits(const UsseInstruction& op) {
             case Operation::Xor:
                 out[n] = v ^ w;
                 break;
-            case Operation::ShiftLeft:
-                out[n] = v << by;
-                break;
-            case Operation::RotateLeft:
-                out[n] = std::rotl(v, static_cast<int>(by));
-                break;
-            case Operation::ShiftRight:
-                out[n] = v >> by;
-                break;
             default:
-                out[n] = static_cast<std::uint32_t>(static_cast<std::int32_t>(v) >> by);
+                out[n] = !halves ? shifted(op.operation, v, w)
+                                 : shifted_short(op.operation, v & 0xFFFF, w & 0xFFFF) | shifted_short(op.operation, v >> 16, w >> 16) << 16;
                 break;
             }
         }
-        put(op.target.bank == Bank::Internal ? reinterpret_cast<std::uint32_t*>(internal_[op.target.reg][r & 3].data()) : target(op.target, r), out.data());
+        put(target(op.target, r), out.data());
     }
+}
+
+void UsseMachine::load_four(const UsseOperand& o, Fours& out) const {
+    alignas(32) Register scratch[2];
+    const std::uint32_t* const low = words(o, 0, scratch[0]);
+    const std::uint32_t* const high = o.ten ? words(o, 1, scratch[1]) : low;
+    for (unsigned c = 0; c < 4; c++) {
+        const bool less = c == 3 ? o.less_alpha : o.less_colour;
+        for (unsigned n = 0; n < lanes_; n++) {
+            const std::int32_t v = o.ten ? ten_of(low[n], high[n], c) : static_cast<std::int32_t>(low[n] >> (8 * c) & 255);
+            out[c][n] = less ? 255 - v : v;
+        }
+    }
+}
+
+// Numbers that are held already to what the target takes, or lose what goes beyond a byte.
+void UsseMachine::store_four(const UsseOperand& o, unsigned mask, const Fours& from) {
+    alignas(32) Register raw;
+    const unsigned width = o.ten ? 10 : 8;
+    const std::uint32_t all = (1u << width) - 1;
+    for (unsigned c = 0; c < 4; c++) {
+        if (!(mask >> c & 1))
+            continue;
+        for (unsigned n = 0; n < lanes_; n++)
+            raw[n] = (static_cast<std::uint32_t>(from[c][n]) & all) << (width * c);
+        put(target(o, 0), raw.data(), all << (width * c));
+        if (o.ten && c == 3) {
+            for (unsigned n = 0; n < lanes_; n++)
+                raw[n] = static_cast<std::uint32_t>(from[c][n]) >> 2;
+            put(target(o, 1), raw.data(), 0xFF);
+        }
+    }
+}
+
+namespace {
+// By 255, to the nearest, for any sign
+std::int32_t over_255(std::int32_t v) {
+    v += 127;
+    return v >= 0 ? v / 255 : -((254 - v) / 255);
+}
+}  // namespace
+
+// The rarer blends: of 10-bit fixed point, of three sources, or with what is not in `blend`. The
+// sum of both products is divided and rounded once, then held to what the target takes.
+void UsseMachine::blend_any(const UsseInstruction& op) {
+    using Of = UsseInstruction::Factor::Of;
+    alignas(32) Fours in[3], out;
+    for (unsigned k = 0; k < 3; k++)
+        load_four(op.source[k], in[k]);
+    const std::int32_t most = op.target.ten ? kMostOfTen : 255, least = op.target.ten ? -kMostOfTen : 0;
+    for (unsigned c = 0; c < 4; c++) {
+        const auto& factors = c == 3 ? op.alpha : op.colour;
+        const unsigned how = c == 3 ? op.alpha_meets : op.colour_meets;
+        for (unsigned n = 0; n < lanes_; n++) {
+            const auto factor = [&](const UsseInstruction::Factor& f) {
+                std::int32_t v = 0;
+                switch (f.of) {
+                case Of::Zero:
+                    break;
+                case Of::FirstColour:
+                    v = in[0][c][n];
+                    break;
+                case Of::SecondColour:
+                    v = in[1][c][n];
+                    break;
+                case Of::ThirdColour:
+                    v = in[2][c][n];
+                    break;
+                case Of::FirstAlpha:
+                    v = in[0][3][n];
+                    break;
+                case Of::SecondAlpha:
+                    v = in[1][3][n];
+                    break;
+                case Of::ThirdAlpha:
+                    v = in[2][3][n];
+                    break;
+                case Of::Saturated:
+                    v = std::min(in[0][3][n], 255 - in[1][3][n]);
+                    break;
+                }
+                return f.inverted ? 255 - v : v;
+            };
+            const std::int32_t a = in[0][c][n], b = in[1][c][n];
+            const std::int32_t v = how == 2   ? std::min(a, b)
+                                   : how == 3 ? std::max(a, b)
+                                              : over_255(a * factor(factors[0]) + (how ? -b : b) * factor(factors[1]));
+            out[c][n] = std::clamp(v, least, most);
+        }
+    }
+    store_four(op.target, op.mask, out);
+}
+
+// Of bytes, whole numbers that go round at 256 or are held there. Of 10-bit fixed point as a blend.
+void UsseMachine::mad_four(const UsseInstruction& op) {
+    alignas(32) Fours a, b, c, out;
+    load_four(op.source[0], a);
+    load_four(op.source[1], b);
+    load_four(op.source[2], c);
+    const bool ten = op.target.ten;
+    for (unsigned channel = 0; channel < 4; channel++) {
+        const bool alpha = channel == 3;
+        const auto& x = a[op.source[0].swizzle[channel]];
+        const auto& y = b[op.source[1].swizzle[channel]];
+        const auto& z = (alpha ? op.adds_first_alpha : op.adds_colour & 1) ? a[op.adds_colour == 3 ? 3 : channel] : c[op.adds_colour == 2 ? 3 : channel];
+        for (unsigned n = 0; n < lanes_; n++) {
+            const std::int32_t product = ten ? over_255(x[n] * y[n]) : x[n] * y[n], v = op.source[2].negate ? product - z[n] : product + z[n];
+            out[channel][n] = ten ? std::clamp(v, -kMostOfTen, kMostOfTen) : op.held ? std::clamp(v, 0, 255) : v;
+        }
+    }
+    store_four(op.target, op.mask, out);
+}
+
+// Whole numbers as they are, or 10-bit fixed point
+void UsseMachine::move_whole(const UsseInstruction& op) {
+    if (op.from == UsseFormat::S32) {
+        alignas(32) Register scratch;
+        return put(target(op.target, 0), words(op.source[0], 0, scratch));
+    }
+    for (unsigned c = 0; c < 4; c++)
+        if (op.mask >> c & 1)
+            load(op.source[0], op.from, c, result_[c].data());
+    store(op, result_);
 }
 
 void UsseMachine::blend(const UsseInstruction& op) {
     using Of = UsseInstruction::Factor::Of;
+    if (!op.blends_bytes())
+        return blend_any(op);
     const auto meet = [](std::int32_t a, std::int32_t fa, std::int32_t b, std::int32_t fb, unsigned how) -> std::int32_t {
         const auto times = [](std::int32_t v, std::int32_t f) { return v * f; };
         switch (how) {
@@ -425,7 +599,7 @@ void UsseMachine::blend(const UsseInstruction& op) {
 void levels_of(const Texture& texture, const float* u, const float* v, float* levels, unsigned lanes) {
     for (unsigned n = 0; n < lanes; n++) {
         const unsigned first = n & ~(1u | kBelow), right = first | 1, below = first | kBelow;
-        levels[n] = n == first ? texture.level(u[right] - u[first], v[right] - v[first], u[below] - u[first], v[below] - v[first]) : levels[first];
+        levels[n] = n == first ? texture.level_between({u[first], u[right], u[below]}, {v[first], v[right], v[below]}) : levels[first];
     }
 }
 
@@ -487,21 +661,15 @@ void UsseMachine::texture(const UsseInstruction& op, const Texture& from) {
         }
     }
     const auto as = op.to == UsseFormat::U8 ? Texture::As::Stored : op.to == UsseFormat::F16 ? Texture::As::Half : Texture::As::Float;
-    // A query of fewer than four channels gets as many as its texture has.
-    unsigned values = 4;
-    if (op.partial && as != Texture::As::Stored) {
-        if (from.channels == 4)
-            throw GpuUnknown("a query of fewer than four channels of a texture that has four");
-        values = from.channels;
-    }
+    const Texture::Share share = from.share(as, op.partial);
     alignas(32) std::uint32_t words[4][64];
     unsigned count;
     if (op.dimension == 3) {
         alignas(32) float out[4][64];
         from.sample_cube(at[0].data(), at[1].data(), at[2].data(), levels.data(), out, lanes_);
-        count = from.registers(as, values, out, words, lanes_);
+        count = from.registers(as, share, out, words, lanes_);
     } else {
-        count = from.read(as, values, at[0].data(), at[1].data(), levels.data(), words, lanes_);
+        count = from.read(as, share, at[0].data(), at[1].data(), levels.data(), words, lanes_);
     }
     for (unsigned r = 0; r < count; r++)
         put(target(op.target, r), words[r]);
@@ -515,23 +683,18 @@ bool holds(const UsseInstruction& op, Number v) {
     return op.both ? sign && zero : sign || zero;
 }
 
-// What a test of whole numbers tests. A difference is exact for 32 bits and loses what does not fit
-// in 16; everything else is cut to the size, and its sign is the highest bit that is left.
+// What a test of whole numbers tests. A difference is exact; everything else is cut to the size,
+// and its sign is the highest bit that is left.
 std::int64_t whole_result(const UsseInstruction& op, std::uint32_t x, std::uint32_t y) {
     using Alu = UsseInstruction::Alu;
-    const bool narrow = op.from == UsseFormat::S16 || op.from == UsseFormat::U16;
     const bool unsigned32 = op.from == UsseFormat::U32;
     const auto wide = [&](std::uint32_t v) {
         return unsigned32 ? std::int64_t{v} : std::int64_t{static_cast<std::int32_t>(v)};
     };
     std::uint32_t result;
-    const std::uint32_t by = y & 31;
     switch (op.alu) {
     case Alu::Difference:
-        if (!narrow)
-            return wide(x) - wide(y);
-        result = x - y;
-        break;
+        return wide(x) - wide(y);
     case Alu::Sum:
         result = x + y;
         break;
@@ -548,16 +711,16 @@ std::int64_t whole_result(const UsseInstruction& op, std::uint32_t x, std::uint3
         result = x ^ y;
         break;
     case Alu::ShiftLeft:
-        result = x << by;
+        result = shifted(Operation::ShiftLeft, x, y);
         break;
     case Alu::ShiftRight:
-        result = x >> by;
+        result = shifted(Operation::ShiftRight, x, y);
         break;
     case Alu::ShiftRightSigned:
-        result = static_cast<std::uint32_t>(static_cast<std::int32_t>(x) >> by);
+        result = shifted(Operation::ShiftRightSigned, x, y);
         break;
     case Alu::RotateLeft:
-        result = std::rotl(x, static_cast<int>(by));
+        result = shifted(Operation::RotateLeft, x, y);
         break;
     default:
         result = x;
@@ -583,6 +746,14 @@ void UsseMachine::judge(const UsseInstruction& op, unsigned channel, Register& o
         }
         for (unsigned n = 0; n < lanes_; n++)
             out[n] = holds(op, a[n]) ? ~0u : 0;
+        return;
+    }
+    if (op.from == UsseFormat::U8) {  // or 10-bit fixed point, each by itself
+        alignas(32) Values v[2];
+        for (unsigned k = 0; k < 2; k++)
+            load(op.source[k], op.source[k].ten ? UsseFormat::C10 : UsseFormat::U8, channel, v[k].data());
+        for (unsigned n = 0; n < lanes_; n++)
+            out[n] = holds(op, v[0][n] - v[1][n]) ? ~0u : 0;
         return;
     }
     const unsigned width = width_of(op.from), per_word = 32 / width;
@@ -616,29 +787,34 @@ void UsseMachine::compare_mask(const UsseInstruction& op) {
     alignas(32) std::array<Register, 4> met;
     for (unsigned c = 0; c < op.channels; c++)
         judge(op, c, met[c]);
-    if (op.packed) {
-        for (unsigned n = 0; n < lanes_; n++)
-            met[0][n] = (met[0][n] & 0xFF) | (met[1][n] & 0xFF00) | (met[2][n] & 0xFF'0000) | (met[3][n] & 0xFF00'0000);
+    // Of floats two registers are written, or an internal one with its four channels.
+    const bool floats = op.channels == 4, internal = op.target.bank == Bank::Internal;
+    if (op.marks == UsseInstruction::Marks::Bytes) {
+        for (unsigned n = 0; n < lanes_; n++) {
+            met[0][n] &= 0xFF;
+            if (floats)
+                met[0][n] |= (met[1][n] & 0xFF00) | (met[2][n] & 0xFF'0000) | (met[3][n] & 0xFF00'0000);
+        }
+        put(target(op.target, 0), met[0].data());
+        met[1].fill(0);
+        if (floats && !internal)
+            put(target(op.target, 1), met[1].data());
+        return;
     }
-    // A mask of 16 bits takes half a register.
-    const bool halves = op.from == UsseFormat::F16 && !op.packed && op.target.bank != Bank::Internal;
-    for (unsigned c = 0; c < 4; c++) {
-        if (!(op.mask >> c & 1))
-            continue;
-        if (op.target.bank == Bank::Internal)
-            put(reinterpret_cast<std::uint32_t*>(internal_[op.target.reg][c].data()), met[c].data());
-        else if (halves)
-            put(target(op.target, c / 2), met[c].data(), 0xFFFFu << (c % 2 * 16));
-        else
-            put(target(op.target, c), met[c].data());
-    }
+    const bool halves = op.from == UsseFormat::F16 && !internal;
+    if (op.marks == UsseInstruction::Marks::One)
+        for (Register& channel : met)
+            for (unsigned n = 0; n < lanes_; n++)
+                channel[n] &= halves ? 0x3C00'3C00 : floats ? 0x3F80'0000 : 1;
+    const unsigned written = floats && !halves && !internal ? 2 : op.channels;
+    for (unsigned c = 0; c < written; c++)
+        put(target(op.target, halves ? c / 2 : c), met[c].data(), halves ? 0xFFFFu << (c % 2 * 16) : ~0u);
 }
 
 void UsseMachine::select(const UsseInstruction& op) {
-    // Elements of 8 or 16 bits; a 32-bit number is chosen byte by byte, which is the same unless
-    // each byte has its own test.
+    // Elements of 8 or 16 bits; a 32-bit number is chosen byte by byte, all of them by one test.
     const unsigned width = op.from == UsseFormat::S16 ? 16 : 8, count = 32 / width;
-    const bool words32 = op.from == UsseFormat::S32 && !op.by_byte;
+    const bool words32 = op.from == UsseFormat::S32;
     alignas(32) Register scratch[3], out;
     const std::uint32_t* const test_in = words(op.source[0], 0, scratch[0]);
     const std::uint32_t* const x = words(op.source[1], 0, scratch[1]);
@@ -652,7 +828,7 @@ void UsseMachine::select(const UsseInstruction& op) {
             const std::uint32_t element = (width == 16 ? 0xFFFFu : 0xFFu) << (e * width);
             std::int64_t tested;
             if (op.by_byte)
-                tested = test_in[n] >> (8 * e) & 0xFF;
+                tested = test_in[n] >> (words32 ? 0 : 8 * e) & 0xFF;
             else if (words32)
                 tested = static_cast<std::int32_t>(test_in[n]);
             else if (width == 16)
@@ -666,18 +842,19 @@ void UsseMachine::select(const UsseInstruction& op) {
     put(target(op.target, 0), out.data(), bits);
 }
 
+// Each half by itself; no more than 16 bits of a result are kept.
 void UsseMachine::mad_short(const UsseInstruction& op) {
     alignas(32) Register a, b, c, out;
     const std::uint32_t* const x = words(op.source[0], 0, a);
     const std::uint32_t* const y = words(op.source[1], 0, b);
     const std::uint32_t* const z = words(op.source[2], 0, c);
-    const auto value = [](std::uint32_t v, std::uint32_t counts) {
-        return counts == 0xFFFF ? static_cast<std::int32_t>(static_cast<std::int16_t>(v)) : static_cast<std::int32_t>(v & counts);
-    };
+    const std::uint32_t of_y = op.offset & 0xFFFF, of_z = op.offset >> 16;
     for (unsigned n = 0; n < lanes_; n++) {
-        const std::int32_t more = value(z[n], op.offset >> 16);
-        const std::int32_t sum = value(x[n], 0xFFFF) * value(y[n], op.offset & 0xFFFF) + (op.source[2].negate ? -more : more);
-        out[n] = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(sum)));
+        const auto half = [&](unsigned shift) {
+            const std::uint32_t more = z[n] >> shift & of_z;
+            return ((x[n] >> shift & 0xFFFF) * (y[n] >> shift & of_y) + (op.source[2].negate ? 0u - more : more)) & 0xFFFF;
+        };
+        out[n] = half(0) | half(16) << 16;
     }
     put(target(op.target, 0), out.data());
 }
@@ -703,8 +880,7 @@ void UsseMachine::mad_whole(const UsseInstruction& op) {
             out[n] = a * b + z[n];
         }
     }
-    const UsseOperand& to = op.target;
-    put(to.bank == Bank::Internal ? reinterpret_cast<std::uint32_t*>(internal_[to.reg][0].data()) : target(to, 0), out.data());
+    put(target(op.target, 0), out.data());
 }
 
 // The memory that is each instance's own: what else reads it is not known, so it is kept here,
@@ -721,7 +897,7 @@ void UsseMachine::local_memory(const UsseInstruction& op) {
             continue;
         const std::uint32_t at = offset[n] & 0xFFFF, part = offset[n] >> 16;
         if (at + 4 > part || at % 4 || base[n] % 4)
-            throw GpuUnknown("an address in local memory");
+            throw GpuUnknown("an address in local memory: " + std::to_string(base[n]) + " and " + std::to_string(at) + " of " + std::to_string(part));
         const std::uint64_t key = std::uint64_t{base[n] + at} << 8 | n;
         if (store) {
             local_[key] = value[n];
@@ -903,6 +1079,12 @@ void UsseMachine::step(const UsseProgram& program, std::size_t number, const std
         return select(op);
     case Operation::MadShort:
         return mad_short(op);
+    case Operation::MadFour:
+        return mad_four(op);
+    case Operation::Move:
+        if (whole(op.from))
+            return move_whole(op);
+        break;
     case Operation::Load:
         return load_memory(op);
     case Operation::Store:
@@ -932,9 +1114,9 @@ void UsseMachine::step(const UsseProgram& program, std::size_t number, const std
         return;
     }
     if (pending_)
-        store(pending_->target, pending_->to, pending_->mask, held_);
+        store(*pending_, held_);
     pending_ = nullptr;
-    store(op.target, op.to, op.mask, result_);
+    store(op, result_);
 }
 
 // The lanes can be at different places: those furthest behind go on first, together, so that

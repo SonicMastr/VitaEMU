@@ -80,6 +80,8 @@ std::uint32_t added(std::uint32_t a, std::uint32_t b) {
 // and the last of those is added again.
 std::uint32_t added_and_divided(std::uint32_t a, std::uint32_t b, unsigned by) {
     const float whole = together(a, b);
+    if (std::isnan(whole))
+        return 0x7E00;
     if (!std::isfinite(whole) || std::abs(whole) >= 65520.0f)
         return to_half(std::ldexp(whole, -static_cast<int>(by)));
     const std::uint32_t sum = to_half(whole), exponent = sum >> 10 & 31, sign = sum & 0x8000, bits = sum & 0x3FF;

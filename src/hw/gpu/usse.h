@@ -23,7 +23,10 @@ struct UsseOperand {
     Bank bank = Bank::Temporary;
     std::uint8_t reg = 0;                              // counts 32-bit registers; internal ones have four channels
     std::array<std::uint8_t, 4> swizzle{0, 1, 2, 3};  // for each channel: 0-3 a channel of the source, then 0, 1, 2 and 0.5
-    bool negate = false, absolute = false;
+    bool negate = false, absolute = false;             // where bits are worked on, negate turns every one of them
+    // Of four bytes: whether they are of 10-bit fixed point instead, and whether what counts of
+    // the colour, or of the alpha, is what it lacks to 1.
+    bool ten = false, less_colour = false, less_alpha = false;
     std::uint32_t value = 0;                           // of an immediate
 };
 
@@ -41,6 +44,7 @@ struct UsseInstruction {
         Depth,                              // the depth of the pixel is the first source
         Mad32, Mad16,                       // of whole numbers: a * b + c, of one half of b, or of halves
         Pack, And, Or, Xor, ShiftLeft, RotateLeft, ShiftRight, ShiftRightSigned, MadShort, Blend, Texture,
+        MadFour,                            // a * b + c of four bytes each
         Load,                               // words of memory: where, and offset
         Store,                              // a word to the memory that is each instance's own
         Branch                              // go on at instruction `offset`
@@ -62,7 +66,8 @@ struct UsseInstruction {
     enum class Alu : std::uint8_t { First, Sum, Difference, Product, And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightSigned, RotateLeft };
     Alu alu = Alu::First;
     bool by_byte = false;      // a choice of which each channel is tested in its own byte of one register
-    bool packed = false;       // a mask of four channels in one register, a byte each
+    // What a mask is written as: a byte for each channel, all in one register; all ones; the number 1.
+    enum class Marks : std::uint8_t { Bytes, Ones, One } marks = Marks::Bytes;
     bool high = false;         // of Mad32 the second half; of Mad16 the high half of the first number
     bool second_high = false;  // of Mad16, the high half of the second
     bool is_signed = false;    // of Mad16
@@ -78,12 +83,24 @@ struct UsseInstruction {
     std::array<UsseOperand, 3> source;
     // A blend: what each side's colour and alpha are multiplied by, and how the sides meet.
     struct Factor {
-        enum class Of : std::uint8_t { Zero, FirstColour, SecondColour, FirstAlpha, SecondAlpha, Saturated } of = Of::Zero;
+        // Saturated: the first alpha, or what the second lacks to 1 if that is less. The third is only a factor.
+        enum class Of : std::uint8_t { Zero, FirstColour, SecondColour, FirstAlpha, SecondAlpha, Saturated, ThirdColour, ThirdAlpha } of = Of::Zero;
         bool inverted = false;
     };
     std::array<Factor, 2> colour, alpha;
     std::uint8_t colour_meets = 0, alpha_meets = 0;  // add, subtract, the smaller, the larger
+    // Of MadFour: the colour that is added is the third source's, the first's, or the alpha of
+    // either; its alpha is the third source's or the first's. And the result is held at the largest.
+    std::uint8_t adds_colour = 0;
+    bool adds_first_alpha = false, held = false;
+    // Whether a blend is of bytes alone, and of two sources as they are: the usual one.
+    bool blends_bytes() const {
+        const auto simple = [](const Factor& f) { return f.of < Factor::Of::Saturated; };
+        return !target.ten && !source[0].ten && !source[1].ten && !source[0].less_colour && simple(colour[0]) && simple(colour[1]) && simple(alpha[0]) && simple(alpha[1]);
+    }
 
+    // Whether what is not a number keeps its bits: 16-bit floats that are only moved
+    bool moves_halves() const { return (operation == Operation::Move || operation == Operation::Choose) && from == UsseFormat::F16 && to == UsseFormat::F16; }
     // Whether a pack finds its third and fourth channel in the second source: two registers have
     // room for two 32-bit floats. An internal register has all four of them.
     bool two_sources() const { return operation == Operation::Pack && from == UsseFormat::F32 && source[0].bank != UsseOperand::Bank::Internal; }
@@ -168,8 +185,9 @@ std::uint32_t to_half(float value);
 void to_halves(const float* values, std::uint32_t* out, unsigned count);  // in the low half
 // What a sum, a product, a quotient or a root is that is not a number: always the same one.
 inline constexpr std::uint32_t kNotANumber = 0x7FFF'FFFF;
-// The same as an instruction gives them: what is too large, but not infinite, is the largest one,
-// and what is not a number has all the bits set below its sign.
+// The same as an instruction gives them: what is 65536 or more, but not infinite, is the largest
+// one, while what only rounds up to that is infinite; what is not a number has all the bits set
+// below its sign.
 std::uint32_t to_shader_half(float value);
 void to_shader_halves(const float* values, std::uint32_t* out, unsigned count);
 float from_half(std::uint32_t half);
@@ -213,7 +231,7 @@ private:
     static void find_results(UsseProgram& program, bool leaves_out);
     static std::uint32_t same_word(const UsseOperand& operand, unsigned offset);  // of a constant
     void load(const UsseOperand& operand, UsseFormat format, unsigned channel, float* out) const;
-    void store(const UsseOperand& operand, UsseFormat format, unsigned mask, const Results& from);
+    void store(const UsseInstruction& op, const Results& from);  // which are of its `to`
     void put(std::uint32_t* to, const std::uint32_t* from, std::uint32_t bits = ~0u) const;
     void compute(const UsseInstruction& op);
     void test(const UsseInstruction& op);
@@ -221,6 +239,7 @@ private:
     void compare_mask(const UsseInstruction& op);
     void select(const UsseInstruction& op);
     void mad_short(const UsseInstruction& op);
+    void mad_four(const UsseInstruction& op);
     void mad_whole(const UsseInstruction& op);
     void load_memory(const UsseInstruction& op);
     void local_memory(const UsseInstruction& op);
@@ -229,6 +248,12 @@ private:
     void pack(const UsseInstruction& op);
     void bits(const UsseInstruction& op);
     void blend(const UsseInstruction& op);
+    void blend_any(const UsseInstruction& op);
+    void move_whole(const UsseInstruction& op);
+    // The four channels of what is bytes, or 10-bit fixed point, as whole numbers.
+    using Fours = std::array<std::array<std::int32_t, kLanes>, 4>;
+    void load_four(const UsseOperand& operand, Fours& out) const;
+    void store_four(const UsseOperand& operand, unsigned mask, const Fours& from);
     void texture(const UsseInstruction& op, const Texture& from);
 
     static constexpr unsigned kSames = 64;

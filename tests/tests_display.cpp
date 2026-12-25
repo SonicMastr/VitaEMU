@@ -8,6 +8,7 @@
 #include "hw/display/dsi.h"
 #include "hw/display/iftu.h"
 #include "hw/display/picture.h"
+#include "hw/gpu/lanes.h"
 #include "test_util.h"
 
 using namespace vitaemu;
@@ -269,32 +270,61 @@ void iftu_quick_planes() {
     head.write(0x2000, 4, 1);
     set_ones(head);
     constexpr std::uint32_t kFormats[][2] = {{0x10, 0x10}, {0x20, 0x10}, {0x10, 0x2000}, {0x20, 0x2000}, {0x1000, 0x2000}, {0x2000, 0x10}};
-    for (const auto& [format, target] : kFormats)
-        for (const std::uint32_t way : {0u, 2u, 4u, 0x80u})  // 0x80: not blended
-            for (const std::uint32_t own : {0u, 1u})
-                for (const unsigned both : {1u, 2u, 3u}) {  // which planes show
-                    Picture pictures[2];
-                    for (const std::uint32_t cut : {0u, 1u}) {
-                        set_bank(head, 0x200, kRam, 32, 15);
-                        set_bank(head, 0x1200, kRam + 0x1000, 32, 15);
-                        for (const Addr plane : {0x0000u, 0x1000u}) {
-                            head.write(plane + 0x240, 4, format);
-                            head.write(plane + 0x2A0, 4, target);
-                            head.write(plane + 0x248, 4, 15 + cut);
-                            head.write(plane + 0x264, 4, cut);
-                            head.write(plane + 0x254, 4, 8);
+    for (unsigned round = 0; round < 2; round++)
+        for (const auto& [format, target] : kFormats)
+            for (const std::uint32_t way : {0u, 2u, 4u, 0x80u})  // 0x80: not blended
+                for (const std::uint32_t own : {0u, 1u})
+                    for (const unsigned both : {1u, 2u, 3u}) {  // which planes show
+                        Picture pictures[2];
+                        for (const std::uint32_t cut : {0u, 1u}) {
+                            set_bank(head, 0x200, kRam, 32, 15);
+                            set_bank(head, 0x1200, kRam + 0x1000, 32, 15);
+                            for (const Addr plane : {0x0000u, 0x1000u}) {
+                                head.write(plane + 0x240, 4, format);
+                                head.write(plane + 0x2A0, 4, target);
+                                head.write(plane + 0x248, 4, 15 + cut);
+                                head.write(plane + 0x264, 4, cut);
+                                head.write(plane + 0x254, 4, 8);
+                            }
+                            head.write(0x024C, 4, !(both & 1));
+                            head.write(0x124C, 4, !(both & 2));
+                            head.write(0x2004, 4, way != 0x80);
+                            head.write(0x2020, 4, way);
+                            head.write(0x10A0, 4, own);
+                            head.write(0x108C, 4, 0x55);
+                            allow_eights(round);
+                            CHECK(head.picture(pictures[cut]));
                         }
-                        head.write(0x024C, 4, !(both & 1));
-                        head.write(0x124C, 4, !(both & 2));
-                        head.write(0x2004, 4, way != 0x80);
-                        head.write(0x2020, 4, way);
-                        head.write(0x10A0, 4, own);
-                        head.write(0x108C, 4, 0x55);
-                        CHECK(head.picture(pictures[cut]));
+                        CHECK(pictures[0].width == 32 && pictures[0].height == 15 && pictures[0].pixels.size() == 480);
+                        CHECK(pictures[0].pixels == pictures[1].pixels);
                     }
-                    CHECK(pictures[0].width == 32 && pictures[0].height == 15 && pictures[0].pixels.size() == 480);
-                    CHECK(pictures[0].pixels == pictures[1].pixels);
+    allow_eights(true);
+}
+
+// One picture over another: every alpha and value, eight at a time and one by one
+void iftu_mixes() {
+    for (const bool at_once : {false, true}) {
+        allow_eights(at_once);
+        for (const bool added : {false, true})
+            for (std::uint32_t alpha = 0; alpha < 256; alpha++) {
+                std::vector<std::uint32_t> above(261), under(261), own, all;
+                for (std::uint32_t n = 0; n < 256; n++)
+                    above[n] = alpha << 24 | n | (n * 7 + 3 & 255) << 8 | (255 - n) << 16, under[n] = (n * 31 + alpha) * 0x10204 & 0xFF'FFFF;
+                own = all = under;
+                mix_over(above.data(), own.data(), 256 + 3, -1, added);
+                for (std::uint32_t& w : above)
+                    w ^= 0x5A00'0000;  // which does not count then
+                mix_over(above.data(), all.data(), 256, static_cast<int>(alpha), added);
+                CHECK(own[256] == 0xFF00'0000 && own[258] == 0xFF00'0000 && own[259] == 0 && all[256] == 0);
+                const auto wide = [](std::uint32_t w, unsigned at) { return (w >> at & 255) << 2 | (w >> at & 255) >> 6; };
+                for (std::uint32_t n = 0; n < 256; n++) {
+                    std::uint32_t to = 0xFF00'0000;
+                    for (unsigned at = 0; at < 24; at += 8)
+                        to |= std::min(1023u, (wide(above[n], at) * (added ? 255 : alpha) + wide(under[n], at) * (255 - alpha) + 127) / 255) >> 2 << at;
+                    CHECK(own[n] == to && all[n] == to);
                 }
+            }
+    }
 }
 
 void iftu_converts() {
@@ -843,6 +873,7 @@ void register_display_tests(std::map<std::string, std::function<void()>>& tests)
     tests["picture_by_macroblocks"] = picture_by_macroblocks;
     tests["iftu_planes"] = iftu_planes;
     tests["iftu_quick_planes"] = iftu_quick_planes;
+    tests["iftu_mixes"] = iftu_mixes;
     tests["iftu_inverted"] = iftu_inverted;
     tests["iftu_converts"] = iftu_converts;
     tests["iftu_matrices"] = iftu_matrices;

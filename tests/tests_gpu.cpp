@@ -335,7 +335,15 @@ void gpu_texture_eight_agree() {
                 for (unsigned n = 0; n < 64; n++) {
                     u[n] = static_cast<float>(random() % 8000) / 1000.0f - 4.0f;
                     v[n] = static_cast<float>(random() % 8000) / 1000.0f - 4.0f;
-                    levels[n] = n < 16 ? 1.0f : n < 32 ? static_cast<float>(n % 2) : -1.0f;
+                    levels[n] = n < 8 ? 1.0f : n < 16 ? -0.5f : n < 32 ? static_cast<float>(n % 2) : n < 40 ? 0.0f : n < 48 ? 1.0f / 128 : n < 56 ? 0.49f : -1.0f;
+                }
+                t.mixes = kind & 4;
+                if (height == 4) {  // and with a copy at half the size
+                    Texture half = t;
+                    half.width = 4, half.height = 2;
+                    half.pixels.resize(half.pixels.empty() ? 0 : 8), half.floats.resize(half.floats.empty() ? 0 : 8);
+                    std::reverse(half.pixels.begin(), half.pixels.end()), std::reverse(half.floats.begin(), half.floats.end());
+                    t.smaller = {half};
                 }
                 u[0] = NAN, v[1] = NAN, u[2] = INFINITY, v[3] = -INFINITY, u[4] = 1e9f, v[5] = -1e9f, u[6] = 1.0f, u[7] = -1.0f, u[8] = 0.0f, v[9] = -0.0f, u[10] = 0.5f;
                 u[34] = NAN, v[35] = -1e9f;
@@ -348,15 +356,15 @@ void gpu_texture_eight_agree() {
                 // Read and made into registers in one, or in two steps
                 using As = Texture::As;
                 for (const As as : {As::Stored, As::Half, As::Float})
-                    for (unsigned values = as == As::Stored ? 4 : 1; values <= 4; values++)
+                    for (const Texture::Share share : {Texture::Share{1, {3}}, Texture::Share{2, {0, 3}}, Texture::Share{2, {1, 0}}, Texture::Share{}})
                         for (const float* const by : {static_cast<const float*>(nullptr), static_cast<const float*>(levels)}) {
                             if (as == As::Stored && kind == 7)
                                 continue;
                             std::uint32_t at_once[4][64], apart[4][64];
                             for (const unsigned lanes : {64u, 21u}) {
                                 t.sample(u, v, by, many, lanes);
-                                const unsigned words = t.registers(as, values, many, apart, lanes);
-                                CHECK(t.read(as, values, u, v, by, at_once, lanes) == words);
+                                const unsigned words = t.registers(as, share, many, apart, lanes);
+                                CHECK(t.read(as, share, u, v, by, at_once, lanes) == words);
                                 for (unsigned w = 0; w < words; w++)
                                     CHECK(std::equal(apart[w], apart[w] + lanes, at_once[w]));
                             }
@@ -437,6 +445,27 @@ void gpu_texture_levels() {
     }
     CHECK(shades(0, kNoBias, 2)[4] == 100);
 
+    // Which of the two filters: that for smaller ones from a level of -1/2 on, or of 0 if two
+    // copies are mixed or the texture says that it has none
+    const TextureWords pair = [&] {
+        TextureWords words = texture_words(3, 0x0C, 8, 1, w.put({0, 255, 0, 255, 0, 255, 0, 255}));
+        words[0] |= kNoBias | 0x400;
+        return words;
+    }();
+    for (const std::uint32_t more : {0u, kMixes, 15u << 17})
+        for (const unsigned count : {1u, 8u}) {
+            const auto smooth = [&](float level) {
+                TextureWords words = pair;
+                words[0] |= more;
+                TextureCache cache;
+                float at[8], levels[8], out[4][64];
+                std::fill_n(at, 8, 0.25f), std::fill_n(levels, 8, level);  // half way from one pixel to the next
+                cache.get(view, words).sample(at, at, levels, out, count);
+                return out[0][0] == 128.0f / 255.0f;
+            };
+            CHECK(smooth(2.0f) && smooth(0.0f) && smooth(1.0f / 128) && !smooth(-0.51f) && !smooth(NAN) && smooth(-0.5f) == !more && smooth(-1.0f / 64) == !more);
+        }
+
     // How large it is shown: the longer of the ways to the next pixel and to the next line, and what is added
     Texture t;
     t.width = 16, t.height = 8;
@@ -445,6 +474,17 @@ void gpu_texture_levels() {
     // powers of 2 lies as far between their logarithms, and what is below 1/64 is cut off.
     CHECK(t.level(3.0f / 16, 4.0f / 8, 0, 0) == 2.0f + 24.0f / 64 && t.level(0, 0, 3.0f / 16, 0) == 1.5f);
     CHECK(t.level(1.009f / 16, 0, 0, 0) == 0.0f && t.level(1.017f / 16, 0, 0, 0) == 1.0f / 64 && t.level(0, 0, 0, 0) <= -100.0f);
+    // The places of three pixels are cut to 13 bits, and the smaller of two before the other is
+    // taken from it; so is the shorter part of a way. As a dev kit has them, in steps of 1/64.
+    Texture square;
+    square.width = square.height = 256;
+    const auto steps = [&](const float (&u)[3], const float (&v)[3]) { return static_cast<int>(square.level_between(u, v) * 64.0f); };
+    CHECK(steps({1.30573249f, 1.39820623f, 0.336100608f}, {0.0361824036f, 0.0363731384f, 0.050655365f}) == 508);
+    CHECK(steps({0.688750505f, 0.512100875f, 0.910887003f}, {0.0225563049f, 0.0228996277f, 0.0275688171f}) == 370);
+    CHECK(steps({4.12165356f, 3.50155544f, 4.68967915f}, {2.35199356f, 2.36164474f, 2.3705864f}) == 464);
+    CHECK(steps({1.86401618f, 1.85483599f, 1.79338551f}, {2.44412613f, 2.4551506f, 2.4610405f}) == 273);
+    CHECK(steps({0.801922321f, 1.40141714f, 0.0870689154f}, {1.77817154f, 1.79499435f, 1.78623581f}) == 475);
+    CHECK(square.level_between({0.5f, 0.5f, 0.5f}, {0.25f, 0.25f, 0.25f}) <= -100.0f && square.level_between({0, 1.0f / 256, 0}, {0, 0, -1.0f / 64}) == 2.0f);
     t.bias = 0.5f;
     CHECK(t.level(1.0f / 16, 0, 0, 0) == 0.5f);
     // A level that the program gives gets the same added. Without a mix of two it is the one below.

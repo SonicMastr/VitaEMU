@@ -50,6 +50,7 @@ struct Texture {
     std::vector<Texture> smaller;
     float bias = 0.0f;  // added to the level that the slopes give
     bool mixes = false;  // between the two nearest levels; else the nearest one
+    bool alone = false;  // it says that there are no copies, not that there is one level
 
     float least = 0.0f;        // no level below this one is read
     std::vector<Texture> rim;  // one, if any: the picture with its border of one pixel around it
@@ -63,15 +64,31 @@ struct Texture {
     Raw raw = Raw::Byte;
     std::uint8_t raw_bits = 8;
     float raw_scale = 1.0f;     // what a value of 1 is stored as
-    std::uint8_t channels = 4;  // that a query of fewer than four gets
-    // Sampled values as the registers that hold them: the first `values` channels as floats, or
-    // the texel as stored. Gives how many registers.
-    unsigned registers(As as, unsigned values, const float (*from)[64], std::uint32_t (*out)[64], unsigned count) const;
+    // Which of a texel's four values a query gets, in their order
+    struct Share {
+        std::uint8_t count = 4;
+        std::array<std::uint8_t, 4> of{0, 1, 2, 3};
+    };
+    struct Shares {
+        Share floats, halves;  // a register each, or two to a register
+    };
+    Shares for_four, for_fewer;  // of a query for all four, and of one for fewer
+    Share share(As as, bool partial) const {
+        const Shares& of = partial ? for_fewer : for_four;
+        return as == As::Half || (as == As::Stored && raw_bits == 16) ? of.halves : as == As::Stored && raw_bits == 8 ? Share{} : of.floats;
+    }
+    // How many registers so many values take
+    unsigned registers(As as, unsigned values) const {
+        const unsigned bits = as == As::Half ? 16 : as == As::Float ? 32 : raw_bits;
+        return (values * bits + 31) / 32;
+    }
+    // Sampled values as the registers that hold them. Gives how many.
+    unsigned registers(As as, const Share& share, const float (*from)[64], std::uint32_t (*out)[64], unsigned count) const;
 
     // Cube maps: the face that the direction points at, and the place in it
     static void cube_place(float x, float y, float z, unsigned& face, float& u, float& v);
     const Texture& face(unsigned n) const { return n ? sides[n - 1] : *this; }
-    // The level for a direction that moves so far to the next pixel and to the next line
+    // The level where a program gives the ways to the next pixel and to the next line, in widths of a face
     float cube_level(const float (&d)[3], const float (&across)[3], const float (&down)[3]) const;
     // The same from the directions of three pixels, that beside the first one and that below it
     float cube_level_between(const float (&d)[3], const float (&beside)[3], const float (&below)[3]) const;
@@ -83,11 +100,14 @@ struct Texture {
     // The level at which pixels of the texture and of the screen have the same size, from
     // how far the place moves to the next pixel and to the next line.
     float level(float u_across, float v_across, float u_down, float v_down) const;
+    // The same from the places of three pixels: the first one, that beside it and that below it
+    float level_between(const float (&across)[3], const float (&down)[3]) const;
     float given_level(float level) const;  // one that a program names
-    // One pixel of every place. The levels: 0 and less show the texture at its size or larger; nullptr: all 0.
+    // One pixel of every place. The levels: below 0, or below -1/2 if copies could be there but are not mixed, the
+    // texture is shown larger than it is, as with nullptr.
     void sample(const float* at_u, const float* at_v, const float* levels, float (*out)[64], unsigned count) const;
     // sample() and registers() in one
-    unsigned read(As as, unsigned values, const float* at_u, const float* at_v, const float* levels, std::uint32_t (*out)[64], unsigned count) const;
+    unsigned read(As as, const Share& share, const float* at_u, const float* at_v, const float* levels, std::uint32_t (*out)[64], unsigned count) const;
     std::uint32_t pixel(unsigned x, unsigned y) const { return pixels[std::size_t{y} * width + x]; }
     void pixel(unsigned x, unsigned y, unsigned n, float (*out)[64]) const {
         const std::size_t at = std::size_t{y} * width + x;
@@ -101,6 +121,8 @@ private:
     std::uint32_t bytes_at(float at_u, float at_v, bool smooth) const;
     // all_whole: 16-bit floats below the least one with all its bits are 0, wherever they come up.
     void values_at(float at_u, float at_v, bool smooth, bool all_whole, float (&out)[4]) const;
+    bool mixes_levels() const { return mixes && kind != Kind::Words; }
+    float shown_small() const { return mixes_levels() || alone ? 0.0f : -0.5f; }  // from this level on
     bool in_bytes() const { return rim.empty() ? floats.empty() : rim[0].floats.empty(); }
     float given(float value, unsigned channel) const {
         if (kind != Kind::Whole)
@@ -112,7 +134,7 @@ private:
     // done so, and then the same as one alone gives, or as registers() makes of it.
     bool eight_alike(const float* levels, bool& smooth) const;
     void sample_eight(const float* at_u, const float* at_v, bool smooth, float (*out)[8]) const;
-    void read_eight(As as, unsigned values, const float* at_u, const float* at_v, bool smooth, std::uint32_t (*out)[64], unsigned lane) const;
+    void read_eight(As as, const Share& share, const float* at_u, const float* at_v, bool smooth, std::uint32_t (*out)[64], unsigned lane) const;
 };
 
 // Where the pixels of a texture lie line by line and are given just as memory has them, 32 bits

@@ -94,6 +94,7 @@ struct Scene : World {
     std::uint32_t samples = 0, places = 0x88, mean = 0;  // one in the middle of each pixel
     std::uint32_t gamma = 0;  // these two are of the last instruction at the end of a tile
     std::array<std::uint32_t, 2> clip{0, 0};
+    std::array<float, 6> viewport{kWidth / 2.0f, kWidth / 2.0f, kHeight / 2.0f, kHeight / -2.0f, 0.5f, 0.5f};
     // Words of the state, the command and its details that are not as the library sends them
     std::map<unsigned, std::uint32_t> state_words, command_words, detail_words;
     std::uint32_t least = 0;  // of the picture's corner
@@ -129,7 +130,7 @@ struct Scene : World {
         std::map<unsigned, Words> parts{{0, {front}},
                                         {6, {nothing.at >> 4 | nothing.size << 27, 0, pixel.at >> 4 | pixel.size << 27}},
                                         {7, {clip[0], clip[1]}},
-                                        {8, {bits(kWidth / 2.0f), bits(kWidth / 2.0f), bits(kHeight / 2.0f), bits(kHeight / -2.0f), bits(0.5f), bits(0.5f)}},
+                                        {8, {bits(viewport[0]), bits(viewport[1]), bits(viewport[2]), bits(viewport[3]), bits(viewport[4]), bits(viewport[5])}},
                                         {10, {outputs}},
                                         {12, {cull}},
                                         {14, {coordinates}},

@@ -181,6 +181,6 @@ of three scripts (below `0x25`, below `0x32`, above), then `0xFF`. The commands 
 backlight is a chip at `0xC8` on I2C bus 1, not the PWM block: register 5 is the level, raised in steps of
 64 every 16 ms, register 14 switches it on. DSI has 1120 clocks in a line and 585 lines, where the OLED has 1050 and 594 (the wiki).
 
-Tested by `picture_formats`, `iftu_planes`, `iftu_converts`, `iftu_matrices`,
+Tested by `picture_formats`, `iftu_planes`, `iftu_quick_planes`, `iftu_mixes`, `iftu_converts`, `iftu_matrices`,
 `iftu_kinds`, `iftu_fields`, `iftu_places`, `iftu_colours`, `iftu_as_on_a_kit`, `iftu_fields_as_on_a_kit`, `iftu_values`, `dsi_timing`, `oled_panel_commands`,
 `png_layout` and `ernie_real_no_lcd_board`.
