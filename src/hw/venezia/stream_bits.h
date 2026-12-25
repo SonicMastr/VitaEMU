@@ -49,6 +49,8 @@ public:
             throw BrokenStream{};
         at_ += count;
     }
+    // To the data of a slice or a packet; there may be less than that.
+    void pass(std::size_t count) { at_ = std::min(at_ + count, end_); }
     std::uint32_t read(unsigned count) {
         const std::uint32_t value = peek(count);
         skip(count);

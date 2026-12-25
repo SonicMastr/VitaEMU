@@ -177,7 +177,6 @@ bool M4vUnit::write(unsigned index, std::uint32_t value) {
 void M4vUnit::packet(std::uint32_t where) {
     width_ = where & 0xFF;
     column_ = where >> 8 & 0xFF;
-    first_ = column_ == 0 && where >> 16 == 0;
     quant_ = picture_quant_;
     above_.assign(width_, kNoEdge);
     left_ = corner_ = kNoEdge;
@@ -270,12 +269,9 @@ void M4vUnit::macroblock(std::array<Cursor, kTables>& out) {
     const unsigned vectors = type == kInter || type == kInterQ ? 1 : type == kInter4v ? 4 : 0;
     for (unsigned i = 0; i < 2 * vectors; i++)
         out[1].put(motion_component());
-    // The running quantiser that picks the DC's code is the one before this macroblock's
-    // dquant, but its own for the picture's first.
-    const unsigned running = first_ ? quant_ : before;
-    first_ = false;
+    // The quantiser that picks the DC's code is the one before this macroblock's dquant.
     const bool dc_as_tcoef =
-        intra && !short_header_ && threshold_ && (threshold_ == 7 || running >= 2 * threshold_ + 11);
+        intra && !short_header_ && threshold_ && (threshold_ == 7 || before >= 2 * threshold_ + 11);
 
     Edge& above = above_[column_];
     std::array<std::int16_t, 6> dc;

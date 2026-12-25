@@ -547,20 +547,29 @@ struct Encoder {
     std::vector<Bytes> units;
     std::vector<unsigned> types;
 
+    // As the ARM's driver fills in the call: first the codes, the time scale, most bits a second and in the buffer and the
+    // coding's own settings, then the bits a second, the buffer, how many pictures from one on its own to the next, and time.
+    struct Settings {
+        std::uint32_t codes, units, scale, most, most_buffer, coding, slices;
+        std::array<std::uint32_t, 6> rates;
+    };
     // A rate in bits a second, or kConstant and the quantiser.
-    Encoder(Library& l, unsigned width, unsigned height, bool cabac, unsigned level, std::uint32_t rate, unsigned quantiser)
+    static Settings settings(bool cabac, std::uint32_t rate, std::uint32_t quantiser) {
+        return {1u << 8 | (cabac ? 1u : 0u) << 16, 1, 60, 0, 0, 0, 0,
+                rate == kConstant ? std::array<std::uint32_t, 6>{0, quantiser, quantiser, 30, 1, 60} : std::array<std::uint32_t, 6>{rate, rate, 0, 30, 1, 60}};
+    }
+    Encoder(Library& l, unsigned width, unsigned height, bool cabac, unsigned level, const Settings& s)
         : library(l), c(l.c), width(width), height(height), command(c.allocate(512)), output(c.allocate(256)) {
-        c.put(command, {c.allocate(512), 0, c.get(library.command + 4), (cabac ? 77u : 66u) | level << 8 | width << 16, height | 1 << 24, 1u << 8 | (cabac ? 1u : 0u) << 16, 1, 60, 0, 0, 0});
+        c.put(command, {c.allocate(512), 0, c.get(library.command + 4), (cabac ? 77u : 66u) | level << 8 | width << 16, height | 1 << 24, s.codes, s.units, s.scale, s.most,
+                        s.most_buffer, s.coding, 0, 0, 0, s.slices});
         c.ask(16, {command});
         for (const unsigned at : {76u, 84u}) {
             const std::uint32_t size = c.get(command + at + 4);
             CHECK(size > 64 && size < 0x100'0000);
             c.put(command + at, c.allocate(size));
         }
-        if (rate == kConstant)
-            c.put(command + 120, {0, quantiser, quantiser, 30, 1, 60});
-        else
-            c.put(command + 120, {rate, rate, 0, 30, 1, 60});
+        for (unsigned i = 0; i < s.rates.size(); i++)
+            c.put(command + 120 + 4 * i, s.rates[i]);
         c.put(command + 144, {output, 1});
         c.put(command + 296, {c.allocate(256), c.allocate(256)});
         for (unsigned i = 0; i < 2; i++) {
@@ -630,7 +639,7 @@ void encoder() {
         for (const std::uint32_t rate : {Encoder::kConstant, 600'000u}) {
             Console c;
             Library library(c, kWidth, 1, 1);
-            Encoder encoder(library, kWidth, kHeight, cabac, 30, rate, 20);
+            Encoder encoder(library, kWidth, kHeight, cabac, 30, Encoder::settings(cabac, rate, 20));
             for (unsigned i = 0; i < kPictures; i++)
                 encoder.encode(scene(kWidth, kHeight, i));
             while (encoder.drain()) {}
@@ -656,8 +665,78 @@ void encoder() {
         }
 }
 
+// Films in whole numbers only, which a program of ours gave the encoder of a dev kit too: things that move over a slope, and a
+// still picture with a cut after the fifth.
+int wave(int v, int period) {
+    v %= 2 * period;
+    if (v < 0)
+        v += 2 * period;
+    return v < period ? v : 2 * period - v;
+}
+Picture measured_scene(unsigned width, unsigned height, bool cut, int time) {
+    if (cut)
+        time = time < 5 ? 0 : 40;
+    Picture p(width, height);
+    for (unsigned n = 0; n < 3; n++)
+        for (unsigned j = 0; j < (n ? height / 2 : height); j++)
+            for (unsigned i = 0; i < p.side(n); i++) {
+                const int c = static_cast<int>(n), x = static_cast<int>(i), y = static_cast<int>(j);
+                const int across = (n ? 2 * x : x) * 4 + 7 * time, down = (n ? 2 * y : y) * 4 - 5 * time;  // quarters of a sample
+                int v = n ? 100 + wave(across, 130 + 40 * c) * 40 / 130 + wave(down, 90) / 9
+                          : 60 + wave(across, 110) * 60 / 110 + wave(across + 2 * down, 64) * 50 / 64 + wave(down, 210) * 40 / 210;
+                if (((across + 4000) / 96 + (down + 4000) / 80) % 5 == 0)
+                    v += n ? 12 : 30;
+                if (!n && x / 16 % 5 == 2 && y / 16 % 3 == 1)
+                    v += (x * 7 + y * 13 + time * 5) % 23;
+                p.set(n, i, j) = static_cast<std::uint8_t>(std::clamp(v, 16, 235));
+            }
+    return p;
+}
+
+// The streams that the kit's encoder made of these films, byte for byte (docs/hardware/venezia-video.md).
+void encoder_as_measured() {
+    struct Film {
+        const char* name;
+        bool cut;
+        unsigned width, height, pictures, level;
+        bool cabac;
+        Encoder::Settings settings;
+        std::size_t size;
+        std::uint64_t hash;
+    };
+    const auto codes = [](unsigned cabac, unsigned direct) { return 1u << 8 | cabac << 16 | direct << 24; };
+    const Film films[] = {
+        {"moving, CAVLC", false, 128, 96, 12, 30, false, {codes(0, 2), 8008, 240'000, 10'000'000, 12'000'000, 0, 1, {600'000, 720'000, 921'600, 30, 8008, 240'000}}, 23528, 0x606631FF72307338},
+        {"moving, CABAC", false, 128, 96, 16, 30, true, {codes(1, 2), 4004, 240'000, 10'000'000, 12'000'000, 0x10, 1, {600'000, 720'000, 921'600, 5, 4004, 240'000}}, 33160, 0x195D7A4385F7F885},
+        {"still, CAVLC", true, 160, 112, 10, 20, false, {codes(0, 2), 8008, 240'000, 2'000'000, 2'000'000, 0x10, 1, {300'000, 300'000, 320'000, 30, 8008, 240'000}}, 10782, 0xF423621E059541CD},
+        {"still, CABAC", true, 160, 112, 10, 20, true, {codes(1, 2), 8008, 240'000, 2'000'000, 2'000'000, 0x10, 1, {300'000, 300'000, 320'000, 30, 8008, 240'000}}, 9462, 0x5220273DA4E7BB07},
+        {"few bits, CABAC", false, 176, 144, 12, 20, true, {codes(1, 2), 8008, 240'000, 2'000'000, 2'000'000, 0x10, 1, {64'000, 64'000, 320'000, 30, 8008, 240'000}}, 7411, 0xD3040775A3EEB5BC},
+    };
+    Console c;
+    Library library(c, 640, 0, 1);
+    for (const Film& f : films) {
+        Encoder encoder(library, f.width, f.height, f.cabac, f.level, f.settings);
+        for (unsigned i = 0; i < f.pictures; i++)
+            encoder.encode(measured_scene(f.width, f.height, f.cut, static_cast<int>(i)));
+        while (encoder.drain()) {}
+        encoder.close();
+        CHECK(encoder.units.size() == f.pictures);
+        std::uint64_t hash = 0xCBF2'9CE4'8422'2325;
+        std::size_t size = 0;
+        encoder.units[0].erase(encoder.units[0].begin(), encoder.units[0].begin() + static_cast<std::ptrdiff_t>(encoder.headers.size()));
+        for (const Bytes& u : encoder.units) {
+            size += u.size();
+            for (const std::uint8_t b : u)
+                hash = (hash ^ b) * 0x100'0000'01B3;
+        }
+        if (size != f.size || hash != f.hash)
+            throw TestFailure(std::string(f.name) + ": " + std::to_string(size) + " bytes, on the kit " + std::to_string(f.size) + (size == f.size ? ", others" : ""));
+    }
+    library.close();
+}
+
 // A picture of noise that no level has room for. With variable length codes the macroblock unit says that its buffer is
-// full and the firmware makes a picture without differences of it. With CABAC the firmware's own coder goes on writing past
+// full, the firmware makes a picture without differences of it and takes a coarser quantiser for the next ones. With CABAC the firmware's own coder goes on writing past
 // the engine's buffers, where nothing is known to be: that has to stop, by name.
 void encoder_overflows() {
     constexpr unsigned kWidth = 320, kHeight = 240;
@@ -669,7 +748,7 @@ void encoder_overflows() {
     for (const bool cabac : {false, true}) {
         Console c;
         Library library(c, kWidth, 1, 1);
-        Encoder encoder(library, kWidth, kHeight, cabac, 13, Encoder::kConstant, 1);
+        Encoder encoder(library, kWidth, kHeight, cabac, 13, Encoder::settings(cabac, Encoder::kConstant, 1));
         try {
             for (unsigned i = 0; i < 3; i++)
                 encoder.encode(noise);
@@ -685,17 +764,16 @@ void encoder_overflows() {
         }
         encoder.close();
         CHECK(encoder.units.size() == 3);
-        for (unsigned i = 0; i < 3; i++) {
-            // The last unit is a predicted slice: picture i + 1, and 300 macroblocks skipped.
-            Bits slice;
-            for (unsigned field = 0; field < 3; field++)
-                slice.ue(0);
-            slice.u(8, i + 1);
-            const Bytes& u = encoder.units[i];
-            const std::size_t at = u.size() - 6;
-            CHECK(u.size() < 200 && u[at - 1] == 1 && u[at] == 0x41 && u[at + 1] == slice.bytes[0] && (u[at + 2] ^ slice.bytes[1]) < 0x20);
-            CHECK((u[at + 4] << 8 | u[at + 5]) == 0x25B0);
-        }
+        // The last unit is a predicted slice: picture 1, and 300 macroblocks skipped.
+        Bits slice;
+        for (unsigned field = 0; field < 3; field++)
+            slice.ue(0);
+        slice.u(8, 1);
+        const Bytes& u = encoder.units[0];
+        const std::size_t at = u.size() - 6;
+        CHECK(u.size() < 200 && u[at - 1] == 1 && u[at] == 0x41 && u[at + 1] == slice.bytes[0] && (u[at + 2] ^ slice.bytes[1]) < 0x20);
+        CHECK((u[at + 4] << 8 | u[at + 5]) == 0x25B0);
+        CHECK(encoder.units[1].size() > 200 && encoder.units[2].size() > 200);
         library.close();
     }
 }
@@ -706,5 +784,6 @@ void register_venezia_video_tests(std::map<std::string, std::function<void()>>& 
     tests["venezia_h264"] = h264;
     tests["venezia_mpeg4"] = mpeg4;
     tests["venezia_encoder"] = encoder;
+    tests["venezia_encoder_as_measured"] = encoder_as_measured;
     tests["venezia_encoder_overflows"] = encoder_overflows;
 }

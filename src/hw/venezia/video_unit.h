@@ -26,6 +26,7 @@ public:
 private:
     static constexpr unsigned kRegisters = 0x100;
 
+    void forget();
     void load(Addr descriptor);
     void run(std::uint32_t count);
     void run_m4v(std::uint32_t count);

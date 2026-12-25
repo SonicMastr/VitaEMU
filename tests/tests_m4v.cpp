@@ -135,10 +135,10 @@ void m4v_predicts() {
     CHECK(v.block(kLuma, 0, 64, {{1, 1}}, 1));
 }
 
-// intra_dc_vlc_thr 13: by the quantiser before dquant, but its own for the picture's first.
+// intra_dc_vlc_thr 13: by the quantiser before dquant, from the picture's first on, as on a dev kit.
 void m4v_dc_as_tcoef() {
     Unit u;
-    u.load(stuffed("0001 0 0011 11   0001 0 00010 01  01110"));
+    u.load(stuffed("0001 0 0011 11  011 011 011 011 11 11   0001 0 00010 01  01110"));
     u.packet(2, 12, 1 << 8);
     u.run(2);
     CHECK(u.get(0x0A) == 3 && u.get(0x0B) == 0);
@@ -210,6 +210,33 @@ void m4v_stops() {
     u.set(0x08, 1);
     CHECK(stops(0x07, 16));
 }
+
+// After a broken packet the firmware resets the unit and goes on with the next: it sets where the tables are, but neither
+// the mode nor how large they are.
+void m4v_reset() {
+    Unit u;
+    u.load("0000 0000 0000 0000");
+    u.packet(1, 6, 0);
+    u.run(1);
+    CHECK(u.get(0x0A) == 129 && u.get(0x0B) == 1);
+    u.set(0x14, 0);
+    u.set(0x00, 1);
+    CHECK(u.get(0x0A) == 0 && u.get(0x0B) == 0 && u.get(0x0D) == 0);
+    for (unsigned i = 0; i < 5; i++)
+        u.set(0x42 + 2 * i, kTables + i * kTableSize);
+    u.load(stuffed("1 0 0011  011 011 011 011 11 11"));
+    u.packet(1, 6, 0);
+    u.run(1);
+    CHECK(u.get(0x0A) == 3 && (u.record(0, 0) == Record{3, 0, 0, 0, 0, 0, 0, 0}));
+
+    // Looking for the next packet past the end of the data, it names one of -1 bytes: the unit reads on from there.
+    u.load(stuffed("1 0 0011  011 011 011 011 11 11"));
+    u.word(kDescriptor + 12, 0xFFFF'FFFF);
+    u.set(0x07, 6);
+    u.packet(1, 6, 0);
+    u.run(1);
+    CHECK(u.get(0x0A) == 3 && (u.record(0, 0) == Record{3, 0, 0, 0, 0, 0, 0, 0}));
+}
 }  // namespace
 
 void register_m4v_tests(std::map<std::string, std::function<void()>>& tests) {
@@ -219,4 +246,5 @@ void register_m4v_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["m4v_inter"] = m4v_inter;
     tests["m4v_short_header"] = m4v_short_header;
     tests["m4v_stops"] = m4v_stops;
+    tests["m4v_reset"] = m4v_reset;
 }

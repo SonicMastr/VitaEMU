@@ -23,6 +23,8 @@ word of the next 32 bits, 2 and 3 bits beyond the word and their number, 4 how m
 what the last bytes were (1 nothing special, 3 zeros, 0 a start code; the program writes 4 at the
 end), 6 kept.
 
+A skip and a push take up to 33 bits: a code of 32 zeros, which only damaged streams have, needs that many.
+
 Every core has one of its own. H.264's arithmetic code (CABAC) is decoded by the program with this
 instruction alone.
 
@@ -37,7 +39,7 @@ into eleven tables, a run of macroblocks at a time.
 
 | Number | What |
 |---|---|
-| `00` | 1 resets |
+| `00` | 1 resets what the unit is doing; the mode, the tables and their sizes stay as they were set |
 | `03` | the version of the firmware's encoder; nothing reads it |
 | `04` | what for: `F0000` H.264, `F0001` MPEG-4, `F0100` writing H.264 |
 | `07` | command, below |
@@ -57,6 +59,9 @@ into eleven tables, a run of macroblocks at a time.
 Commands: 6 loads the stream that a chain of descriptors at `08` names (the next one, flags: 2 the last,
 address, bytes); `n - 1` at bit 8 skips *n* bits; 16 runs as many macroblocks as `08` says. After
 each of them interrupt 21 comes. The skip starts a byte early: *n* is 8 and the bit offset.
+
+Behind the end of a damaged stream the firmware goes on asking: it skips more than there is, and names a
+descriptor with -1 bytes. The unit takes what is there; the next run then finds the stream broken.
 
 The tables, each filled without gaps from its start in every row:
 
@@ -85,8 +90,9 @@ packet. Four registers of its own:
 Tables 0 to 4 are a record of 8 bytes for each macroblock (type, quantiser's change, AC prediction, 0,
 which blocks have something, which have more than a DC, which a DC, 0), vectors' differences, and the
 coefficients of Y, Cb and Cr in raster order: 64 of a block, or 4 when there is only a DC. The DC is
-the difference that was sent, though its prediction chooses the scan. The firmware reads streams with
-data partitions itself.
+the difference that was sent, though its prediction chooses the scan. Whether an intra DC is coded by itself
+or as a coefficient depends, with a threshold, on the quantiser *before* the macroblock's own change; that also
+holds for the first macroblock of a picture or a packet. The firmware reads streams with data partitions itself.
 
 ### Writing H.264
 
@@ -110,15 +116,41 @@ from them 64 bytes of Cb and 64 of Cr for each. The encoder takes its pictures t
 
 Tested by the `video_` and `bit_reader_` tests, and with the firmware by `venezia_h264` (samples as they are, then
 vectors of quarter samples: every byte as the standard's formulas have it), `venezia_mpeg4`, `venezia_encoder` (both
-codings, with a fixed quantiser and with rate control, decoded again) and `venezia_encoder_overflows`. By hand with four streams of 320x240, 30 pictures each,
+codings, with a fixed quantiser and with rate control, decoded again), `venezia_encoder_as_measured` (streams of a dev
+kit, below) and `venezia_encoder_overflows`. By hand with four streams of 320x240, 30 pictures each,
 that Windows' encoder made: Baseline, Main with B pictures, and both kinds of arithmetic coding, with
 and without B pictures. The firmware decodes all 120 pictures, and every byte is the same as from
 Windows' decoder.
 
-MPEG-4, with streams a script made: I and P pictures, 4 vectors, half pixels, all escapes, changes of the
-quantiser, packets, H.263 with and without groups of blocks, and an I picture with data partitions, 30
-pictures each. They are within 61 to 68 dB of the script's own reconstruction, whose inverse transform
-rounds otherwise. Not tried: the other quantiser with its matrices, fcodes above 2.
+### Compared with a dev kit
+
+The same streams and pictures went through the libraries of a dev kit (modified firmware, programs of our own) and
+through this firmware on VitaEMU's cores:
+
+| What | Result |
+|---|---|
+| MPEG-4 and H.263 decoding: 27 films, 112 pictures, 128x96 to 640x64 and 320x240. I and P pictures, 4 vectors, all fcodes from 1 to 7, both quantisers, own matrices, all DC thresholds, packets, H.263 with and without groups of blocks | every byte the same |
+| H.264 encoding: 12 films, 128x96 to 640x480. Baseline and Main (variable length codes and CABAC), scenes that move, noise, cuts, few bits | every stream the same, byte for byte |
+
+A film whose sizes are no multiples of 16 is refused by the kit's library before it gets to Venezia, and so is
+one of 16x16.
+
+In damaged films the kit's own pictures differ from one run to the next, so no more than the course of it could be
+compared. In VitaEMU 600 damaged MPEG-4 films and 239 of 240 damaged H.264 ones went through the firmware: it
+reports an error or goes on. In the last one, with CABAC and a byte missing, it never answers: at the end of its
+data it feeds itself zeros, and its loop for the quantiser's change has no limit and never ends with them. Nothing
+of the hardware could stop it there; it was not tried on the kit.
+
+**The encoder answers before it is done.** The call returns when a picture is ready, and the cores go on with
+coding, bits and rate control. How the next picture is searched depends on how far they got: its first quantiser
+is a guess from the balance of the rate control. A bench that holds the cores between two calls gets other
+streams than a console; `tests/venezia_firmware.h` therefore lets them run until all sleep. The decoder of H.264
+does the same: it may put the next picture where the one lies that it has just handed out. The caller has to
+take its picture at the answer.
+
+An I picture with data partitions was only compared with the script that made it.
+
+### What else is known
 
 The encoder made streams of 30 pictures with both codings, 320x240 and larger, four slices, and rate control;
 Windows' decoder reads them, 34 dB from the source at quantiser 28, and both codings give the same pictures. **It
@@ -136,5 +168,7 @@ there that bears it, but what cannot be seen from here. With a RAM put there for
 the engine while it is still in the middle of the old one, and what it does then is not known either. The run
 therefore stops at the first of these writes (`STANDINS.md`, 129).
 
+With variable length codes the pictures after such a large one get a coarser quantiser and have room.
+
 Not tried in H.264: several slices in a picture, interlaced pictures (the firmware refuses them), streams with
-errors.
+errors on a console. The kernel gives H.264 to this decoder only when a program asks for it by its own type.

@@ -64,7 +64,7 @@ formulas; without the firmware they are skipped.
 
 | Functions | What | Tested by |
 |---|---|---|
-| 0-7, 32-39, 16-20 (and 96-100, memory) | video: decoding H.264 and MPEG-4, encoding H.264 | `venezia_h264`, `venezia_mpeg4`, `venezia_encoder` |
+| 0-7, 32-39, 16-20 (and 96-100, memory) | video: decoding H.264 and MPEG-4, encoding H.264 | `venezia_h264`, `venezia_mpeg4`, `venezia_encoder*` |
 | 128-137 | ATRAC9 | `venezia_atrac9`; `venezia_atrac9_books` for the spectrum's codebooks |
 | 176-181 | MP3 | `venezia_mp3` |
 | 192-197 | AAC | `venezia_aac` |
@@ -92,6 +92,8 @@ Of those last, 19 frames, 9 also differed on the kit from one run to the next: t
 left behind.
 A progressive JPEG that is started as one without Huffman tables (the library's mode 2) is refused half-way with
 `0x80650009`, there as here, with the same half of a picture.
+
+Films, decoded and encoded, are in [venezia-video.md](venezia-video.md#compared-with-a-dev-kit).
 
 The synthesizer (`0x5CAA` and `0x5CE0` to `0x5CED`) does what its formulas say, but in three places the
 firmware itself has a slip, which a console has to have too. They are easy to take for errors of the

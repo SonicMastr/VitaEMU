@@ -19,6 +19,13 @@ constexpr unsigned kMostDescriptors = 0x1'0000;  // a chain that bites its tail
 
 void VideoUnit::reset() {
     reg_ = {};
+    forget();
+}
+
+// What a program's reset does: the settings stay. After a broken MPEG-4 packet the firmware goes on with neither the mode nor
+// the tables' sizes set again.
+void VideoUnit::forget() {
+    reg_[kRunStatus] = reg_[kRemaining] = reg_[kBits] = reg_[kInterrupt] = 0;
     stream_.clear();
     slice_ = {};
     m4v_ = {};
@@ -47,7 +54,7 @@ void VideoUnit::write(Addr offset, unsigned size, std::uint32_t value) {
     case kReset:
         if (value != 1)
             break;
-        return reset();
+        return forget();
     case kMode:
         if (value != kModeAvc && value != kModeM4v && value != kModeAvcEncode)
             break;
@@ -98,11 +105,7 @@ void VideoUnit::write(Addr offset, unsigned size, std::uint32_t value) {
         if (value == kRun)
             return m4v ? run_m4v(reg_[kArgument]) : run(reg_[kArgument]);
         if (m4v && !(value & 0xFF) && value <= 0xFF00) {  // a skip
-            try {
-                m4v_.skip((value >> 8) + 1);
-            } catch (const BrokenStream&) {
-                break;
-            }
+            m4v_.pass((value >> 8) + 1);
             return done();
         }
         if (value & 0xFF || value > 0xFF00 || !begins_ || !reg_[kEnable])
@@ -114,7 +117,7 @@ void VideoUnit::write(Addr offset, unsigned size, std::uint32_t value) {
                 break;
             slice_.begin(setup, StreamBits(stream_, true));
             begins_ = false;
-            slice_.bits().skip((value >> 8) + 1);
+            slice_.bits().pass((value >> 8) + 1);
         }
         return done();
     default:
@@ -133,8 +136,14 @@ void VideoUnit::load(Addr descriptor) {
         for (unsigned i = 0; i < 4; i++)
             if (!bus_.read(descriptor + 4 * i, 4, word[i]))
                 throw UnmappedOffset("a descriptor of venezia's macroblock unit", descriptor);
-        const std::size_t had = stream_.size();
-        const std::uint8_t* from = word[3] <= kMostStream - had ? bus_.ram(word[2], word[3]) : nullptr;
+        const std::size_t room = kMostStream - stream_.size();
+        const std::uint8_t* from = word[3] <= room ? bus_.ram(word[2], word[3]) : nullptr;
+        if (word[3] > room)
+            // The hardware reads as it needs. The firmware asks for -1 bytes where it looked for a packet past the end of
+            // damaged data.
+            for (word[3] = static_cast<std::uint32_t>(room); !from && word[3];)
+                if (from = bus_.ram(word[2], word[3]); !from)
+                    word[3] /= 2;
         if (!from || (word[1] & ~kLastDescriptor) || n >= kMostDescriptors)
             throw UnmappedOffset("a descriptor of venezia's macroblock unit", descriptor);
         stream_.insert(stream_.end(), from, from + word[3]);

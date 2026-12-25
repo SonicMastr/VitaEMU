@@ -96,9 +96,17 @@ public:
         return static_cast<std::int32_t>(get(kShared + 0x418 + 0x100 * slot));
     }
     std::int32_t call(unsigned number, std::initializer_list<std::uint32_t> arguments, unsigned slot = 0) {
+        rest();
         begin(slot, number, arguments);
         until([&] { return done(slot); });
         return result(slot);
+    }
+    // Between two calls the cores go on until all of them sleep. It shows: the encoder answers when a picture is ready, and
+    // what it does after that decides how the next one is searched. The decoder of H.264 may put its next picture where the
+    // one lies that it has just handed out, so that has to be read at the answer.
+    void rest() {
+        const std::uint64_t since = venezia.instructions();
+        while (!diag.stopped() && venezia.instructions() - since < 100'000'000 && venezia.run(4096).reason != StopReason::Sleep) {}
     }
 
     // Memory for a decoder's state, by the cores' own address for it.

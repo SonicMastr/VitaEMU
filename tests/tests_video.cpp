@@ -209,6 +209,13 @@ void video_bits() {
     CHECK(codes.ue() == 0 && codes.ue() == 7 && codes.se() == 5 && codes.se() == -5 && codes.ue() == 0xFFFE && codes.more());
 }
 
+// A slice with less in it than the skip to its data goes over.
+void video_hardly_there() {
+    Unit u;
+    u.slice(AvcSlice::kI, 0, 0, {0x65, 0x80}, 7);
+    CHECK(u.run(4) == 129 && u.get(0x0B) == 4);
+}
+
 void video_stops() {
     Unit u;
     const auto unreadable = [&](unsigned r) {
@@ -239,4 +246,5 @@ void register_video_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["video_between"] = video_between;
     tests["video_bits"] = video_bits;
     tests["video_stops"] = video_stops;
+    tests["video_hardly_there"] = video_hardly_there;
 }

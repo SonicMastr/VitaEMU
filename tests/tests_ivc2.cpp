@@ -788,6 +788,12 @@ void bit_reader_moves_bits() {
     CHECK(b.op(Bits::kSkip, 5) == 4 && b.get(Bits::kWord) == 0x3456789A && b.get(Bits::kPosition) == 40);
     // All of the word at once.
     CHECK(b.begin(0, {1, 2, 3, 4}) == 0 && b.op(Bits::kSkip, 32) == 32);
+    // And a code of 32 zeros with its one, which a damaged stream can have.
+    CHECK(b.begin(0, {0, 0, 0, 0}) == 0 && b.op(Bits::kSkip, 33) == 33);
+    u32 wanted = 33;
+    for (unsigned byte : {0x80, 0x12, 0x34, 0x56, 0x78})
+        wanted = b.op(Bits::kPush, wanted, byte);
+    CHECK(wanted == 0xFFFFFFF9 && b.get(Bits::kWord) == 0x002468AC && b.get(Bits::kExtraCount) == 7);
 }
 
 void bit_reader_watches_zeros() {
@@ -812,7 +818,7 @@ void bit_reader_watches_zeros() {
 }
 
 void bit_reader_instruction() {
-    CHECK(Bits().refuses(Bits::kPeek, 0, 33) && Bits().refuses(Bits::kSkip, 33) && Bits().refuses(Bits::kPush, 0));
+    CHECK(Bits().refuses(Bits::kPeek, 0, 33) && Bits().refuses(Bits::kSkip, 34) && Bits().refuses(Bits::kPush, 0));
     CHECK(Bits().refuses(Bits::kRead + 7, 0) && Bits().refuses(Bits::kWrite + 7, 0) && Bits().refuses(0x4000, 0));
     CHECK(Bits().refuses(unsigned{Bits::kWrite} + Bits::kExtraCount, 8));
     {

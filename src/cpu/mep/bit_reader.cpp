@@ -21,7 +21,8 @@ bool BitReader::execute(std::uint16_t code, std::uint32_t& rn, std::uint32_t rm)
         return true;
     case kSkip: {
         // As many bits as there are beyond the word move into it; the rest is asked for.
-        if (rn > 32)
+        // 33 for a code of 32 zeros, in damaged streams.
+        if (rn > 33)
             return false;
         const std::uint32_t have = std::min(rn, reg_[kExtraCount]), left = reg_[kExtraCount] - have;
         reg_[kWord] = shift_left(reg_[kWord], have) | reg_[kExtra] >> left;
@@ -32,7 +33,7 @@ bool BitReader::execute(std::uint16_t code, std::uint32_t& rn, std::uint32_t rm)
         return true;
     }
     case kPush:
-        if (rn == 0 || rn > 32 || reg_[kExtraCount] != 0)
+        if (rn == 0 || rn > 33 || reg_[kExtraCount] != 0)
             return false;
         push(rn, static_cast<std::uint8_t>(rm));
         return true;

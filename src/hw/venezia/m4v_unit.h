@@ -26,7 +26,7 @@ public:
     };
 
     void load(std::span<const std::uint8_t> stream);
-    void skip(std::size_t count) { bits_.skip(count); }  // throws BrokenStream
+    void pass(std::size_t count) { bits_.pass(count); }
     // Registers 0xC0..0xC3, by word; false for a value not known.
     bool write(unsigned index, std::uint32_t value);
     // `row_left` is register 0x40, the macroblocks up to the end of the run's first row.
@@ -56,7 +56,6 @@ private:
     unsigned picture_quant_ = 0, coding_ = 0, threshold_ = 0, fcode_ = 0;
     // The packet: where it is and what its macroblocks take from the ones before.
     unsigned width_ = 0, column_ = 0, quant_ = 0;
-    bool first_ = false;  // macroblock of the picture
     std::vector<Edge> above_;
     Edge left_ = kNoEdge, corner_ = kNoEdge;
 };
