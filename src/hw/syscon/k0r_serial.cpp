@@ -34,6 +34,13 @@ void K0rSerial::enable(bool on) {
     scheduler_.cancel(event_);
 }
 
+void K0rSerial::state(State& s) {
+    s.rest(!busy_, "a byte is on its way to a touch panel");
+    s.value(on_);
+    s.value(full_);
+    s.value(received_);
+}
+
 void K0rSerial::send(std::uint8_t value) {
     if (!on_ || registers_.value(kSmr) != kSmrModelled || registers_.value(kScr) != kScrModelled)
         return registers_.unsupported(kSdr, "a byte to send, and the channel is off or set up in a way that is not modelled");

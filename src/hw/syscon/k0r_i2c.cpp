@@ -35,13 +35,20 @@ void K0rI2c::cancel() {
     event_ = 0;
 }
 
+void K0rI2c::state(State& s) {
+    s.rest(state_ == Transfer::Idle, "a transfer is under way on the I2C bus");
+    s.event(scheduler_, event_, [this] { interrupt(); });
+}
+
+void K0rI2c::interrupt() {
+    event_ = 0;
+    interrupts_.request(0x2A);
+}
+
 void K0rI2c::interrupt_after(unsigned bits) {
     cancel();
     const Picoseconds bit = (registers_.value(kWidthLow) + registers_.value(kWidthHigh)) * kK0rClock;
-    event_ = scheduler_.schedule(bits * bit, [this] {
-        event_ = 0;
-        interrupts_.request(0x2A);
-    });
+    event_ = scheduler_.schedule(bits * bit, [this] { interrupt(); });
 }
 
 void K0rI2c::control(std::uint16_t value) {
@@ -51,14 +58,14 @@ void K0rI2c::control(std::uint16_t value) {
         if (device_)
             device_->stop();
         device_ = nullptr;
-        state_ = State::Idle;
+        state_ = Transfer::Idle;
         registers_.set(kIics, 0);
         cancel();
         if (value & kOn && value & kStopInterrupt)
             interrupt_after(1);
     } else if (value & kStart) {
         registers_.set(kIics, kMaster | kStartSeen);
-        state_ = State::Started;
+        state_ = Transfer::Started;
     } else if (value & kGoOn) {
         release();
     }
@@ -67,12 +74,12 @@ void K0rI2c::control(std::uint16_t value) {
 // The wait is over: what comes next of a byte that is being received.
 void K0rI2c::release() {
     const std::uint16_t control = registers_.value(kControl);
-    if (state_ == State::Receiving && !(control & kNinthClock))
+    if (state_ == Transfer::Receiving && !(control & kNinthClock))
         return receive(8);
-    if (state_ == State::Held) {
+    if (state_ == Transfer::Held) {
         // The ninth clock, with or without an acknowledge; then the next byte, or a wait.
         if (control & kNinthClock) {
-            state_ = State::Over;
+            state_ = Transfer::Over;
             return interrupt_after(1);
         }
         if (control & kAcknowledge)
@@ -83,14 +90,14 @@ void K0rI2c::release() {
 
 void K0rI2c::receive(unsigned bits) {
     registers_.set(kIica, device_->read());
-    state_ = State::Held;
+    state_ = Transfer::Held;
     interrupt_after(bits);
 }
 
 void K0rI2c::address(std::uint16_t value) {
     const auto byte = static_cast<std::uint8_t>(value);
     bool acknowledged = true;
-    if (state_ == State::Started) {
+    if (state_ == Transfer::Started) {
         device_ = devices_[value >> 1];
         acknowledged = device_ != nullptr;
         if (device_) {
@@ -100,13 +107,13 @@ void K0rI2c::address(std::uint16_t value) {
             std::snprintf(text, sizeof text, "I2C: no device at 0x%02X", static_cast<unsigned>(value));
             diag_.event(Channel::Syscon, text);
         }
-        state_ = !device_ ? State::Over : value & 1 ? State::Receiving : State::Sending;
-    } else if (state_ == State::Sending) {
+        state_ = !device_ ? Transfer::Over : value & 1 ? Transfer::Receiving : Transfer::Sending;
+    } else if (state_ == Transfer::Sending) {
         device_->write(byte);
     } else {
         return registers_.unsupported(kIica, "a byte without a start before it");
     }
-    const bool sends = state_ == State::Sending || (state_ == State::Over && !(value & 1));
+    const bool sends = state_ == Transfer::Sending || (state_ == Transfer::Over && !(value & 1));
     registers_.set(kIics, kMaster | (sends ? kSending : 0) | (acknowledged ? kAcknowledged : 0));
     interrupt_after(9);
 }

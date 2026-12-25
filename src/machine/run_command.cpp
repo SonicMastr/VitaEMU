@@ -267,6 +267,11 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         return all;
     };
 
+    // The user wants to leave: when the console's power button is pressed for that. Once: while it
+    // goes to sleep, on its own from the lock screen too, another press would wake it.
+    std::optional<Picoseconds> leaving;
+    Picoseconds started = 0;  // the last time the SoC was let go
+    bool woken = false;       // and it was after a sleep
     SoundTrack track;
     std::unique_ptr<SoundFile> sound_file;
     if (request.sound_file)
@@ -277,11 +282,18 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         const std::vector<std::int16_t> samples = track.take(until);
         if (sound_file)
             sound_file->add(samples);
-        if (request.play)
+        if (request.play && !leaving)
             request.play(samples);
     };
     // A piece is known once it is over, so the track is taken as it was this long ago.
     constexpr Picoseconds kLongestPiece = 1'000'000'000'000;
+    // The firmware sleeps 16 s after the button. It passes over it for 3 s after it woke. Before its
+    // shell is ready, after 9 s, it does take it, but its drivers do not come back from such a sleep
+    // (docs/hardware/board-power.md).
+    constexpr Picoseconds kGoingToSleep = 60'000'000'000'000, kStarting = 15'000'000'000'000, kWakingUp = 4'000'000'000'000;
+    // Just after the SoC went off, for 0.4 s, the syscon does not hear its button.
+    constexpr Picoseconds kDeafAfterwards = 1'000'000'000'000;
+    constexpr Picoseconds kWaking = 5'000'000'000'000, kComingToRest = 5'000'000'000'000;
     constexpr Picoseconds kLastPictures = 40'000'000'000;  // more than two of any screen here
     std::size_t step = 0;
     Controls user;
@@ -302,6 +314,10 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             next.memory_stick = was.memory_stick;
             if (const std::string why = plugs.press(keys, next); !why.empty())
                 say(why);
+        }
+        if (leaving) {  // pressed for a fifth of a second
+            next = user;
+            next.buttons = time() >= *leaving && time() - *leaving < 200'000'000'000 ? button::power : 0;
         }
         if (next.network_adapter != user.network_adapter)
             say(next.network_adapter ? "network: the adapter is in" : "network: the adapter is out");
@@ -332,6 +348,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         if (request.kit)
             request.kit->detached();
         on.reset();  // its memory, before there is another
+        started = before;
+        woken = kept.dram != nullptr;
         cp_ahead = static_cast<std::uint32_t>(before / 1'000'000'000'000);
         options.cp_clock = cp_clock;
         options.cp_clock.seconds += cp_ahead;
@@ -418,15 +436,30 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         // known: before, nobody asks for it.
         if (request.picture_file || request.hdmi_file)
             on->keep_pictures_from = std::max(request.time_limit.value_or(0), before + kLastPictures) - before - kLastPictures;
-        on->on_picture = [&] {
-            if (request.pace)
+        const auto give_up = [&] {
+            say("it did not go to sleep");
+            on->end_run();
+        };
+        if (leaving)
+            on->scheduler.schedule(*leaving + kGoingToSleep - std::min(before, *leaving + kGoingToSleep), give_up);
+        on->on_picture = [&, give_up] {
+            if (request.pace && !leaving)
                 request.pace(time());
             if (time() > kLongestPiece)
                 listen(time() - kLongestPiece);
+            if (!leaving && request.quit && request.quit()) {
+                if (request.keep_sleeping && (woken || time() - started >= kStarting)) {
+                    say("the console is put to sleep");
+                    leaving = std::max(time(), started + kWakingUp);
+                    on->scheduler.schedule(kGoingToSleep, give_up);
+                } else {
+                    if (request.keep_sleeping)
+                        say("the console is still starting: it ends, and does not sleep until the next run");
+                    on->end_run();
+                }
+            }
             take_input();
-            if (request.quit && request.quit())
-                on->end_run();
-            if (request.show && (!request.picture_wanted || request.picture_wanted()) && on->picture(shown))
+            if (request.show && !leaving && (!request.picture_wanted || request.picture_wanted()) && on->picture(shown))
                 request.show(shown);
         };
         if (request.time_limit)
@@ -438,9 +471,30 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             on->on_second = [&] {
                 if (request.measure)
                     say(meter.second(*on, time()));
-                if (request.pace)
+                if (request.pace && !leaving)
                     request.pace(time());
             };
+    };
+    bool reached_last_known = false;
+    // Its syscon goes on where it was, a little later on its clock, and somebody presses its button.
+    const auto wake = [&](SleepingConsole it) {
+        const auto same = [](const std::shared_ptr<Ram>& ram, std::size_t size) { return ram && ram->bytes().size() == size; };
+        if (!same(it.memory.dram, options.dram_bytes) || !same(it.memory.dram2, options.dram2_bytes) || !same(it.memory.video_ram, armmap::video_ram_size))
+            throw FormatError("it has another memory");
+        const std::uint32_t slept = cp_clock.seconds - std::min(cp_clock.seconds, it.cp_clock.seconds);
+        auto syscon = std::make_unique<ErnieBoard>(*request.syscon, it.syscon, diag);
+        const Picoseconds start = syscon->now();
+        syscon->set_controls(user);
+        syscon->run_until(start + kDeafAfterwards);
+        syscon->press_power();
+        if (!VitaMachine::wait_for_soc(*syscon, diag, kWaking))
+            throw FormatError("its syscon does not switch it on");
+        syscon->time_passes(2 * slept);  // only now: an alarm that is over would have been before the button
+        before = syscon->now() - start;
+        cp_clock.difference = it.cp_clock.difference;
+        say("the console has slept for " + std::to_string(slept) + " s and wakes");
+        reached_last_known = true;
+        switch_on(std::move(syscon), nullptr, std::move(it.memory));
     };
     // The SoC is in reset. True once the syscon has let it go: at once for a restart, or
     // when somebody presses the button.
@@ -484,9 +538,33 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             return e.kind == "progress" && e.source == "arm0" && std::stoul(e.text, nullptr, 16) == kLastKnownProgress;
         });
     };
-    bool reached_last_known = false;
+    // What is kept of a console that sleeps. It may be in the middle of something small.
+    const auto keep = [&] {
+        Controls nothing;
+        nothing.battery = user.battery;
+        on->ernie()->set_controls(nothing);
+        const Picoseconds give_up = on->ernie()->now() + kComingToRest;
+        for (;;)
+            try {
+                CpClock clock = on->cp_clock();
+                clock.seconds += static_cast<std::uint32_t>(before / 1'000'000'000'000) - cp_ahead;
+                request.keep_sleeping({on->kept_memory(), on->ernie()->state(), clock});
+                return say("the console sleeps until the next run");
+            } catch (const NotAtRest& e) {
+                if (on->ernie()->now() >= give_up || on->stay_off(1'000'000'000) || diag.stopped())
+                    return say(std::string("the sleeping console was not kept: ") + e.what());
+            }
+    };
 
-    switch_on(nullptr, nullptr, {});
+    if (request.sleeping && request.sleeping->memory.dram) {
+        try {
+            wake(std::exchange(*request.sleeping, {}));
+        } catch (const FormatError& e) {
+            say(std::string("the sleeping console does not wake, and the console starts: ") + e.what());
+        }
+    }
+    if (!on)
+        switch_on(nullptr, nullptr, {});
     take_input();  // what is held as the console is switched on: its syscon looks at once
     VitaMachine::End end;
     for (;;) {
@@ -503,6 +581,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             break;
         }
     }
+    if (end == VitaMachine::End::PoweredOff && request.keep_sleeping && !diag.stopped() && on->kept_memory().dram)
+        keep();
     VitaMachine& vm = *on;
     CmepMachine& machine = vm.cmep;
     if (end == VitaMachine::End::PoweredOff && time_is_up)

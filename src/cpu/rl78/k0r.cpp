@@ -44,6 +44,22 @@ void K0rCpu::reset() {
     instructions_ = cycles_ = 0;
 }
 
+void K0rCpu::state(State& s) {
+    s.rest(sleeping_ && !failed_ && !reset_requested_, "the syscon is awake");
+    s.value(pc_);
+    s.value(sp_);
+    std::uint8_t psw = psw_;
+    s.value(psw);
+    set_psw(psw);
+    s.value(es_);
+    s.value(cs_);
+    s.value(pmc_);
+    s.value(hold_);
+    s.value(instructions_);
+    s.value(cycles_);
+    sleeping_ = true;
+}
+
 void K0rCpu::set_psw(std::uint8_t value) {
     psw_ = value;
     const std::uint32_t bank = (value >> 3 & 1) | (value >> 4 & 2);

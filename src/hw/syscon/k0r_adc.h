@@ -21,6 +21,8 @@ public:
     // above 0x3FF. A channel nobody set has nothing connected, and converting it stops the run.
     void set_level(unsigned channel, std::uint16_t level);
 
+    void state(State& s);
+
 private:
     void start();
     void finished();

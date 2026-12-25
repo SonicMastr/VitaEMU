@@ -98,4 +98,9 @@ void FlashLibrary::write() {
     diag_.event(Channel::Syscon, "flash: " + std::to_string(size) + " bytes written in block " + std::to_string(to / kBlockSize));
 }
 
+void FlashLibrary::state(State& s) {
+    s.value(unlocked_);
+    s.value(asked_);
+}
+
 }  // namespace vitaemu

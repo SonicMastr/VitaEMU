@@ -17,6 +17,7 @@ class K0rTimers {
 public:
     K0rTimers(K0rRegisters& registers, K0rInterruptUnit& interrupts, Scheduler& scheduler, Diagnostics& diagnostics);
     K0rTimers(const K0rTimers&) = delete;
+    void state(State& s);
 
 private:
     struct Channel {
@@ -28,6 +29,7 @@ private:
     };
     void start(Channel& channel);
     void load(Channel& channel);
+    void over(Channel& channel);
     void stop(Channel& channel);
     Channel* channel(unsigned unit, unsigned number);
     void for_each(std::uint32_t address, unsigned unit, std::uint16_t bits, void (K0rTimers::*what)(Channel&));
@@ -44,6 +46,7 @@ class K0rRtc {
 public:
     K0rRtc(K0rRegisters& registers, K0rInterruptUnit& interrupts, Scheduler& scheduler, Diagnostics& diagnostics);
     K0rRtc(const K0rRtc&) = delete;
+    void state(State& s);
 
 private:
     void tick();

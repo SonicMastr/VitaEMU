@@ -21,6 +21,7 @@ public:
     // registers of the flash and of the library's mailbox.
     FlashLibrary(std::span<std::uint8_t> flash, std::span<const std::uint8_t> ram, K0rRegisters& registers, K0rCpu& cpu, Diagnostics& diagnostics);
     FlashLibrary(const FlashLibrary&) = delete;
+    void state(State& s);
 
 private:
     void call();

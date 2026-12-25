@@ -75,4 +75,22 @@ void BatteryCell::measure(int milliamps) {
     reading_.millivolts = static_cast<unsigned>(std::min(volts, kFullVoltage));
 }
 
+void state(State& s, Battery& b) {
+    s.value(b.percent);
+    s.value(b.health);
+    s.value(b.full_mah);
+    s.value(b.millivolts);
+    s.value(b.milliamps);
+    s.value(b.temperature);
+    s.value(b.cycles);
+    s.value(b.charger);
+    s.value(b.usb);
+    s.value(b.left_mah);
+}
+
+void BatteryCell::state(State& s) {
+    s.value(charge_);
+    vitaemu::state(s, reading_);
+}
+
 }  // namespace vitaemu

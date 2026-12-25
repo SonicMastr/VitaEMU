@@ -2,10 +2,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <chrono>
 #include <fstream>
+#include <memory>
+#include <thread>
 
 #include "boot/install.h"
 #include "boot/loader_image.h"
+#include "common/held_file.h"
 #include "common/io.h"
 #include "console/console.h"
 #include "console/idstorage.h"
@@ -411,6 +415,38 @@ void blockdev_file() {
     write_file(dir / "odd.bin", Bytes(513, 0));
     CHECK(throws<FormatError>([&] { FileBlockDevice::open(dir / "odd.bin", false); }));
     CHECK(throws<std::runtime_error>([&] { FileBlockDevice::open(dir / "missing.bin", false); }));
+    {   // One writes at a time, and others may read meanwhile.
+        const auto writer = FileBlockDevice::open(dir / "image.bin", true);
+        CHECK(FileBlockDevice::open(dir / "image.bin", false)->sector_count() == 64);
+#ifdef _WIN32
+        CHECK(throws<std::runtime_error>([&] { FileBlockDevice::open(dir / "image.bin", true); }));
+#endif
+    }
+    CHECK(FileBlockDevice::open(dir / "image.bin", true)->sector_count() == 64);
+    fs::remove_all(dir);
+}
+
+void held_file() {
+    const fs::path dir = scratch_dir("held_file"), file = dir / "sign";
+    CHECK(throws<std::runtime_error>([&] { HeldFile none(file); }));
+    write_file(file, Bytes{1, 2, 3});
+    unsigned waits = 0;
+    const auto waiting = [&] { waits++; };
+    {
+        const HeldFile mine(file, {}, waiting);
+        CHECK(waits == 0 && throws<std::runtime_error>([&] { HeldFile other(file, {}, waiting); }) && waits == 1);
+        CHECK(read_file(file) == Bytes({1, 2, 3}));
+    }
+    auto first = std::make_unique<HeldFile>(file);
+    std::thread soon([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        first.reset();
+    });
+    {
+        const HeldFile second(file, std::chrono::seconds(20), waiting);
+        soon.join();
+        CHECK(waits == 2 && !first);
+    }
     fs::remove_all(dir);
 }
 
@@ -1790,6 +1826,7 @@ void register_m2_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["keys_page_real"] = keys_page_real;
     tests["blockdev_memory"] = blockdev_memory;
     tests["blockdev_file"] = blockdev_file;
+    tests["held_file"] = held_file;
     tests["blockdev_overlay"] = blockdev_overlay;
     tests["mbr_roundtrip"] = mbr_roundtrip;
     tests["mbr_rejects"] = mbr_rejects;

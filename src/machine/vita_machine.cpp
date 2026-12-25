@@ -838,12 +838,16 @@ KeptMemory VitaMachine::kept_memory() const {
 bool VitaMachine::stay_off(Picoseconds time) {
     if (!powered_off_)
         throw std::logic_error("VitaMachine: it is on");
-    const Picoseconds until = ernie_->now() + time;
-    cmep.diag.select_processor(kSyscon);
-    while (!ernie_->soc_on() && ernie_->now() < until && ernie_->step()) {
+    return wait_for_soc(*ernie_, cmep.diag, time);
+}
+
+bool VitaMachine::wait_for_soc(ErnieBoard& board, Diagnostics& diagnostics, Picoseconds time) {
+    const Picoseconds until = board.now() + time;
+    diagnostics.select_processor(kSyscon);
+    while (!board.soc_on() && board.now() < until && board.step()) {
     }
-    cmep.diag.select_processor(kCmep);
-    return ernie_->soc_on();
+    diagnostics.select_processor(kCmep);
+    return board.soc_on();
 }
 
 // The syscon alone, until the SoC's first code of ours runs. The machine's clock stands.

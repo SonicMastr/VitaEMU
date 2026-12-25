@@ -35,6 +35,19 @@ public:
     ErnieBoard(const ErnieBoard&) = delete;
     ErnieBoard& operator=(const ErnieBoard&) = delete;
 
+    // Asleep, with the SoC off and nothing held or plugged in: all that the chip holds, for a board
+    // of the next run. NotAtRest while it is not so, or while something is under way: it may be
+    // in a moment. It has the storage and RAM in it, which hold secrets.
+    Bytes state();
+    // The board that this was. `config` gives the flash but not its storage, and if it says how
+    // full the battery is, that counts. FormatError for bytes that are no such state.
+    ErnieBoard(ErnieConfig config, ByteSpan state, Diagnostics& diagnostics);
+    // Its clock goes on by so many half seconds at once: those between two runs. An alarm that was
+    // due in them comes now, and one that comes while the SoC is off switches it on.
+    void time_passes(std::uint32_t half_seconds);
+    // Somebody holds the power button until 20 ms after the link is open.
+    void press_power();
+
     // One instruction or interrupt entry; or, asleep with nothing to do, the way to the
     // next event. False once the run has stopped.
     bool step();

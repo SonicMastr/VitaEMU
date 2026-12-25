@@ -6,6 +6,7 @@
 
 #include "common/bytes.h"
 #include "core/diagnostics.h"
+#include "core/state.h"
 
 namespace vitaemu {
 
@@ -27,6 +28,7 @@ public:
     // What a finger does: `id` 0-7 is that finger for as long as it stays down.
     void down(unsigned id, const Touch& touch);
     void up(unsigned id);
+    void state(State& s);
 
 private:
     void set_up();

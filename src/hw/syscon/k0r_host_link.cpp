@@ -55,6 +55,13 @@ K0rHostLink::K0rHostLink(std::span<std::uint8_t> ram, K0rRegisters& registers, K
     }
 }
 
+void K0rHostLink::state(State& s) {
+    s.rest(!busy_, "a byte is on its way to the SoC");
+    s.value(on_);
+    s.value(full_);
+    s.value(received_);
+}
+
 void K0rHostLink::send(std::uint8_t value) {
     if (!on_ || registers_.value(kSmr) != kSmrModelled || registers_.value(kScr) != kScrModelled)
         return registers_.unsupported(kSdr, "a byte to send, and the channel is off or set up in a way that is not modelled");

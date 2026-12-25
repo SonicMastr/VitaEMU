@@ -12,6 +12,7 @@
 #include "core/bus.h"
 #include "core/diagnostics.h"
 #include "core/scheduler.h"
+#include "core/state.h"
 #include "crypto/crypto.h"
 #include "firmware/installer.h"
 #include "firmware/keys.h"
@@ -1697,6 +1698,139 @@ void ernie_real_sleep() {
     }
 }
 
+// The chip asleep, carried into another board: that one goes on as the first does.
+void ernie_real_state() {
+    const ErnieConfig config = real(make_nvs_journal(ramp(0xB60, 7)), true);
+    Soc soc(config);
+    soc.long_frames();
+    soc.handshake(real_keys().keyset(0xB), 0xB);
+    must_run(soc.rig, soc.rig.board.now() + 100 * kMs);
+    ErnieBoard& first = soc.rig.board;
+    first.set_controls({.battery = {50, 1}});
+    CHECK(throws<NotAtRest>([&] { (void)first.state(); }));  // the SoC is on
+    soc.frame(Soc::packet(0x00C0, Bytes{1, 0, 0, 0}));
+    while (first.soc_on() && first.step()) {
+    }
+    const auto rest = [](ErnieBoard& board) {
+        for (unsigned n = 0; n < 1000; n++) {
+            try {
+                return board.state();
+            } catch (const NotAtRest&) {
+                CHECK(board.step());
+            }
+        }
+        throw std::runtime_error("the syscon does not come to rest");
+    };
+    // It does not hear its button at once, and one that is held then is not heard later either.
+    const Bytes early = rest(first);
+    for (const unsigned after : {0u, 1000u}) {
+        ErnieConfig same = config;
+        Diagnostics quiet;
+        ErnieBoard board(same, early, quiet);
+        CHECK(board.run_until(board.now() + after * kMs));
+        board.press_power();
+        CHECK(VitaMachine::wait_for_soc(board, quiet, 5'000 * kMs) == (after != 0));
+    }
+    must_run(soc.rig, first.now() + 1'500 * kMs);
+    first.set_controls({.buttons = button::up, .battery = {50, 1}});
+    CHECK(throws<NotAtRest>([&] { (void)first.state(); }));  // a button is held
+    first.set_controls({.battery = {50, 1}});
+    const Bytes kept = rest(first);
+    std::printf("the syscon asleep: %zu bytes\n", kept.size());
+
+    ErnieConfig again = config;
+    again.battery_percent.reset();
+    Diagnostics diag;
+    ErnieBoard second(again, kept, diag);
+    CHECK(!second.soc_on() && second.memory_kept() && second.now() == first.now() && second.sleeping());
+    CHECK(second.battery() == first.battery() && second.instructions() == first.instructions());
+    const auto alike = [&] {
+        return first.now() == second.now() && first.instructions() == second.instructions() && std::ranges::equal(first.ram(), second.ram()) &&
+               std::ranges::equal(first.flash(), second.flash()) && first.soc_on() == second.soc_on() && first.battery() == second.battery();
+    };
+    CHECK(alike());
+    for (unsigned n = 0; n < 30; n++) {
+        const Picoseconds until = first.now() + 100 * kMs;
+        CHECK(first.run_until(until) && second.run_until(until) && alike());
+    }
+    CHECK(second.state() == rest(first));
+    // Its button wakes it, held until the link is open.
+    for (ErnieBoard* board : {&first, &second}) {
+        board->press_power();
+        while (!board->soc_on() && board->step()) {
+        }
+        CHECK(board->soc_on() && board->memory_kept() && !diag.stopped());
+    }
+    CHECK(alike());
+
+    // The time that has gone by meanwhile is on its clock, and nothing else differs.
+    Diagnostics nobody;
+    ErnieBoard late(again, kept, nobody), soon(again, kept, nobody);
+    late.time_passes(7200);
+    CHECK(late.memory().clock == soon.memory().clock + 7200);
+    CHECK(late.memory().nvs == soon.memory().nvs && late.memory().scratchpad == soon.memory().scratchpad);
+    // Bytes of something else.
+    Bytes broken = kept;
+    broken.pop_back();
+    CHECK(throws<FormatError>([&] { ErnieBoard(again, broken, nobody); }));
+    broken = kept;
+    broken.push_back(0);
+    CHECK(throws<FormatError>([&] { ErnieBoard(again, broken, nobody); }));
+    CHECK(throws<FormatError>([&] { ErnieBoard(again, Bytes(100), nobody); }));
+}
+
+// Values and events, written down and put back.
+void state_both_ways() {
+    struct Model {
+        std::uint16_t a = 1;
+        bool b = false;
+        std::array<std::uint32_t, 2> c{};
+        std::uint64_t first = 0, second = 0, over = 0;
+        std::string fired;
+        void state(State& s, Scheduler& scheduler) {
+            s.scheduler(scheduler);
+            s.value(a);
+            s.value(b);
+            for (auto& v : c)
+                s.value(v);
+            s.event(scheduler, first, [this] { fired += "1"; });
+            s.event(scheduler, second, [this] { fired += "2"; });
+            s.event(scheduler, over, [this] { fired += "3"; });
+            s.end(scheduler);
+        }
+    };
+    Model one;
+    one.a = 0x1234, one.b = true, one.c = {5, 0xFFFFFFFF};
+    Scheduler time;
+    time.advance(50);
+    one.over = time.schedule(10, [] {});
+    time.advance(20);
+    one.second = time.schedule(100, [] {});  // for the same moment as the next, and before it
+    one.first = time.schedule(100, [] {});
+    State out;
+    one.state(out, time);
+    const Bytes kept = out.take();
+
+    Model two;
+    Scheduler later;
+    State in(kept);
+    two.state(in, later);
+    CHECK(two.a == 0x1234 && two.b && two.c == one.c && later.now() == 70 && later.until_next_event() == 100);
+    CHECK(two.first == one.first && two.second == one.second && two.over == 0);
+    CHECK(later.schedule(500, [] {}) == time.schedule(500, [] {}));
+    later.advance(100);
+    CHECK(two.fired == "21");
+
+    // An event that no model speaks for would be lost.
+    CHECK(throws<NotAtRest>([&] {
+        State lost;
+        one.state(lost, time);
+    }));
+    State short_one(ByteSpan(kept).first(kept.size() - 1));
+    Scheduler nobody;
+    CHECK(throws<FormatError>([&] { two.state(short_one, nobody); }));
+}
+
 // A battery that empties, as the syscon's own firmware takes it: it says that it charges, from the
 // charger or the USB cable, says when it is low, and switches the console off before it is empty.
 void ernie_real_charge() {
@@ -2022,6 +2156,8 @@ void register_ernie_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["ernie_machine_sleep"] = ernie_machine_sleep;
     tests["ernie_real_restart"] = ernie_real_restart;
     tests["ernie_real_sleep"] = ernie_real_sleep;
+    tests["ernie_real_state"] = ernie_real_state;
+    tests["state_both_ways"] = state_both_ways;
     tests["ernie_real_kept_clock"] = ernie_real_kept_clock;
     tests["ernie_real_start_buttons"] = ernie_real_start_buttons;
     tests["ernie_real_too_early"] = ernie_real_too_early;

@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstring>
+#ifdef _MSC_VER
+#include <share.h>
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -11,6 +14,19 @@
 namespace vitaemu {
 
 namespace {
+
+// Opens a file that is there to read and write. Only one program may write to it: two consoles
+// over the same storage would spoil it. Others can still read.
+void open_to_write(std::fstream& file, const std::filesystem::path& path) {
+    constexpr std::ios::openmode kMode = std::ios::binary | std::ios::in | std::ios::out;
+#ifdef _MSC_VER
+    file.open(path.c_str(), kMode, _SH_DENYWR);
+#else
+    file.open(path, kMode);
+#endif
+    if (!file)
+        throw std::runtime_error("cannot open " + path.string() + " to write; does another program use it?");
+}
 
 constexpr char kOverlayMagic[8] = {'V', 'E', 'M', 'U', 'O', 'V', 'L', '1'};
 constexpr std::uint64_t kOverlayHeader = 8 + 32;
@@ -115,7 +131,10 @@ std::unique_ptr<FileBlockDevice> FileBlockDevice::open(const std::filesystem::pa
         throw FormatError("image " + path.string() + " is " + std::to_string(size) +
                           " bytes, which is not a whole number of 512-byte sectors");
     std::unique_ptr<FileBlockDevice> dev(new FileBlockDevice);
-    dev->file_.open(path, std::ios::binary | std::ios::in | (writable ? std::ios::out : std::ios::openmode{}));
+    if (writable)
+        open_to_write(dev->file_, path);
+    else
+        dev->file_.open(path, std::ios::binary | std::ios::in);
     if (!dev->file_)
         throw std::runtime_error("cannot open image " + path.string());
     dev->path_ = path;
@@ -189,9 +208,7 @@ OverlayBlockDevice::OverlayBlockDevice(std::shared_ptr<BlockDevice> base, const 
         if (!make)
             throw std::runtime_error("cannot create overlay " + overlay_file.string());
     }
-    file_.open(overlay_file, std::ios::binary | std::ios::in | std::ios::out);
-    if (!file_)
-        throw std::runtime_error("cannot open overlay " + overlay_file.string());
+    open_to_write(file_, overlay_file);
     const std::uint64_t size = std::filesystem::file_size(overlay_file);
     char header[kOverlayHeader] = {};
     file_.read(header, kOverlayHeader);

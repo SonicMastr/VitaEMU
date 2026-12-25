@@ -201,4 +201,28 @@ std::uint8_t BatteryChip::read() {
     throw UnmappedOffset(kBattery, number_);
 }
 
+void PowerController::state(State& s) {
+    for (std::uint16_t& r : registers_)
+        s.value(r);
+    s.value(number_);
+    s.value(count_);
+    s.value(reading_);
+}
+
+void BatteryChip::state(State& s) {
+    vitaemu::state(s, battery_);
+    s.value(counted_);
+    for (auto& r : charger_)
+        for (std::uint8_t& byte : r)
+            s.value(byte);
+    for (bool& set : set_)
+        s.value(set);
+    s.value(order_);
+    for (std::uint8_t& byte : bytes_)
+        s.value(byte);
+    s.value(number_);
+    s.value(written_);
+    s.value(read_);
+}
+
 }  // namespace vitaemu

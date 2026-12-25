@@ -18,6 +18,7 @@
 #include "core/bus.h"
 #include "core/cpu.h"
 #include "core/diagnostics.h"
+#include "core/state.h"
 
 namespace vitaemu {
 
@@ -76,6 +77,7 @@ public:
     std::uint64_t instructions() const { return instructions_; }
     std::uint64_t cycles() const { return cycles_; }
     bool sleeping() const { return sleeping_; }
+    void state(State& s);  // asleep; without flash and RAM, which are not its own
     bool reset_requested() const { return reset_requested_; }  // it met FF, which resets the chip
 
 private:

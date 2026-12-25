@@ -41,6 +41,12 @@ void K0rAdc::set_level(unsigned channel, std::uint16_t level) {
     levels_[channel] = level;
 }
 
+void K0rAdc::state(State& s) {
+    for (std::uint16_t& level : levels_)
+        s.value(level);
+    s.event(scheduler_, event_, [this] { finished(); });
+}
+
 // Also in the middle of a conversion, which another channel's then takes the place of.
 void K0rAdc::start() {
     const std::uint16_t channel = registers_.value(kAds);

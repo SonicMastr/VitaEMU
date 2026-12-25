@@ -71,6 +71,7 @@ else()
 endif()
 
 add_library(vitaemu_common STATIC
+    src/common/held_file.cpp
     src/common/io.cpp
     src/common/png.cpp)
 target_include_directories(vitaemu_common PUBLIC src)
@@ -117,6 +118,7 @@ add_library(vitaemu_core STATIC
     src/core/bus.cpp
     src/core/ram.cpp
     src/core/scheduler.cpp
+    src/core/state.cpp
     src/core/diagnostics.cpp)
 target_link_libraries(vitaemu_core PUBLIC vitaemu_common)
 
@@ -313,7 +315,7 @@ add_library(vitaemu_machine STATIC
     src/machine/adapter_driver.cpp
     src/machine/card_check.cpp
     src/machine/stage0.cpp
-    src/machine/run_command.cpp src/machine/input_script.cpp src/machine/pace.cpp src/machine/plugs.cpp)
+    src/machine/run_command.cpp src/machine/sleeping_console.cpp src/machine/input_script.cpp src/machine/pace.cpp src/machine/plugs.cpp)
 target_link_libraries(vitaemu_machine PUBLIC vitaemu_hw vitaemu_mep vitaemu_arm vitaemu_boot vitaemu_ernie vitaemu_psp vitaemu_motion vitaemu_usb_host)
 
 # The PC's end of the emulated USB cable.
@@ -483,7 +485,7 @@ foreach(t
         aes_ecb hmac_sha256 random_seeded rsa_roundtrip
         sha1_vectors keys_page_parse keys_page_syscon_update keys_page_errors keys_page_real
         syscon_update_decrypts syscon_update_wrong_key syscon_update_bad_layout syscon_flash_image_built syscon_update_real unpack_syscon_updates
-        blockdev_memory blockdev_file blockdev_overlay
+        blockdev_memory blockdev_file held_file blockdev_overlay
         mbr_roundtrip mbr_rejects layout_basic
         idstorage_table smi_roundtrip idstorage_defaults
         console_create console_save_load console_dip_switches console_cp_words console_memory_card console_install_version
@@ -516,7 +518,7 @@ foreach(t
         machine_stage0_synthetic machine_trace_masked machine_stage0_smi_swap second_loader_reaches_success run_command_synthetic run_command_exit_status run_command_until run_command_arm_trace
         mailbox_arm_words mailbox_arm_side mailbox_second_word mailbox_unused_words cmep_control_registers soc_timer_counts soc_timer_interrupts soc_timer_unknown_settings soc_timer_repeats_without_limit vita_machine_alarm bigmac_channel_word machine_int8_wakes_sleeper machine_idle_vs_waiting machine_cmep_reset machine_stage0_reload_synthetic
         machine_stage0_reload_refusals secure_kernel_handover_state
-        run_command_arm_fresh input_script_reads pace_follows_the_clock run_command_tells_its_time connector_takes_one_plug run_command_ends_in_time run_command_counts_core_0 secure_kernel_refuses_wrong_state secure_kernel_refuses_wrong_flags
+        run_command_arm_fresh input_script_reads pace_follows_the_clock run_command_tells_its_time connector_takes_one_plug run_command_ends_in_time sleeping_console_file run_command_counts_core_0 secure_kernel_refuses_wrong_state secure_kernel_refuses_wrong_flags
         second_loader_fails_on_other_console second_loader_rejects_unsealed_console second_loader_sd_mode_is_one_bit syscon_keyset_matches_image stage3_traces_masked
         mep_moves_arith mep_load_store mep_branches mep_optional_groups mep_ctrl_regs mep_unknown_stops mep_fetch_fault mep_code_at_hand mep_decode_total
         mep_stuck_wait mep_trace_masked mep_exception_ri mep_exception_zdiv mep_swi mep_irq_basic mep_irq_priority mep_irq_active_number
@@ -525,7 +527,7 @@ foreach(t
         k0r_timer_repeats k0r_timer_counts_once k0r_timer_stop_and_restart k0r_timer_refusals k0r_timer_channels_1_and_4 ernie_plain_registers k0r_rtc k0r_i2c_nobody k0r_i2c_transfer power_chips
         flash_library_commands flash_library_refusals flash_mode_sequence
         k0r_link_byte k0r_link_dma k0r_link_refusals ernie_link_lines ernie_ports ernie_clock_start ernie_tick_wakes_halt ernie_event_at_the_edge_of_halt ernie_button ernie_stops ernie_bad_input ernie_kept_ram
-        ernie_real_button_up ernie_real_button_held ernie_real_same_twice ernie_real_journal ernie_real_commands ernie_real_no_lcd_board ernie_real_battery ernie_real_connector ernie_real_controls ernie_real_sticks ernie_real_start_buttons ernie_real_sleep ernie_machine_sleep ernie_real_restart ernie_real_kept_clock ernie_real_too_early ernie_real_sealed ernie_machine_power ernie_machine_restart ernie_machine_frame
+        ernie_real_button_up ernie_real_button_held ernie_real_same_twice ernie_real_journal ernie_real_commands ernie_real_no_lcd_board ernie_real_battery ernie_real_connector ernie_real_controls ernie_real_sticks ernie_real_start_buttons ernie_real_sleep ernie_real_state state_both_ways ernie_machine_sleep ernie_real_restart ernie_real_kept_clock ernie_real_too_early ernie_real_sealed ernie_machine_power ernie_machine_restart ernie_machine_frame
         battery_cell ernie_real_charge
         mep_repeat_basic mep_repeat_tail_branch mep_repeat_context_switch mep_sleep_wake mep_timer mep_cfg_vector_base
         arm_runs_counted arm_thumb_it_block_counts arm_counts_at_any_length arm_long_chains arm_shorter_forms_apart arm_ram_then_device arm_code_on_two_pages arm_turns_end_at_branches arm_address_spaces_kept arm_it_block_return_to_arm arm_shares_ram arm_bus_device_access arm_end_run arm_unmapped_stops
@@ -592,7 +594,7 @@ foreach(t
         vita_machine_arm_stuck_wait vita_machine_all_asleep vita_machine_psp vita_machine_psp_words vita_machine_psp_driver
         skbl_reaches_83 skbl_silent_console skbl_starts_secure_kernel kernel_starts kernel_starts_silent kernel_shows_logo kernel_second_boot kernel_finds_adapter kernel_finds_hub kernel_finds_realtek kernel_finds_realtek_hub kernel_refuses_memory_stick kernel_memory_card_authenticates kernel_takes_sd_card kernel_passes_over_adapter kernel_uses_adapter card_seed_from_emmc skbl_repeatable
         vita_machine_psp_again
-        skbl_slice_1 skbl_slice_16 skbl_slice_4096 skbl_fresh skbl_syscon_model skbl_same_run run_command_real_to_a9 kit_text_real_365
+        skbl_slice_1 skbl_slice_16 skbl_slice_4096 skbl_fresh skbl_syscon_model skbl_same_run run_command_real_to_a9 kit_text_real_365 console_sleeps_between_runs
         h264_transforms h264_cavlc_round_trip h264_cabac_engine h264_cabac_tables h264_field_pictures h264_macroblock_pairs h264_field_deblocking h264_entropy_macroblocks h264_intra_modes
         h264_sub_pixels h264_p_and_b h264_deblocking h264_broken_slices
         usb_ports_ehci usb_ports_ohci usb_ports_unknown udc_unknown_stops udc_commands udc_enumerates udc_bulk_in udc_bulk_out udc_stall_and_reset udc_unplug
@@ -608,7 +610,7 @@ add_test(NAME vitaemu_rejects_unknown_options
          COMMAND ${CMAKE_COMMAND} -DVITAEMU=$<TARGET_FILE:vitaemu> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/vitaemu_options.cmake)
 set_tests_properties(vitaemu_rejects_unknown_options PROPERTIES TIMEOUT 300)
 # These run the real firmware slowly, or more than once.
-set_tests_properties(kernel_starts kernel_starts_silent kernel_shows_logo kernel_second_boot kernel_finds_adapter kernel_finds_hub kernel_finds_realtek kernel_finds_realtek_hub kernel_refuses_memory_stick kernel_memory_card_authenticates kernel_takes_sd_card kernel_passes_over_adapter kernel_uses_adapter skbl_repeatable skbl_slice_1 skbl_slice_16 skbl_slice_4096 skbl_fresh skbl_syscon_model run_command_real_to_a9 kit_text_real_365
+set_tests_properties(kernel_starts kernel_starts_silent kernel_shows_logo kernel_second_boot kernel_finds_adapter kernel_finds_hub kernel_finds_realtek kernel_finds_realtek_hub kernel_refuses_memory_stick kernel_memory_card_authenticates kernel_takes_sd_card kernel_passes_over_adapter kernel_uses_adapter skbl_repeatable skbl_slice_1 skbl_slice_16 skbl_slice_4096 skbl_fresh skbl_syscon_model run_command_real_to_a9 kit_text_real_365 console_sleeps_between_runs
                      PROPERTIES TIMEOUT 900)
 # Each of these boots once and leaves a digest of its run; skbl_same_run compares them.
 set(digest_tests kernel_starts skbl_repeatable skbl_slice_1 skbl_slice_16 skbl_slice_4096 skbl_fresh)

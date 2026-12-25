@@ -8,6 +8,7 @@
 
 #include <filesystem>
 
+#include "common/io.h"
 #include "storage/emmc_layout.h"
 #include "firmware/sce.h"
 #include "firmware/slb2.h"
@@ -21,6 +22,7 @@
 #include "machine/plugs.h"
 #include "machine/pace.h"
 #include "machine/run_command.h"
+#include "machine/sleeping_console.h"
 #include "machine/stage0.h"
 #include "machine/vita_machine.h"
 #include "mep_asm.h"
@@ -4551,6 +4553,56 @@ void run_command_ends_in_time() {
     CHECK(dark.has("the panel shows nothing: no picture was written") && !std::filesystem::exists(file));
 }
 
+// A sleeping console in a file: it comes back as it was, and only over what it went to sleep on.
+void sleeping_console_file() {
+    namespace fs = std::filesystem;
+    const fs::path file = fs::temp_directory_path() / "vitaemu-sleeping-console";
+    SleepingConsole console;
+    const auto ram = [](std::size_t size) { return std::make_shared<Ram>(size, Ram::Kind::Gated); };
+    console.memory = {ram(0x100000), ram(0x4000), ram(0x20000)};
+    const auto put = [](Ram& r, std::size_t at, std::uint8_t v) { r.bytes()[at] = v; };
+    put(*console.memory.dram, 0, 1);  // the first page, two in the middle that touch, the last one
+    put(*console.memory.dram, 0x5FFF, 2);
+    put(*console.memory.dram, 0x6000, 3);
+    put(*console.memory.dram, 0xFFFFF, 4);
+    put(*console.memory.video_ram, 0x10001, 5);
+    console.syscon = {9, 8, 7};
+    console.cp_clock = {1'800'000'000, 3600};
+    SleepsOver over{};
+    over[31] = 1;
+    write_sleeping_console(file, console, over);
+    CHECK(fs::file_size(file) < 0x8000 && !fs::exists(fs::path(file) += ".new"));
+    const SleepingConsole back = read_sleeping_console(file, over);
+    CHECK(back.syscon == console.syscon && back.cp_clock.seconds == 1'800'000'000 && back.cp_clock.difference == 3600);
+    for (const auto memory : {&KeptMemory::dram, &KeptMemory::dram2, &KeptMemory::video_ram})
+        CHECK(std::ranges::equal((back.memory.*memory)->bytes(), (console.memory.*memory)->bytes()));
+
+    CHECK(throws<FormatError>([&] { (void)read_sleeping_console(file, SleepsOver{}); }));
+    CHECK(throws<FormatError>([&] { (void)read_sleeping_console(fs::path(file) += ".none", over); }));
+    const Bytes whole = read_file(file);
+    const auto refused = [&](const Bytes& bytes) {
+        write_file(file, bytes);
+        return throws<FormatError>([&] { (void)read_sleeping_console(file, over); });
+    };
+    CHECK(!refused(whole));
+    for (const std::size_t size : {std::size_t{0}, std::size_t{10}, std::size_t{60}, whole.size() / 2, whole.size() - 1})
+        CHECK(refused(Bytes(whole.begin(), whole.begin() + size)));
+    Bytes other = whole;
+    other.push_back(0);
+    CHECK(refused(other));
+    for (const std::size_t at : {std::size_t{70}, whole.size() / 2, whole.size() - 1}) {  // one bit of its clock, a memory, the sum
+        other = whole;
+        other[at] ^= 1;
+        CHECK(refused(other));
+    }
+    // A piece that would lie outside: the first one's place, behind the header, the syscon and the size.
+    other = whole;
+    wr64(other, 16 + 8 + 32 + 16 + 8 + 3 + 8, 0xFF000);
+    wr64(other, 16 + 8 + 32 + 16 + 8 + 3 + 16, 0x2000);
+    CHECK(refused(other));
+    fs::remove(file);
+}
+
 // Whoever holds the run to a clock hears of each second, picture or not, and changes nothing.
 void run_command_tells_its_time() {
     arm::Prog p = arm::park_other_cores();
@@ -5123,6 +5175,7 @@ void register_machine_tests(std::map<std::string, std::function<void()>>& tests)
     tests["run_command_tells_its_time"] = run_command_tells_its_time;
     tests["connector_takes_one_plug"] = connector_takes_one_plug;
     tests["run_command_ends_in_time"] = run_command_ends_in_time;
+    tests["sleeping_console_file"] = sleeping_console_file;
     tests["run_command_counts_core_0"] = run_command_counts_core_0;
     tests["secure_kernel_refuses_wrong_state"] = secure_kernel_refuses_wrong_state;
     tests["secure_kernel_refuses_wrong_flags"] = secure_kernel_refuses_wrong_flags;

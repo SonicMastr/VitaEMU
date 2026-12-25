@@ -29,6 +29,7 @@ and show what is there. With `--network` the console has a wired network, and it
 
 - **Speed.** On a fast PC with nothing else to do, the home screen and Settings run at the console's speed.
   Starting up does not: the home screen is there after 20 to 25 seconds, while the console's own clock counts 13.
+  With `--resume` the console sleeps while the emulator is closed, and is back in 2 to 3 seconds.
   Opening an application can be up to 3 times slower than on the console for a second or two.
 - **Wi-Fi, Bluetooth and PlayStation Network.** The network is a wired one (below).
 - **Sony's own memory cards.** Without `--sd-card` the firmware's check of the card in the slot is untouched.
@@ -102,6 +103,9 @@ $env:VITAEMU_KEYS = "D:\vita\keys"
 The home screen comes by itself, with the PC's time on its clock. Click a bubble to open it. Use the Release build: a Debug one is many times slower. Add `--keep-writes` to keep what the
 console saves. Restarting, and switching off and on again, work as on a console. So does sleep: press `P`, and about
 15 seconds later the console sleeps with its memory kept; `P` again wakes it.
+
+Every start takes a while. To do it only once, add `--keep-writes --resume D:\vita\sleeping`: closing the window then puts
+the console to sleep, which takes a few seconds more, and the next start wakes it where it was.
 
 **Which firmware.** Two updates to 3.65 work, both for development kits; `vitaemu-fw info` shows a file's build number.
 
@@ -189,7 +193,7 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--until <code>] [--arm-slice <n>] [--arm-fresh]
             [--syscon firmware|model] [--window] [--picture <file>] [--sound <file>]
             [--microphone <file>]
-            [--seconds <n>] [--input <file>] [--keep-writes] [--measure] [--cp-time <seconds>]
+            [--seconds <n>] [--input <file>] [--keep-writes [--resume <file>]] [--measure] [--cp-time <seconds>]
             [--kit-port <n>] [--usb qcma|<folder>]
             [--network test|internet|<recording> [--network-lan] [--network-imported] [--network-record <file>]
              [--network-adapter smsc|realtek] [--usb-hub]]
@@ -281,7 +285,12 @@ reported as information ("stopped beyond what this build models"). Anything else
 - `--keep-writes` puts what the console writes to its storage into the image or the overlay, and what
   it writes to a card in the slot into the file of `--sd-card`, `--sd-adapter` or `--memory-stick`.
   Without it the writes last as long as the run. The console's clock is kept too, and goes on by
-  the PC's time while the emulator is off.
+  the PC's time while the emulator is off. A second run with the same console waits for the end of the first.
+- `--resume <file>` lets the console sleep between two runs. If it sleeps as the run ends, it is kept in that file (about
+  50 MB), and the next run with the same options wakes it. Closing the window puts it to sleep first, unless it started
+  less than 15 seconds ago. The file is used once. If the storage has changed since, or the file is damaged, the console
+  starts as usual. It needs `--keep-writes`. Treat the file like the console's folder: it holds the console's memory, with
+  the secrets in it.
 - `--measure` prints, for each second of the machine's clock, how long it took and what each processor
   did, and at the end a hash of the memory. With `--window` it is not held to the PC's clock.
 - `--max-instructions <n>` is the limit for all processors together. With `--window` or

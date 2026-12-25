@@ -10,6 +10,7 @@
 
 #include "core/bus.h"
 #include "core/diagnostics.h"
+#include "core/state.h"
 
 namespace vitaemu {
 
@@ -39,6 +40,7 @@ public:
     // The same, to be kept and looked at again: as good as this object.
     const std::uint16_t& stored(std::uint32_t address) const;
     void set(std::uint32_t address, std::uint16_t value);  // stores it and calls nobody
+    void state(State& s);  // what is stored in all of them
     void map(Bus& bus);  // both areas; this object must outlive the bus
 
     // Stops the run: "unsupported register use", "<name>: <why>". `why` never holds a value.

@@ -122,6 +122,8 @@ public:
     // of this one, and must have the same MachineOptions::diagnostics. After a sleep the memory
     // is not empty: `kept_memory`, before the board is taken out, is for MachineOptions::kept.
     bool stay_off(Picoseconds time);
+    // The same of a board that is in no machine yet.
+    static bool wait_for_soc(ErnieBoard& board, Diagnostics& diagnostics, Picoseconds time);
     KeptMemory kept_memory() const;
     std::unique_ptr<ErnieBoard> take_ernie();
     void attach_ernie(std::unique_ptr<ErnieBoard> board);

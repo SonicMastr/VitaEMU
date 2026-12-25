@@ -60,6 +60,19 @@ std::uint16_t K0rRegisters::value(std::uint32_t address) const { return at(addre
 const std::uint16_t& K0rRegisters::stored(std::uint32_t address) const { return at(address).stored; }
 void K0rRegisters::set(std::uint32_t address, std::uint16_t value) { at(address).stored = value; }
 
+void K0rRegisters::state(State& s) {
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        Entry* const entry = slots_[i].get();
+        if (!entry || (i && slots_[i - 1].get() == entry))
+            continue;
+        std::uint32_t address = entry->address;
+        s.value(address);
+        if (address != entry->address)
+            throw FormatError("a kept state of a syscon with other registers");
+        s.value(entry->stored);
+    }
+}
+
 void K0rRegisters::map(Bus& bus) {
     bus.map_device(0xF0000, 0x1000, std::make_shared<Area>(*this, 0xF0000));
     bus.map_device(0xFFF00, 0x100, std::make_shared<Area>(*this, 0xFFF00));

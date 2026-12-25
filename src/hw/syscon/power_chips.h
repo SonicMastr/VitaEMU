@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 
+#include "core/state.h"
 #include "hw/board/battery.h"
 #include "hw/soc/i2c.h"  // I2cDevice
 
@@ -23,6 +24,7 @@ public:
 
     std::uint16_t value(std::uint8_t number) const;  // what a register holds
     std::function<void()> on_change;                 // a register was written
+    void state(State& s);
 
 private:
     std::array<std::uint16_t, 256> registers_{};
@@ -47,6 +49,7 @@ public:
     bool charging() const;
     bool light() const;           // the charging light
     std::function<void()> on_change;  // a register was written
+    void state(State& s);
 
 private:
     std::uint16_t word(std::uint8_t number) const;

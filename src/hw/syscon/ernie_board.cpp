@@ -195,6 +195,44 @@ struct ErnieBoard::Parts {
         }
     }
 
+    // Goes through everything the board holds. Not the wires to the rest of the machine, which
+    // whoever takes the board attaches again, nor `controls`: nothing is held.
+    void state(State& s) {
+        s.rest(!soc, "the SoC is on");
+        s.rest(!motion_power, "the motion chip has power");
+        s.rest(!held && !early, "the power button is still held from the start");
+        s.rest(controls == Controls{.battery = controls.battery}, "something is held or plugged in");
+        s.scheduler(scheduler);
+        cpu.state(s);
+        s.bytes(ram);
+        s.bytes(std::span(config.flash).subspan(kNvsJournalBase, kNvsJournalSize));
+        registers.state(s);
+        timers.state(s);
+        rtc.state(s);
+        i2c.state(s);
+        power_controller.state(s);
+        battery_chip.state(s);
+        bool has_cell = cell.has_value();
+        s.value(has_cell);
+        if (has_cell) {
+            if (!cell)
+                cell.emplace(0);
+            cell->state(s);
+        }
+        s.event(scheduler, next_second, [this] { battery_second(); });
+        host.state(s);
+        touch_link.state(s);
+        adc.state(s);
+        for (TouchPanel& panel : touch)
+            panel.state(s);
+        library.state(s);
+        for (std::uint8_t& port : pins)
+            s.value(port);
+        for (bool* flag : {&light, &power, &link, &soc, &done, &memory_kept, &motion_power, &motion_reset, &card_power})
+            s.value(*flag);
+        s.end(scheduler);
+    }
+
     void press() {
         pins[kButtonPort] &= ~(1u << kButtonBit);
         say("power button pressed");
@@ -395,7 +433,35 @@ struct ErnieBoard::Parts {
 };
 
 ErnieBoard::ErnieBoard(ErnieConfig config, Diagnostics& diagnostics) : parts_(std::make_unique<Parts>(std::move(config), diagnostics)) {}
+ErnieBoard::ErnieBoard(ErnieConfig config, ByteSpan state, Diagnostics& diagnostics) {
+    const std::optional<unsigned> percent = std::exchange(config.battery_percent, std::nullopt);
+    config.power_button = false;
+    parts_ = std::make_unique<Parts>(std::move(config), diagnostics);
+    State from(state);
+    parts_->state(from);
+    if (percent && parts_->cell)
+        parts_->cell->set_percent(*percent), parts_->show_cell();
+    else if (percent)
+        parts_->use_cell(*percent);
+}
 ErnieBoard::~ErnieBoard() = default;
+
+Bytes ErnieBoard::state() {
+    State s;
+    parts_->state(s);
+    return s.take();
+}
+
+void ErnieBoard::time_passes(std::uint32_t half_seconds) {
+    constexpr std::size_t kClock = kKeptRamBase - K0rCpu::kRamBase + kKeptClock;
+    wr32(parts_->ram, kClock, rd32(parts_->ram, kClock) + half_seconds);
+}
+
+void ErnieBoard::press_power() {
+    parts_->held = true;
+    parts_->press();
+    parts_->interrupts.pin_edge(kButtonPin, false);
+}
 
 bool ErnieBoard::step() { return parts_->step(); }
 bool ErnieBoard::run_until(Picoseconds time) {

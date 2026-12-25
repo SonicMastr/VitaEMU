@@ -778,6 +778,59 @@ void skbl_same_run() {
                               digest_file(test).parent_path().string());
 }
 
+// A window that is closed puts the console to sleep, and the next run wakes it: the shell is there
+// at once, and the loaders do not go to the end again.
+void console_sleeps_between_runs() {
+    const fs_path fw = env_or_skip("VITAEMU_FW_365");
+    const fs_path key_dir = env_or_skip("VITAEMU_KEYS");
+    RealFirmware real(fw, key_dir, {32});
+    constexpr Picoseconds kSecond = 1'000'000'000'000;
+    std::vector<std::string> lines;
+    std::shared_ptr<SleepingConsole> asleep = std::make_shared<SleepingConsole>();
+    unsigned pictures = 0;
+    std::uint32_t clock = 1'800'000'000;
+    // Closed after so long; whether it sleeps then.
+    const auto run = [&](Picoseconds closed_at) {
+        lines.clear();
+        pictures = 0;
+        Picoseconds now = 0;
+        bool kept = false;
+        RunRequest request;
+        request.max_instructions = 40'000'000'000;
+        request.syscon = ernie_config_for(real.console, real.page);
+        request.machine.cp_clock.seconds = clock;
+        request.out = [&](const std::string& line) { lines.push_back(line); };
+        request.pace = [&](Picoseconds time) { now = time; };
+        request.show = [&](const Picture&) { pictures++; };
+        request.quit = [&] { return now >= closed_at; };
+        request.sleeping = asleep;
+        request.keep_sleeping = [&](const SleepingConsole& console) {
+            *asleep = console;
+            kept = true;
+        };
+        CHECK(run_second_loader(real.dev, real.console, real.keys, request) == 0);
+        return kept;
+    };
+    const auto said = [&](const std::string& what) {
+        return std::ranges::any_of(lines, [&](const std::string& line) { return line.find(what) != std::string::npos; });
+    };
+    // Closed while it starts: that is all.
+    CHECK(!run(kSecond) && said("still starting") && !asleep->memory.dram);
+    CHECK(run(16 * kSecond) && said("progress: 0xa9") && said("sleeps until the next run") && asleep->memory.dram);
+    // Closed again at once, too, before it hears its button.
+    clock = asleep->cp_clock.seconds + 100;
+    for (const Picoseconds closed_at : {5 * kSecond, 2 * kSecond}) {
+        const std::uint32_t slept = clock - asleep->cp_clock.seconds;
+        CHECK(run(closed_at) && said("has slept for " + std::to_string(slept) + " s and wakes") && !said("progress: 0xa9") && said("sleeps until the next run"));
+        std::printf("  %u pictures by %llu s\n", pictures, closed_at / kSecond);
+        CHECK(closed_at < 5 * kSecond || pictures > 60);
+        clock += 1000;
+    }
+    // One that cannot wake is given up, and the console starts.
+    asleep->memory.video_ram.reset();
+    CHECK(!run(kSecond) && said("does not wake, and the console starts") && said("still starting"));
+}
+
 // The command a person runs, on the real firmware: to 0xA9 with --until, and without
 // it to kEndAt, the time a test gives it.
 // With a PC at the communication processor the kernel's text comes out there. Only counted:
@@ -1101,5 +1154,6 @@ void register_skbl_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["skbl_syscon_model"] = skbl_syscon_model;
     tests["skbl_same_run"] = skbl_same_run;
     tests["run_command_real_to_a9"] = run_command_real_to_a9;
+    tests["console_sleeps_between_runs"] = console_sleeps_between_runs;
     tests["kit_text_real_365"] = kit_text_real_365;
 }

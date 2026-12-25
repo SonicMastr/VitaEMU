@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <optional>
 
+#include "core/state.h"
+
 namespace vitaemu {
 
 struct Battery {
@@ -21,6 +23,7 @@ struct Battery {
     std::optional<unsigned> left_mah{};  // what is in it; else as `percent` says
     bool operator==(const Battery&) const = default;
 };
+void state(State& s, Battery& battery);
 
 // What the charger may do, as the syscon has set it.
 struct ChargeLimits {
@@ -46,6 +49,7 @@ public:
     void second(unsigned load_ma, const ChargeLimits& limits);
 
     const Battery& reading() const { return reading_; }
+    void state(State& s);
 
 private:
     void measure(int milliamps);

@@ -20,12 +20,14 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "boot/install.h"
+#include "common/held_file.h"
 #include "common/io.h"
 #include "console/console.h"
 #include "firmware/installer.h"
@@ -64,7 +66,7 @@ void usage(std::FILE* to) {
         "               [--network-adapter smsc|realtek] [--usb-hub]]\n"
         "              [--hdmi <file>] [--sd-card <file> | --memory-stick <file> [--memory-card <file>] |\n"
         "               --sd-adapter <file> [--sd-driver] [--sd-wiring <wires>]]\n"
-        "              [--scene room] [--keep-writes]\n"
+        "              [--scene room] [--keep-writes] [--resume <file>]\n"
         "              [--cp-time <seconds>] [--kit-port <n>] [--battery <percent>]\n"
         "              [--measure]\n"
         "\n"
@@ -149,6 +151,11 @@ void usage(std::FILE* to) {
         "       the card away. The file is your card's identity: do not pass it on.\n"
         "--image is an eMMC image made by `vitaemu-fw install --image`; --pup with --overlay\n"
         "       rebuilds the storage from the update and applies the overlay file.\n"
+        "--resume lets the console sleep between two runs, which saves its start: if it sleeps as the\n"
+        "       run ends, it is kept in that file, and the next run with the same options wakes it.\n"
+        "       Closing the window puts it to sleep first, which takes some seconds. It needs --syscon\n"
+        "       firmware and --keep-writes. A file that does not go with the storage any more is not\n"
+        "       used. It holds the console's memory, with whatever secrets are in there.\n"
         "--keep-writes puts what the console writes to its storage into the image or the overlay,\n"
         "       and what it writes to a memory card into the file of --sd-card, --sd-adapter or\n"
         "       --memory-stick.\n"
@@ -189,7 +196,7 @@ using Options = std::map<std::string, std::string>;
 // Every option there is, and whether it takes a value.
 const std::map<std::string, bool> kOptions = {
     {"console", true}, {"image", true},     {"pup", true},        {"overlay", true},   {"keys", true}, {"trace", true},
-    {"syscon", true}, {"picture", true}, {"sound", true}, {"microphone", true}, {"seconds", true}, {"keep-writes", false}, {"window", false}, {"input", true},
+    {"syscon", true}, {"picture", true}, {"sound", true}, {"microphone", true}, {"seconds", true}, {"keep-writes", false}, {"resume", true}, {"window", false}, {"input", true},
     {"max-instructions", true}, {"until", true}, {"arm-slice", true}, {"arm-fresh", false}, {"measure", false}, {"usb", true}, {"cp-time", true}, {"kit-port", true}, {"network", true}, {"network-lan", false}, {"network-imported", false}, {"network-record", true}, {"usb-hub", false}, {"network-adapter", true}, {"battery", true}, {"hdmi", true}, {"memory-stick", true}, {"sd-card", true}, {"sd-adapter", true}, {"sd-wiring", true}, {"sd-driver", false}, {"memory-card", true}, {"scene", true}
 };
 
@@ -198,6 +205,47 @@ const std::string& need(const Options& options, const char* name) {
     if (it == options.end())
         throw std::runtime_error(std::string("missing --") + name);
     return it->second;
+}
+
+// What a console's memory relies on while it sleeps between two runs: this console, its storage
+// and the card in its slot as they are now, and the hardware that these options give it. A
+// file is known by its size and the time it was last written, down to the clock's tick.
+SleepsOver sleeps_over(const Options& options, const Console& console) {
+    Bytes all = console.fingerprint();
+    const auto number = [&all](std::uint64_t v) {
+        const std::size_t at = all.size();
+        all.resize(at + 8);
+        wr64(all, at, v);
+    };
+    const auto bytes = [&](ByteSpan data) {
+        number(data.size());
+        all.insert(all.end(), data.begin(), data.end());
+    };
+    number(console.installed_version());
+    bytes(console.nvs());
+    bytes(console.scratchpad());
+    bytes(console.motion_flash());
+    if (console.clock()) {
+        number(console.clock()->half_seconds);
+        number(console.clock()->stopped);
+    }
+    for (const char* name : {"image", "overlay", "memory-stick", "sd-card", "sd-adapter", "memory-card"}) {
+        const auto it = options.find(name);
+        number(it != options.end());
+        if (it == options.end())
+            continue;
+        number(std::filesystem::file_size(it->second));
+        number(static_cast<std::uint64_t>(std::filesystem::last_write_time(it->second).time_since_epoch().count()));
+    }
+    for (const char* name : {"hdmi", "kit-port", "sd-driver"})
+        number(options.count(name));
+    const auto wiring = options.find("sd-wiring");
+    const std::string pins = wiring == options.end() ? std::string() : wiring->second;
+    bytes(ByteSpan(reinterpret_cast<const std::uint8_t*>(pins.data()), pins.size()));
+    const Bytes hash = sha256(all);
+    SleepsOver over;
+    std::copy_n(hash.begin(), over.size(), over.begin());
+    return over;
 }
 
 std::string key_dir(const Options& options) {
@@ -358,6 +406,17 @@ RunRequest request_from(const Options& options) {
 }
 
 int run(const Options& options) {
+    // With --keep-writes one run at a time has the console. The one before may still be putting it
+    // to sleep, with its window closed already. The sign is a file that nothing changes.
+    std::optional<HeldFile> console_is_ours;
+    if (const auto it = options.find("console"); it != options.end() && options.count("keep-writes")) {
+        const std::filesystem::path sign = std::filesystem::path(it->second) / "keyring.bin";
+        if (std::filesystem::exists(sign))
+            console_is_ours.emplace(sign, std::chrono::seconds(60), [] {
+                std::printf("another run still has this console: waiting for its end\n");
+                std::fflush(stdout);
+            });
+    }
     RunRequest request = request_from(options);
     const auto syscon = options.find("syscon");
     const bool syscon_firmware = syscon == options.end() || syscon->second == "firmware";
@@ -383,6 +442,10 @@ int run(const Options& options) {
         throw UsageError("--sd-card needs --syscon firmware");
     if (!syscon_firmware && options.count("sd-adapter"))
         throw UsageError("--sd-adapter needs --syscon firmware");
+    if (options.count("resume") && !syscon_firmware)
+        throw UsageError("--resume needs --syscon firmware");
+    if (options.count("resume") && !options.count("keep-writes"))
+        throw UsageError("--resume needs --keep-writes: a sleeping system counts on what it wrote to its storage");
     request.sd_card = options.count("sd-card") != 0;
     if (options.count("sd-card") + options.count("sd-adapter") + options.count("memory-stick") > 1)
         throw UsageError("--sd-card, --sd-adapter and --memory-stick are for the same slot: it takes one of them");
@@ -499,7 +562,30 @@ int run(const Options& options) {
         request.play = [&speaker](const std::vector<std::int16_t>& samples) { speaker->play(samples); };
         request.quit = [&window] { return window->closed(); };
     }
-    return run_second_loader(*storage, console, keys, request);
+    if (!options.count("resume"))
+        return run_second_loader(*storage, console, keys, request);
+
+    const std::filesystem::path sleeps_in = options.at("resume");
+    if (std::filesystem::exists(sleeps_in)) {
+        try {
+            request.sleeping = std::make_shared<SleepingConsole>(read_sleeping_console(sleeps_in, sleeps_over(options, console)));
+            // From now on the storage changes, and the file no longer goes with it.
+            std::filesystem::remove(sleeps_in);
+        } catch (const FormatError& e) {
+            std::printf("%s: %s; the console starts instead\n", sleeps_in.string().c_str(), e.what());
+        }
+    }
+    std::optional<SleepingConsole> sleeps;
+    request.keep_sleeping = [&sleeps](SleepingConsole it) { sleeps = std::move(it); };
+    const int status = run_second_loader(*storage, console, keys, request);
+    if (sleeps) {
+        // What it relies on is what is in the files once they are closed.
+        storage.reset();
+        request.memory_stick.reset();
+        write_sleeping_console(sleeps_in, *sleeps, sleeps_over(options, console));
+        std::printf("it is in %s\n", sleeps_in.string().c_str());
+    }
+    return status;
 }
 
 }  // namespace

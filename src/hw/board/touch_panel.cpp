@@ -119,4 +119,11 @@ void TouchPanel::up(unsigned id) {
     r[0] = kNone;
 }
 
+void TouchPanel::state(State& s) {
+    s.bytes(memory_);
+    s.value(selected_);
+    s.value(count_);
+    s.value(address_);
+}
+
 }  // namespace vitaemu

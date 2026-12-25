@@ -20,6 +20,7 @@
 #include "hw/syscon/ernie_board.h"
 #include "host/usb/mtp_link.h"
 #include "machine/input_script.h"
+#include "machine/sleeping_console.h"
 #include "hw/usb/net_adapter.h"
 #include "hw/usb/net_link.h"
 #include "machine/stage0.h"
@@ -53,6 +54,12 @@ struct RunRequest {
     std::function<void(const std::string& line)> out;  // every line of the report
     // What the syscon holds when the run is over, to be kept with the storage's writes.
     std::function<void(const ErnieBoard::Memory&)> keep_syscon;
+    // A console that an earlier run left asleep, over the same storage: its button is pressed in
+    // place of a start. It is taken out. One that does not wake is dropped, and the console starts.
+    std::shared_ptr<SleepingConsole> sleeping;
+    // Takes the console if it sleeps when the run is over. With it, `quit` puts it to sleep first,
+    // as its user would, and then the run ends. Both need `syscon`.
+    std::function<void(SleepingConsole)> keep_sleeping;
     // The communication processor's clock as the console is switched on is `machine.cp_clock`.
     // The panel. A new picture begins: is it wanted; here it is; and does the user want
     // the run to end.

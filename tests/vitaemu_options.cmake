@@ -19,6 +19,8 @@ foreach(case
         "--sd-adapter;card.img;--sd-card;card.img"
         "--sd-wiring;CMD=DATA1"
         "--sd-driver"
+        "--resume;sleeps;--syscon;model"
+        "--resume;sleeps;--syscon;firmware"
         "--sd-driver;--sd-card;card.img"
         "--sd-wiring;CMD=CLK;--sd-adapter;card.img"
         "--usb-hub;--network;test;--network-adapter;realtek"

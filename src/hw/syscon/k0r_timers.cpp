@@ -74,14 +74,26 @@ void K0rTimers::load(Channel& c) {
     c.count = kK0rClock << (tmr & kSecondDivider ? tps >> 4 & 15 : tps & 15);
     const Picoseconds period = (registers_.value(c.tdr) + 1u) * c.count;
     c.due = scheduler_.now() + period;
-    c.event = scheduler_.schedule(period, [this, &c] {
-        c.event = 0;
-        if (registers_.value(c.tmr) & kOneCount)
-            registers_.set(c.tcr, 0xFFFF);
-        else
-            load(c);
-        interrupts_.request(c.vector);
-    });
+    c.event = scheduler_.schedule(period, [this, &c] { over(c); });
+}
+
+void K0rTimers::over(Channel& c) {
+    c.event = 0;
+    if (registers_.value(c.tmr) & kOneCount)
+        registers_.set(c.tcr, 0xFFFF);
+    else
+        load(c);
+    interrupts_.request(c.vector);
+}
+
+void K0rTimers::state(State& s) {
+    for (Channel& c : channels_) {
+        s.event(scheduler_, c.event, [this, &c] { over(c); });
+        s.value(c.due);
+        s.value(c.count);
+        if (c.event && !c.count)
+            throw FormatError("a kept state has a timer that cannot be");
+    }
 }
 
 void K0rTimers::stop(Channel& c) {
@@ -115,6 +127,10 @@ K0rRtc::K0rRtc(K0rRegisters& registers, K0rInterruptUnit& interrupts, Scheduler&
                                const std::uint16_t v = registers.value(kRtcc1);
                                return static_cast<std::uint16_t>((v & ~2) | (v & 1) << 1);
                            }});
+}
+
+void K0rRtc::state(State& s) {
+    s.event(scheduler_, event_, [this] { tick(); });
 }
 
 void K0rRtc::tick() {

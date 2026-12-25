@@ -74,7 +74,8 @@ them is in the plan of milestone 5, stage 3. What it does with them:
   on. Off (`0x00C0`, its argument the causes that may not wake it) closes the link, leaves P1.7 low
   and takes P9.5 low within half a second; then the button switches it on again. With the button up
   from the start none of these comes; it sleeps between ticks, and in 6 s runs 1.6 million instructions.
-- **Sleep** is `0x00C0` as well, with 1 or `0x11` in front: [board-power.md](board-power.md#sleep).
+- **Sleep** is `0x00C0` as well, with 1 or `0x11` in front: [board-power.md](board-power.md#sleep). Asleep, the
+  emulator can write its whole state to a file: [between two runs](board-power.md#between-two-runs).
 
 ### The flash library
 
