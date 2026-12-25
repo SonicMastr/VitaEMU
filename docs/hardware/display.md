@@ -23,8 +23,8 @@ A plane:
 | `0xA0` | bit 0: use each pixel's own alpha instead. Only for plane B, stops elsewhere |
 | `0x104`-`0x12C` | the matrix for a source of Y, Cb and Cr: what is taken off Y, and off Cb and Cr, then nine coefficients of 12 bits, 512 is 1 |
 | `0x130`-`0x168` | the matrix for a source of red, green and blue: what is added, nine coefficients, limits |
-| `0x100` | bit 0 turns conversion on by the driver's account; on a console it was measured to change nothing |
-| `0x180` | bit 0: smooth when scaled |
+| `0x100` | where a colour sample lies that stands for two pixels of a row: 0 in the middle between them (JPEG, camera), 1 on the first (video). [Below](#what-the-converter-does) |
+| `0x180` | bit 0: smooth when scaled, and between the samples of the colours |
 | `0x200`, `0x300` | two banks, of which the next picture takes the one chosen at `+0x2010` or `+0x2018` |
 
 A bank has the addresses of up to three planes of memory (`0x00`), format, width and height
@@ -62,6 +62,29 @@ luma for each, and in the second plane 64 of Cb and 64 of Cr (`STANDINS.md`, 190
 
 Format `0x80140000` is a picture in the VIP's work memory, seen by columns ([vip.md](vip.md)); its first
 pixel is at the lowest address for the VIP's cores, which is the last byte of 8 here.
+
+### What the converter does
+
+Measured on a dev kit with modified firmware, by programs of our own that gave the libraries of video and
+JPEG pictures of noise: four matrices each way, 4:2:0 and 4:2:2, natural size and 21 others, from a quarter to four times.
+The model below gave every byte of some 180 pictures. `iftu_as_on_a_kit` repeats 54 of them and compares hashes.
+
+1. **In.** Components become 10 bits by repeating their top bits below (`v << 2 | v >> 6` for 8 bits).
+2. **Scale.** Sample *n* of a row is at `n * step` of the source, so the first is on the first, not middle on
+   middle. That place is rounded to 256ths of a sample: `p = (n * step + 128) >> 8`, neighbours `p >> 8` and the
+   next, share `p & 255`; at the edge the last is taken again. Across and down are one product of 16 fraction bits,
+   which are cut off. The driver's step is `(source << 16) / target`, cut off too. So half the size is every second
+   pixel, and nothing of those between.
+3. **Colours** that stand for two pixels are worked out for each pixel in that same step, never repeated:
+   `p = (n * step + 256) >> 9` if the sample lies on the first of the two, `(n * step - 0x8000 + 256) >> 9` if between them.
+   Down it is always between. So at natural size a row of video has them as they are and half and half in turn; JPEG
+   has 3/4 of the nearer and 1/4 of the other.
+4. **Matrix.** From YCbCr: the offsets come off, Y is not less than 0 after that, and the sum of the products is
+   `(sum + 256) >> 9`, within 0 to 1023. From RGB: the same sum, then the offset, then the limits.
+5. **Out.** Two bits, or more for the formats of 16 bits, are cut off. Fewer colours: the first of two pixels if the
+   sample lies on it, else `(a + b) >> 1`; then the same of two rows.
+
+From YCbCr to YCbCr at natural size the colours are not touched, though steps 3 and 5 would blur them.
 
 At `+0x2000`: bit 0 of the first word switches the head on, bit 0 of `+0x04` blends, and
 `+0x20` says how (`STANDINS.md`, 99). Bits 2 and 4 of `+0x04` have plane A and B fetched field by field, for a

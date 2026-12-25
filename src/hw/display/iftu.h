@@ -34,10 +34,11 @@ public:
     // The same as words of 8 bits a component, red the lowest and the alpha on top: quicker,
     // for a source of 32 bits a pixel that is shown as it is. False: use convert().
     bool words(Bus& bus, unsigned bank, std::vector<std::uint32_t>& out) const;
-    // The target's pixels: the source scaled, placed on the background, and through the
-    // matrix when the formats are of two kinds. Null, or why it cannot be done. Of one field
+    // The target's pixels: the source scaled, through the matrix when the formats are of two
+    // kinds, and placed on the background. Null, or why it cannot be done. Of one field
     // the target is half as high as its registers say.
-    const char* convert(Bus& bus, unsigned bank, std::vector<Pixel>& out, const VipMemory& vip_memory, Lines lines = Lines::All) const;
+    const char* convert(Bus& bus, unsigned bank, Planes& out, const VipMemory& vip_memory, Lines lines = Lines::All) const;
+    Colours colours() const;            // where the samples of the colours lie, in what is read and what is written
     // Two formats of one kind take no matrix, as measured on the converter. For a panel the
     // driver has one ready all the same: whether it is used there is not known (docs/STANDINS.md, 251).
     bool matrix_in_doubt(unsigned bank) const;
@@ -47,6 +48,7 @@ private:
     struct Matrix {
         std::int32_t less[3], m[9], add[3], high[3], low[3];  // less: taken off before
         bool nothing;  // it changes nothing, as most
+        void apply(std::int32_t* const (&c)[3], std::size_t count) const;
     };
     const char* matrix(bool to_rgb, Matrix& k) const;  // to_rgb: from Y, Cb and Cr
 

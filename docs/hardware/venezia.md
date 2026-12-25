@@ -75,6 +75,24 @@ formulas; without the firmware they are skipped.
 | 448-454 | JPEG: decoding, whole and in pieces, changing colours, encoding | `venezia_jpeg*` |
 | 496-509 | memory, threads, power | used by all of these, 509 does nothing |
 
+### Compared with a dev kit
+
+The same streams went through the libraries of a dev kit (modified firmware, programs of our own) and through this
+firmware on VitaEMU's eight cores, and what came out was compared byte for byte:
+
+| What | Result |
+|---|---|
+| MP3 and AAC, 24 frames each | the same |
+| ATRAC9 at 12, 24 and 48 kHz, 96 frames; with random codebooks in one channel, 72 frames | the same |
+| CELP decoding at 6.6 and 12.2 kbit/s, 148 frames; encoding, 150 frames | the same |
+| JPEG: 16 baseline pictures, 4 progressive ones; 4 encoded | the same |
+| ATRAC9 pairs with random codebooks, 72 frames, of which 40 are broken and refused | the same are refused; of the rest the first channel is the same, and the second but for frames right after a refused one |
+
+Of those last, 19 frames, 9 also differed on the kit from one run to the next: they come from what a broken frame
+left behind.
+A progressive JPEG that is started as one without Huffman tables (the library's mode 2) is refused half-way with
+`0x80650009`, there as here, with the same half of a picture.
+
 The synthesizer (`0x5CAA` and `0x5CE0` to `0x5CED`) does what its formulas say, but in three places the
 firmware itself has a slip, which a console has to have too. They are easy to take for errors of the
 vector unit; each was followed in the code, bundle by bundle, and no meaning of the instructions could

@@ -1,5 +1,5 @@
 // Pictures in memory as the IFTUs know them: 21 pixel formats, three planes, padding at the
-// end of each row. Here a pixel is three 10-bit components and an alpha.
+// end of each row. Here a picture is three planes of 10-bit components and one of alpha.
 // docs/hardware/display.md.
 #pragma once
 
@@ -10,10 +10,18 @@
 
 namespace vitaemu {
 
-struct Pixel {
-    std::uint16_t c[3];  // red, green, blue; or Y, Cb, Cr
-    std::uint16_t alpha;  // 0-255
+struct Planes {
+    unsigned width = 0, height = 0;
+    unsigned across = 1, down = 1;  // how many pixels one sample of the second and third plane stands for
+    std::vector<std::uint16_t> c[3];  // red, green, blue; or Y, Cb, Cr
+    std::vector<std::uint16_t> alpha;  // 0-255. Empty: the format has none, all is opaque
+    unsigned wide(unsigned plane) const { return plane ? width / across : width; }
+    unsigned high(unsigned plane) const { return plane ? height / down : height; }
 };
+
+// Where a colour sample that stands for two pixels in a row lies: in the middle between them, or on the
+// first. Of two lines it is always in the middle.
+enum class Colours { Between, OnFirst };
 
 // The VIP's own layout. Its address has the line and the column of 8 bytes, and which of two
 // memories; at[1] is where that memory begins.
@@ -36,8 +44,9 @@ enum class PixelKind { Unknown, Plain, Converted };
 PixelKind kind_of(std::uint32_t format);
 
 // Whole surfaces. False: a format or a size that is not modelled, or not all of it is memory.
-bool load_surface(Bus& bus, const Surface& from, std::vector<Pixel>& to);
-bool store_surface(Bus& bus, const Surface& to, const std::vector<Pixel>& from);
+// What is stored has all three components for every pixel; the format may keep fewer.
+bool load_surface(Bus& bus, const Surface& from, Planes& to);
+bool store_surface(Bus& bus, const Surface& to, const Planes& from, Colours colours);
 
 struct Picture {  // what a panel shows: red in the low byte, 8 bits each
     unsigned width = 0, height = 0;
