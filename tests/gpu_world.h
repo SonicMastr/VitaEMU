@@ -92,6 +92,7 @@ struct Scene : World {
     std::uint32_t front = 0x00C0'0000 | 0x10'0000;  // nearer or as near passes; the depth stays
     std::uint32_t cull = 0, format = 0x1'0000;
     std::uint32_t samples = 0, places = 0x88, mean = 0;  // one in the middle of each pixel
+    std::uint32_t gamma = 0;  // these two are of the last instruction at the end of a tile
     std::array<std::uint32_t, 2> clip{0, 0};
     // Words of the state, the command and its details that are not as the library sends them
     std::map<unsigned, std::uint32_t> state_words, command_words, detail_words;
@@ -172,7 +173,7 @@ struct Scene : World {
         std::vector<std::array<std::uint32_t, 2>> end{kStart};
         for (std::uint32_t n = 0; n < 6; n++)
             end.push_back({0xFCA0'0000 | (surface[n] >> 21 & 31) << 4 | (surface[n] >> 26) << 12, n << 21 | (surface[n] & 0x1F'FFFF)});
-        end.push_back({0xFB24'0000, 0x0120'0082 | mean});
+        end.push_back({0xFB24'0000 | gamma, 0x0120'0082 | mean});
         Words details(48, 0);
         // What the library and the driver send with every picture
         details[8] = samples ? 2 : 0;

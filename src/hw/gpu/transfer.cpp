@@ -81,18 +81,19 @@ unsigned resize(unsigned value, unsigned from, unsigned to) {
         wide = wide << from | value;
     return wide >> (have - to);
 }
-// The channels of a pixel at a depth of bits. A colour that a format lacks is 0, alpha is full.
+// The channels of a pixel at a depth of bits. A colour that a format lacks is 0; alpha is full
+// where red, green and blue are there. Two bits of alpha beside ten of colour stay two.
 Channels decode(const Format& f, std::uint32_t raw, unsigned depth) {
     Channels out{};
     for (unsigned c = 0, at = 0; c < 4; at += f.widths[c++])
-        out[c] = f.widths[c] ? resize(raw >> at & ((1u << f.widths[c]) - 1), f.widths[c], depth) : c == 3 ? (1u << depth) - 1 : 0;
+        out[c] = f.widths[c] == 2 ? raw >> at : f.widths[c] ? resize(raw >> at & ((1u << f.widths[c]) - 1), f.widths[c], depth) : c == 3 && f.widths[2] ? (1u << depth) - 1 : 0;
     return out;
 }
 std::uint32_t encode(const Format& f, const Channels& channels, unsigned depth) {
     std::uint32_t raw = 0;
     for (unsigned c = 0, at = 0; c < 4; at += f.widths[c++])
         if (f.widths[c])
-            raw |= resize(channels[c], depth, f.widths[c]) << at;
+            raw |= (f.widths[c] == 2 && depth == 10 ? channels[c] : resize(channels[c], depth, f.widths[c])) << at;
     return raw;
 }
 
@@ -239,32 +240,33 @@ void copy(GpuView& memory, const Side& from, const Side& to, const Key* key) {
             seen = encode(format_of(kRgba8888), channels, 8);
         }
         if (key)
-            wanted[n] = ((seen & key->mask) == key->value) == key->pass;
+            wanted[n] = !((seen ^ key->value) & key->mask) == key->pass;
     }
     write(memory, to, out, wanted);
 }
 
-// To half the width and height: each pixel is the mean of four, a half rounded up.
+// To half the width and height: means of two pixels across, then of two of those, both cut down.
 void halve(GpuView& memory, const Side& from, const Side& to) {
     if (from.f.kind != Kind::Colour || to.f.kind != Kind::Colour || from.layout != kLinear || to.layout != kLinear)
         refuse("that halves what is not a linear picture of colours");
     if (from.w % 2 || from.h % 2 || (from.w >= 16 && from.w % 16) || to.w != from.w / 2 || to.h != from.h / 2)
         refuse("that halves a size that the library refuses, of width", from.w);
-    const unsigned depth = from.code == kRgb2101010 && to.code == kRgb2101010 ? 10 : 8, bytes = from.f.bytes;
+    const bool ten = from.code == kRgb2101010, both = ten && to.code == kRgb2101010;
+    const unsigned depth = ten ? 10 : 8, bytes = from.f.bytes;
     const std::vector<std::uint8_t> in = read(memory, from);
     std::vector<std::uint8_t> out(std::size_t{to.w} * to.h * to.f.bytes);
     for (unsigned y = 0; y < to.h; y++)
         for (unsigned x = 0; x < to.w; x++) {
-            Channels sum{2, 2, 2, 2};
+            Channels pairs[2]{}, mean;
             for (unsigned n = 0; n < 4; n++) {
                 const std::size_t at = (std::size_t{2 * y + n / 2} * from.w + 2 * x + n % 2) * bytes;
                 const Channels one = decode(from.f, little(in.data() + at, bytes), depth);
                 for (unsigned c = 0; c < 4; c++)
-                    sum[c] += one[c];
+                    pairs[n / 2][c] += one[c];
             }
-            for (unsigned& c : sum)
-                c /= 4;
-            little(out.data() + (std::size_t{y} * to.w + x) * to.f.bytes, to.f.bytes, encode(to.f, sum, depth));
+            for (unsigned c = 0; c < 4; c++)
+                mean[c] = (pairs[0][c] / 2 + pairs[1][c] / 2) / 2 >> (ten && !both && c < 3 ? 2 : 0);
+            little(out.data() + (std::size_t{y} * to.w + x) * to.f.bytes, to.f.bytes, encode(to.f, mean, both ? 10 : 8));
         }
     write(memory, to, out);
 }

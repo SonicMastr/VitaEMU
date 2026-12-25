@@ -182,15 +182,15 @@ struct Sample {
     std::uint32_t format, raw, rgba;
 };
 constexpr Sample kSamples[] = {
-    {U8, 0x5A, 0xFF00'005A},
+    {U8, 0x5A, 0x0000'005A},                                  // one or two channels: no alpha
     {U4444, 0x4321, 0x4433'2211},                             // each digit twice
     {U1555, 0x8000 | 21 << 10 | 10 << 5 | 3, 0xFFAD'5218},    // 3 -> 0x18, 10 -> 0x52, 21 -> 0xAD
     {U1555, 21 << 10 | 10 << 5 | 3, 0x00AD'5218},
     {U565, 21 << 11 | 33 << 5 | 3, 0xFFAD'8618},              // green: 33 -> 0x86
-    {U8U8, 0xA1B2, 0xFF00'A1B2},
+    {U8U8, 0xA1B2, 0x0000'A1B2},
     {U888, 0x0C'BA'98, 0xFF0C'BA98},
     {U8888, 0x8765'4321, 0x8765'4321},
-    {U2101010, 2u << 30 | 0x3FFu << 20 | 0x201u << 10 | 0x0AAu, 0xAAFF'802A},  // the top bits; alpha 2 -> 0xAA
+    {U2101010, 2u << 30 | 0x3FFu << 20 | 0x201u << 10 | 0x0AAu, 0x02FF'802A},  // the top bits; alpha 2 stays 2
 };
 // And what a format makes of them: the top bits of each.
 std::uint32_t made(std::uint32_t format, std::uint32_t rgba) {
@@ -352,8 +352,8 @@ void gpu_transfer_key() {
     const Words pixels{0x1122'3344, 0x5522'3344, 0x1122'3345, 0x9922'3344};
     CHECK(run(U8888, U8888, pixels, 0x0022'3344, 0x00FF'FFFF, true) == bytes_of_words({pixels[0], pixels[1], 0, pixels[3]}, 4));
     CHECK(run(U8888, U8888, pixels, 0x0022'3344, 0x00FF'FFFF, false) == bytes_of_words({0, 0, pixels[2], 0}, 4));
-    // The pixel is masked before the comparison: a value with bits outside it matches nothing
-    CHECK(run(U8888, U8888, pixels, 0x1122'3344, 0x00FF'FFFF, true) == Data(16, 0));
+    // Those of the value as little as those of the pixel
+    CHECK(run(U8888, U8888, pixels, 0x7722'3344, 0x00FF'FFFF, true) == bytes_of_words({pixels[0], pixels[1], 0, pixels[3]}, 4));
     // The source widened to 8 bits is what is compared, and what is written is converted
     const std::uint32_t five = 21 << 11 | 33 << 5 | 3;  // 0xFFAD8618 widened
     CHECK(run(U565, U565, {five, 0}, 0xFFAD'8618, 0xFFFF'FFFF, true) == bytes_of_words({five, 0}, 2));
@@ -407,17 +407,18 @@ void gpu_transfer_fill() {
 
 void gpu_transfer_halve() {
     Plane p;
-    // Means of four, each channel by itself, a half rounded up: two pixels by four to one by two
+    // Each channel by itself: the means of pairs across, then of two of those, cut down both
+    // times. Two pixels by four to one by two
     p.set(kSrc, {0, 1, 1, 1, 1, 0, 1, 2,  //
                  0, 0, 0, 0, 0, 0, 0, 0,  //
                  9, 9, 9, 9, 9, 9, 9, 9,  //
                  6, 6, 6, 6, 6, 6, 6, 6});
     p.set(kDst, Data(16, 0x11));
     p.run(halving({U8888, kSrc, 8}, {U8888, kDst, 8}, 2, 4));
-    CHECK((p.get(kDst, 16) == Data{0, 0, 1, 1, 0x11, 0x11, 0x11, 0x11, 8, 8, 8, 8, 0x11, 0x11, 0x11, 0x11}));
+    CHECK((p.get(kDst, 16) == Data{0, 0, 0, 0, 0x11, 0x11, 0x11, 0x11, 7, 7, 7, 7, 0x11, 0x11, 0x11, 0x11}));
     p.set(kSrc, {1, 2, 253, 255, 1, 3, 254, 255});
     p.run(halving({U8, kSrc, 4}, {U8, kDst, 1}, 2, 2));
-    CHECK(p.get(kDst, 1) == Data{2});  // (1 + 2 + 1 + 3) / 4 = 1.75
+    CHECK(p.get(kDst, 1) == Data{1});  // 1.5 and 2 are 1 and 2
     p.run(halving({U8, kSrc + 2, 4}, {U8, kDst, 1}, 2, 2));
     CHECK(p.get(kDst, 1) == Data{254});  // 254.25
     // From part of a surface to part of one, upwards, 16 wide, over a change of format
@@ -433,14 +434,21 @@ void gpu_transfer_halve() {
         std::copy(one.begin(), one.end(), row.begin() + (3 + x) * 2);
     }
     CHECK(p.get(kDst + 2 * 64, 64) == row && p.get(kDst + 3 * 64, 64) == Data(64, 0) && p.get(kDst, 128) == Data(128, 0));
-    // Five bits: widened first, the mean of those, then cut
-    p.set(kSrc, bytes_of_words({1, 2, 2, 2}, 2));  // red 8, 16, 16, 16 -> 14
+    p.set(kSrc, {0, 1, 2, 2, 1, 2, 1, 2});
+    p.run(halving({U8, kSrc, 4}, {U8, kDst, 1}, 2, 2));
+    CHECK(p.get(kDst, 1) == Data{0});  // 0.5 and 1.5 are 0 and 1: not 6 / 4
+    // Five bits: widened first, the means of those, then cut
+    p.set(kSrc, bytes_of_words({1, 2, 2, 2}, 2));  // red 8, 16, 16, 16 -> 12, 16 -> 14
     p.run(halving({U565, kSrc, 4}, {U8888, kDst, 4}, 2, 2));
     CHECK((p.get(kDst, 4) == Data{14, 0, 0, 255}));
     // Ten bits on both sides keep them all
     p.set(kSrc, bytes_of_words({1, 2, 3, 3u << 30 | 3}, 4));
     p.run(halving({U2101010, kSrc, 8}, {U2101010, kDst, 4}, 2, 2));
-    CHECK(p.get(kDst, 4) == bytes_of_words({1u << 30 | 2}, 4));  // red 9 / 4, alpha 1023 / 4 = 256
+    CHECK(p.get(kDst, 4) == bytes_of_words({2}, 4));  // red 1 and 3, alpha 0 and 1
+    // And for the means if only the source has them: 3 and 5 are 4, which is 1 of 255 (0 and 1 would be 0)
+    p.set(kSrc, bytes_of_words({3u << 30 | 3, 3u << 30 | 5, 3u << 30 | 3, 3u << 30 | 5}, 4));
+    p.run(halving({U2101010, kSrc, 8}, {U8888, kDst, 4}, 2, 2));
+    CHECK((p.get(kDst, 4) == Data{1, 0, 0, 3}));
     // Over itself
     const Data before = pattern(16 * 4);
     p.set(kSrc, before);
@@ -448,7 +456,7 @@ void gpu_transfer_halve() {
     for (unsigned y = 0; y < 2; y++)
         for (unsigned x = 0; x < 8; x++) {
             const unsigned at = 32 * y + 2 * x;
-            CHECK(p.get(kSrc + 16 * y + x, 1)[0] == (before[at] + before[at + 1] + before[at + 16] + before[at + 17] + 2) / 4);
+            CHECK(p.get(kSrc + 16 * y + x, 1)[0] == ((before[at] + before[at + 1]) / 2 + (before[at + 16] + before[at + 17]) / 2) / 2);
         }
 }
 

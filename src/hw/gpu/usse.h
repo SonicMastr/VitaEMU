@@ -165,9 +165,13 @@ std::uint32_t usse_address(const CodeBases& bases, std::uint32_t program);
 // 16-bit floats, in the low or the high half of each word.
 void from_halves(const std::uint32_t* words, unsigned half, float* out, unsigned count);
 std::uint32_t to_half(float value);
-// What a sum, a product, a quotient or a root is that is not a number: always the same one.
-inline constexpr std::uint32_t kNotANumber = 0x7FC0'0000;
 void to_halves(const float* values, std::uint32_t* out, unsigned count);  // in the low half
+// What a sum, a product, a quotient or a root is that is not a number: always the same one.
+inline constexpr std::uint32_t kNotANumber = 0x7FFF'FFFF;
+// The same as an instruction gives them: what is too large, but not infinite, is the largest one,
+// and what is not a number has all the bits set below its sign.
+std::uint32_t to_shader_half(float value);
+void to_shader_halves(const float* values, std::uint32_t* out, unsigned count);
 float from_half(std::uint32_t half);
 
 class UsseMachine {
@@ -189,8 +193,7 @@ public:
         return reinterpret_cast<const std::uint32_t*>(reinterpret_cast<const std::byte*>(this) + program.results[word].at);
     }
     // textures is what each instruction that reads one reads, in their order; memory is for loads.
-    // What has no neighbours, a vertex or what is no whole piece, changes nowhere: slopes are 0,
-    // and so is the level of a texture.
+    // Without neighbours, for vertices or what is no whole piece, the level of a texture is 0.
     void run(const UsseProgram& program, Uniforms& secondary, const std::vector<const Texture*>& textures, unsigned lanes, GpuView* memory = nullptr,
              bool neighbours = true);
     bool killed(unsigned lane) const { return killed_[lane] != 0; }  // by the last run

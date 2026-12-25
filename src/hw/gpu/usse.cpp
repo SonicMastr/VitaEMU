@@ -111,6 +111,11 @@ std::uint32_t to_half(float value) {  // to the nearest, and to the even one of 
     return sign | round((rest & 0x7F'FFFF) | 0x80'0000, 126 - exponent);
 }
 
+std::uint32_t to_shader_half(float value) {
+    const std::uint32_t half = to_half(value), sign = half & 0x8000;
+    return value != value ? sign | 0x7FFF : (half & 0x7FFF) == 0x7C00 && std::isfinite(value) ? sign | 0x7BFF : half;
+}
+
 void from_halves(const std::uint32_t* words, unsigned half, float* out, unsigned count) {
     unsigned n = 0;
 #if VITAEMU_F16C
@@ -142,6 +147,13 @@ void to_halves(const float* values, std::uint32_t* out, unsigned count) {
 #endif
     for (; n < count; n++)
         out[n] = to_half(values[n]);
+}
+
+void to_shader_halves(const float* values, std::uint32_t* out, unsigned count) {
+    to_halves(values, out, count);
+    for (unsigned n = 0; n < count; n++)
+        if ((out[n] & 0x7C00) == 0x7C00)
+            out[n] = to_shader_half(values[n]);
 }
 
 std::uint32_t UsseMachine::same_word(const UsseOperand& o, unsigned offset) {
@@ -242,7 +254,7 @@ void UsseMachine::store(const UsseOperand& o, UsseFormat format, unsigned mask, 
         const std::uint32_t all = (1u << width) - 1;
         const auto [word, shift] = place_of(format, c);
         if (format == UsseFormat::F16)
-            to_halves(from, raw.data(), lanes_);
+            to_shader_halves(from, raw.data(), lanes_);
         else
             for (unsigned n = 0; n < lanes_; n++)
                 raw[n] = static_cast<std::uint32_t>(static_cast<std::int32_t>(from[n])) & all;
@@ -409,19 +421,18 @@ void UsseMachine::blend(const UsseInstruction& op) {
     }
 }
 
+// One level for every square of 2 x 2 pixels, from its first line and column
 void levels_of(const Texture& texture, const float* u, const float* v, float* levels, unsigned lanes) {
     for (unsigned n = 0; n < lanes; n++) {
-        const unsigned right = n | 1, left = n & ~1u, below = n | kBelow, above = n & ~kBelow;
-        levels[n] = texture.level(u[right] - u[left], v[right] - v[left], u[below] - u[above], v[below] - v[above]);
+        const unsigned first = n & ~(1u | kBelow), right = first | 1, below = first | kBelow;
+        levels[n] = n == first ? texture.level(u[right] - u[first], v[right] - v[first], u[below] - u[first], v[below] - v[first]) : levels[first];
     }
 }
 
 void cube_levels_of(const Texture& texture, const float* x, const float* y, const float* z, float* levels, unsigned lanes) {
     for (unsigned n = 0; n < lanes; n++) {
-        const unsigned right = n | 1, left = n & ~1u, below = n | kBelow, above = n & ~kBelow;
-        const float d[3] = {x[n], y[n], z[n]}, across[3] = {x[right] - x[left], y[right] - y[left], z[right] - z[left]},
-                    down[3] = {x[below] - x[above], y[below] - y[above], z[below] - z[above]};
-        levels[n] = texture.cube_level(d, across, down);
+        const unsigned first = n & ~(1u | kBelow), right = first | 1, below = first | kBelow;
+        levels[n] = n == first ? texture.cube_level_between({x[first], y[first], z[first]}, {x[right], y[right], z[right]}, {x[below], y[below], z[below]}) : levels[first];
     }
 }
 
@@ -436,6 +447,8 @@ void UsseMachine::texture(const UsseInstruction& op, const Texture& from) {
     if (from.asks_level()) {
         if (op.detail == Detail::Level) {
             load(op.source[2], op.from, 0, levels.data());
+            for (unsigned n = 0; n < lanes_; n++)
+                levels[n] = from.given_level(levels[n]);
         } else if (op.detail == Detail::Slopes) {
             // Two values across and two down; of a cube map three and three, each in four places.
             alignas(32) Values slope[2][4];
@@ -747,6 +760,17 @@ void UsseMachine::load_memory(const UsseInstruction& op) {
 
 namespace {
 float settled(float v) { return v == v ? v : std::bit_cast<float>(kNotANumber); }
+// 0 with its sign for what is smaller than a normal number.
+float flushed(float v) { return std::bit_cast<std::uint32_t>(v) & 0x7F80'0000 ? v : std::copysign(0.0f, v); }
+// 0 is above -0. If one is not a number it is the other, and b if both are none.
+float smaller_of(float a, float b) {
+    a = flushed(a), b = flushed(b);
+    return a != a ? b : b != b ? a : a == b ? (std::signbit(a) ? a : b) : a < b ? a : b;
+}
+float larger_of(float a, float b) {
+    a = flushed(a), b = flushed(b);
+    return a != a ? b : b != b ? a : a == b ? (std::signbit(a) ? b : a) : a > b ? a : b;
+}
 }  // namespace
 
 // What works on floats: gives its results, and does not store them yet.
@@ -792,33 +816,35 @@ void UsseMachine::compute(const UsseInstruction& op) {
         case Operation::Fraction:
             operand(1, b);
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(a[n] - std::floor(b[n]));
+                out[n] = settled(a[n] - std::floor(flushed(b[n])));
             break;
         case Operation::Min:
             operand(1, b);
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = a[n] < b[n] ? a[n] : b[n];
+                out[n] = smaller_of(a[n], b[n]);
             break;
         case Operation::Max:
             operand(1, b);
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = a[n] > b[n] ? a[n] : b[n];
+                out[n] = larger_of(a[n], b[n]);
             break;
-        case Operation::SlopeX:  // between the pixels of each group of 2 x 2
-            for (unsigned n = 0; n < lanes; n++)
-                out[n] = neighbours_ ? settled(a[n | 1] - a[n & ~1u]) : 0.0f;
+        case Operation::SlopeX:  // one for each group of 2 x 2 pixels: of its upper line, of its left column
+        case Operation::SlopeY: {
+            // Of what is no pixels, four that follow each other are a group.
+            const unsigned across = 1, down = neighbours_ ? kBelow : 2, step = op.operation == Operation::SlopeX ? across : down;
+            for (unsigned n = 0; n < lanes; n++) {
+                const unsigned first = n & ~(across | down);
+                out[n] = first + step < lanes_ ? settled(a[first + step] - a[first]) : 0.0f;
+            }
             break;
-        case Operation::SlopeY:
-            for (unsigned n = 0; n < lanes; n++)
-                out[n] = neighbours_ ? settled(a[n | kBelow] - a[n & ~kBelow]) : 0.0f;
-            break;
+        }
         case Operation::Reciprocal:
             for (unsigned n = 0; n < lanes; n++)
                 out[n] = settled(1.0f / a[n]);
             break;
         case Operation::ReciprocalRoot:
             for (unsigned n = 0; n < lanes; n++)
-                out[n] = settled(1.0f / std::sqrt(a[n]));
+                out[n] = settled(1.0f / std::sqrt(flushed(a[n])));  // the library's, where it is not an instruction, sees what is smaller
             break;
         case Operation::Log2:
             for (unsigned n = 0; n < lanes; n++)
@@ -946,6 +972,7 @@ void UsseMachine::run_apart(const UsseProgram& program, const std::vector<const 
 
 void UsseMachine::run(const UsseProgram& program, Uniforms& secondary, const std::vector<const Texture*>& textures, unsigned lanes, GpuView* memory,
                       bool neighbours) {
+    const FlushDenormals flush;
     secondary_ = &secondary;
     memory_ = memory;
     lanes_ = lanes;

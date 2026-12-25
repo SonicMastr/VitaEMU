@@ -24,6 +24,21 @@ namespace vitaemu {
 bool eights();
 void allow_eights(bool allowed);  // for tests, while nothing is drawn
 
+// While there is one, floats that are smaller than a normal number are 0, given or taken: that is
+// how the shader processor works with them.
+class FlushDenormals {
+public:
+#if VITAEMU_EIGHTS
+    FlushDenormals() : before_(_mm_getcsr()) { _mm_setcsr(before_ | 0x8040); }
+    ~FlushDenormals() { _mm_setcsr(before_); }
+    FlushDenormals(const FlushDenormals&) = delete;
+    FlushDenormals& operator=(const FlushDenormals&) = delete;
+
+private:
+    unsigned before_;
+#endif
+};
+
 // The pixels of a tile are done in groups of up to four pieces of 8 x 2. A piece has 16 lanes:
 // its upper line, then its lower one.
 inline constexpr unsigned kPiece = 16, kBelow = 8;
@@ -76,7 +91,7 @@ void place_colour(std::uint32_t* to, std::uint32_t colour, std::uint32_t bits);
 // A bit for each pixel of two rows of 32 that is not the same in both.
 std::uint32_t unlike(const std::uint32_t* a, const std::uint32_t* b);
 
-// The mean of four samples of each pixel of a row of 32, byte by byte, into the first.
+// The mean of four samples of each pixel of a row of 32, byte by byte and cut off, into the first.
 void mean_of_bytes(std::uint32_t* a, const std::uint32_t* b, const std::uint32_t* c, const std::uint32_t* d);
 
 namespace lanes {
@@ -89,6 +104,22 @@ inline constexpr float kInfinite = std::numeric_limits<float>::infinity();
 inline constexpr float kMostExp2 = 129.0f, kLeastExp2 = -152.0f;  // from here on it is infinite, or 0
 
 #if VITAEMU_EIGHTS
+// What to_shader_half gives (usse.h).
+VITAEMU_AVX2 VITAEMU_ALWAYS __m128i shader_halves(__m256 v) {
+    __m128i out = _mm256_cvtps_ph(v, 0);
+    const __m128i most = _mm_set1_epi16(0x7C00), odd = _mm_cmpeq_epi16(_mm_and_si128(out, most), most);
+    if (!_mm_testz_si128(odd, odd)) [[unlikely]] {
+        const auto narrow = [](__m256 mask) VITAEMU_AVX2 {
+            const __m256i words = _mm256_castps_si256(mask);
+            return _mm_packs_epi32(_mm256_castsi256_si128(words), _mm256_extracti128_si256(words, 1));
+        };
+        const __m256 size = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), v);
+        const __m128i finite = narrow(_mm256_cmp_ps(size, _mm256_set1_ps(kInfinite), _CMP_LT_OQ)), none = narrow(_mm256_cmp_ps(v, v, _CMP_UNORD_Q));
+        out = _mm_add_epi16(out, _mm_and_si128(odd, finite));  // one less
+        out = _mm_or_si128(out, _mm_srli_epi16(none, 1));
+    }
+    return out;
+}
 // The same steps as in log2_of and exp2_of. What is not a number comes out as one that is not.
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256 log2_eights(__m256 v) {
     const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f);

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <thread>
@@ -32,9 +33,10 @@ constexpr unsigned kDiscard = 2, kMaskUpdate = 3, kDepthReplace = 5;  // pass ty
 // Of the tiler's word about hidden surfaces.
 constexpr std::uint32_t kStencilTest = 0x100, kTwoSided = 0x800, kVisibility = 0x4000, kLines = 0x38000, kSetVisible = 0x4'0000,
                         kDepthStays = 0x10'0000, kNoShader = 0x20'0000;
-// Of the same word, for lines: the polygon mode that a line list has, whether its last pixel is
-// filled as well, and where the width less one starts.
-constexpr std::uint32_t kAsLines = 0x8000, kLastPixel = 0x8'0000;
+// Of the same word: the polygon modes that lines, points and triangles as their sides or corners
+// have, whether the last pixel of a line is filled as well, and where the width less one starts.
+// Points have three modes, by what tells the place in them: it goes up, is always 0, or goes down.
+constexpr std::uint32_t kAsLines = 0x8000, kPlaceUp = 0x1'0000, kAsPoints = 0x1'8000, kPlaceDown = 0x2'0000, kSidesAsLines = 0x2'8000, kCornersAsPoints = 0x3'0000, kLastPixel = 0x8'0000;
 constexpr unsigned kWidthAt = 28;
 constexpr std::uint32_t kUnnamedFront = 0x400;      // a bit of it that nothing sets
 constexpr std::uint32_t kBiasKnown = 0x03FF'0FFF;   // of the bias word: an index, then units and slope
@@ -58,7 +60,9 @@ constexpr struct {
 
 constexpr unsigned kLanes = UsseMachine::kLanes, kTile = Renderer::kTile;
 constexpr int kFine = 16;             // steps of a pixel that a corner is moved to
+constexpr int kInPoint = 64;          // as a vertex's value: across the point that the pixel is in, and one more down it
 constexpr float kGuard = 8192.0f;     // corners further out than this are cut off first
+constexpr float kMostPoint = 511.0f;  // the widest point that there is said to be
 
 std::string hex(std::uint32_t v) {
     char text[16];
@@ -73,7 +77,7 @@ std::uint32_t counter_of(std::uint32_t front, std::uint32_t bias) { return (fron
 // What a draw's pixels need, all of it the same for each of them.
 struct Renderer::Shading {
     struct Input {
-        int value = -1;             // where among a vertex's floats it starts, or -1; 0 is the pixel's place on the screen
+        int value = -1;             // where among a vertex's floats it starts, or -1; 0 is the pixel's place on the screen, kInPoint that in a point
         unsigned channels = 0;      // that are wanted of it
         unsigned given = 0;         // that there are
         UsseFormat format = UsseFormat::F32;  // and how: bytes, 16-bit or 32-bit floats
@@ -93,6 +97,7 @@ struct Renderer::Shading {
     bool reads_memory = false;
     std::shared_ptr<const UsseProgram> program;
     std::uint64_t number = 0;   // of the program with these uniforms
+    bool sprites = false;       // one of the inputs is the place in a point
     bool own = false;           // one of the inputs is
     bool as_it_was = false;     // and is all that comes out: the program changes nothing
     bool pieces = false;        // its pixels look at their neighbours (after the textures are there)
@@ -110,16 +115,24 @@ struct Renderer::Triangle {
     int left, top, right, bottom;   // pixels, the last ones included
     float x0, y0;                   // where the planes start
     bool flat;                      // the same w everywhere
-    std::uint8_t turned;            // the ends of a line that runs back: 1 those that stand, 2 those that lie
+    // A line has two sides: from the first corner to the second, and beside it one through the
+    // third that runs back. It has the samples between those from the first corner's column on,
+    // or its line if it is one that stands, up to that of the second, which has none.
+    enum Kind : std::uint8_t { Filled, Lying, Standing } kind;
+    std::pair<int, int> ends(int sample) const {  // the first and the last pixel along it that have their sample there
+        const int* const at = kind == Standing ? y : x;
+        return {(at[0] - sample + kFine - 1) >> 4, (at[1] - sample - 1) >> 4};
+    }
     float w[3], z[3];               // 1 / w and z: at the start, and per pixel across and down
     std::size_t values;             // in the picture's: the same three for whatever is interpolated, over w
-    unsigned held;                  // how many those are in all
+    unsigned held;                  // how many those are in all; the last six of a point tell the place in it, if anything asks
 };
 
 struct Renderer::Picture {
     unsigned width, height;
-    unsigned pixel = 4;             // bytes of one
-    unsigned samples = 1;           // of a pixel; memory gets their mean
+    unsigned words = 1;             // of the output registers that make one pixel
+    unsigned samples = 1;           // of a pixel
+    bool every = false;             // memory gets all of those, not their mean
     // How much finer than the pixels the samples lie
     unsigned fine_x() const { return samples == 4 ? 2 : 1; }
     unsigned fine_y() const { return samples > 1 ? 2 : 1; }
@@ -407,36 +420,40 @@ void Renderer::geometry(Addr directory, const Command& command, const CodeBases&
 }
 
 void Renderer::draw(GpuView& memory, const CodeBases& bases, Target& target, const std::array<std::uint32_t, 6>& words) {
-    enum Shape { Triangles = 0, Lines = 1, Strip = 3, Fan = 4 };
+    enum Shape { Triangles = 0, Lines = 1, Points = 2, Strip = 3, Fan = 4 };
     const unsigned shape = words[0] >> 26 & 15, count = words[0] & 0x3F'FFFF;
     const State& state = target.state;
     // The same few indices again and again: a copy of the shape each time
     const unsigned each = words[3] ? words[3] : count;
-    if ((shape != Triangles && shape != Lines && shape != Strip && shape != Fan) || (words[2] & 0x0EFF'FFFF))
+    if (shape > Fan || (words[2] & 0x0EFF'FFFF))
         throw GpuUnknown("a primitive " + hex(words[0]) + " " + hex(words[2]) + " " + hex(words[3]));
     // A point's size comes last, and only points have a use for it.
-    const bool sized = (state.outputs & 0x100) && !state.coordinates;
+    const bool sized = state.outputs & 0x100;
     const bool two_sided = state.front & kTwoSided;
-    // A line list has the polygon mode Line and nothing else has it: the other modes draw
-    // triangles as lines or points. Of lines no side, depth bias or filled last pixel is known.
-    const std::uint32_t mode = shape == Lines ? kAsLines : 0;
-    if ((state.front & (kLines | kUnnamedFront)) != mode ||
-        (shape == Lines && (two_sided || (state.front & kLastPixel) || (state.bias & 0x03FF'0000))) ||
-        (two_sided && (state.back[0] & (kLines | kUnnamedFront))) ||
-        (state.outputs & (kNoOutputs | (sized ? 0x2FF : 0x3FF))) || (state.cull & ~kCullKnown) || (state.bias & ~kBiasKnown) ||
+    // Lines and points have polygon modes of their own, triangles are filled or drawn as lines or
+    // points by others.
+    const auto fits = [&](std::uint32_t front) {
+        const std::uint32_t mode = front & kLines;
+        return !(front & kUnnamedFront) && (shape == Lines ? mode == kAsLines : shape == Points ? mode == kAsPoints || mode == kPlaceUp || mode == kPlaceDown : !mode || mode == kSidesAsLines || mode == kCornersAsPoints);
+    };
+    const bool any_side = shape == Lines || shape == Points;  // which have none, whatever the state says
+    if (!fits(state.front) || (two_sided && !any_side && !fits(state.back[0])) || (shape == Points && !sized) ||
+        (state.outputs & (kNoOutputs | 0x2FF)) || (state.cull & ~kCullKnown) || (state.bias & ~kBiasKnown) ||
         (two_sided && (state.back[1] & ~kBiasKnown)))
         throw GpuUnknown("a primitive with " + hex(state.front) + ", " + hex(state.bias) + ", " + hex(state.outputs) + " and " + hex(state.cull));
 
     Draw& draw = target.draws.emplace_back();
     draw.state = state;
-    draw.lines = shape == Lines;
-    draw.stride = 4 + (state.outputs & 0x800 ? 4 : 0) + (state.outputs & 0x400 ? 4 : 0) + (sized ? 1 : 0);
+    draw.ends = shape == Lines ? 2 : shape == Points ? 1 : 3;
+    draw.stride = 4 + (state.outputs & 0x800 ? 4 : 0) + (state.outputs & 0x400 ? 4 : 0);
     std::vector<unsigned> halves;  // the values that are kept as 16-bit floats
     for (unsigned n = 0; n < 10; n++)
         if (const unsigned kind = state.coordinates >> (3 * n) & 7)
             for (const unsigned end = draw.stride + coordinate_values(kind); draw.stride < end; draw.stride++)
                 if (state.halves >> n & 1)
                     halves.push_back(draw.stride);
+    draw.size_at = draw.stride;
+    draw.stride += sized ? 1 : 0;
     if (draw.stride > state.outputs >> 24)
         throw GpuUnknown("a vertex of " + std::to_string(state.outputs >> 24) + " values that should be " + std::to_string(draw.stride));
 
@@ -522,15 +539,17 @@ void Renderer::draw(GpuView& memory, const CodeBases& bases, Target& target, con
             group(0, n);
 
     for (unsigned first = 0; first < count; first += each)  // each copy is a shape of its own
-        if (shape == Lines) {
+        if (shape == Points) {
+            draw.corners.insert(draw.corners.end(), order.begin() + first, order.begin() + first + std::min(each, count - first));
+        } else if (shape == Lines) {
             for (unsigned n = 0; n + 1 < std::min(each, count - first); n += 2)
-                draw.triangles.insert(draw.triangles.end(), {order[first + n], order[first + n + 1]});
+                draw.corners.insert(draw.corners.end(), {order[first + n], order[first + n + 1]});
         } else {
             for (unsigned n = 0; n + 2 < std::min(each, count - first); n += shape == Triangles ? 3 : 1) {
                 const unsigned turned = shape == Strip && (n & 1);  // every second one of a strip runs the other way
-                draw.triangles.push_back(order[first + (shape == Fan ? 0 : n + turned)]);
-                draw.triangles.push_back(order[first + (shape == Fan ? n + 1 : n + 1 - turned)]);
-                draw.triangles.push_back(order[first + n + 2]);
+                draw.corners.push_back(order[first + (shape == Fan ? 0 : n + turned)]);
+                draw.corners.push_back(order[first + (shape == Fan ? n + 1 : n + 1 - turned)]);
+                draw.corners.push_back(order[first + n + 2]);
             }
         }
 }
@@ -590,8 +609,12 @@ Renderer::Shading Renderer::shading(GpuView& memory, const CodeBases& bases, con
             const bool iterated = value != 15, colour = value == 0xA || value == 0xB;
             // How the texture's coordinates are taken: 1 as they are, 2 divided by the fourth, 3 as a direction.
             const std::uint32_t taken = it >> 8 & 3;
-            if (input.textured != (sampled != 15) || (it & 0x4F0) || input.textured != (taken != 0) || (iterated ? (top & 0xCD2F) != 0x0C00 : top != 0))
+            // Instead of the first texture coordinates of the vertices the place in a point
+            const bool value_in_point = top & 0x4000, texel_in_point = it & 0x400;
+            if (input.textured != (sampled != 15) || (it & 0xF0) || input.textured != (taken != 0) || (iterated ? (top & 0x8D2F) != 0x0C00 : top != 0) ||
+                (value_in_point && (value || (it >> 22 & 3) > 1)) || (texel_in_point && (sampled || taken != 1)))
                 throw GpuUnknown("an interpolation " + hex(it));
+            out.sprites |= value_in_point || texel_in_point;
             if (iterated) {
                 i.channels = (it >> 22 & 3) + 1;
                 const std::uint32_t how = top >> 4 & 0x301;
@@ -608,6 +631,9 @@ Renderer::Shading Renderer::shading(GpuView& memory, const CodeBases& bases, con
                         throw GpuUnknown("the depth of a pixel for its program");
                     i.value = 0;
                     i.given = 2;
+                } else if (value_in_point) {
+                    i.value = kInPoint;
+                    i.given = 2;
                 } else {
                     varying(value, i.value, i.given);
                 }
@@ -616,8 +642,11 @@ Renderer::Shading Renderer::shading(GpuView& memory, const CodeBases& bases, con
                     throw GpuUnknown("an interpolation " + hex(it) + " for " + std::to_string(input.value_registers) + " registers");
             }
             if (input.textured) {
-                unsigned given = 0;
-                varying(sampled, i.place, given);
+                unsigned given = 2;
+                if (texel_in_point)
+                    i.place = kInPoint;
+                else
+                    varying(sampled, i.place, given);
                 i.cube = taken == 3;
                 i.divisor = taken == 2 ? 3 : 0;
                 if ((taken == 2 && given != 4) || (taken == 3 && given < 3))
@@ -661,31 +690,28 @@ Renderer::Shading Renderer::shading(GpuView& memory, const CodeBases& bases, con
     return out;
 }
 
-void Renderer::set_up(const Draw& draw, unsigned number, float depth_step, Picture& picture) {
+void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
     // Corners on the screen, still times w; what lies behind the eye or far outside is cut off.
     const State& state = draw.state;
-    const unsigned stride = draw.stride;
+    const unsigned stride = draw.stride, kept = stride + 1;  // behind the values: z as the vertex had it
     const auto& vp = state.viewport;
     std::vector<float>& places = corners_;  // where all the corners are that there have been
     std::vector<std::size_t>& corners = corners_left_;
-    const unsigned ends = draw.lines ? 2 : 3;
-    places.resize(std::size_t{stride} * ends);
-    corners.assign({0, stride});
-    if (!draw.lines)
-        corners.push_back(std::size_t{stride} * 2);
+    places.resize(std::size_t{kept} * draw.ends);
     const bool placed = state.cull & kNoViewport;
-    for (unsigned n = 0; n < ends; n++) {
-        const float* const v = &draw.vertices[std::size_t{draw.triangles[ends * number + n]} * stride];
-        float* const c = &places[std::size_t{n} * stride];
+    for (unsigned n = 0; n < draw.ends; n++) {
+        const float* const v = &draw.vertices[std::size_t{draw.corners[draw.ends * number + n]} * stride];
+        float* const c = &places[std::size_t{n} * kept];
         std::copy_n(v, stride, c);
-        c[0] = v[0] * vp[1] + v[3] * vp[0];
-        c[1] = v[1] * vp[3] + v[3] * vp[2];
-        c[2] = v[2] * vp[5] + v[3] * vp[4];
+        c[stride] = v[2];
         if (placed) {
-            // Whether it is divided by w first is not known; with a w of 1 it makes no difference.
-            if (v[3] != 1.0f || !(v[0] >= -1024 && v[0] <= 7167 && v[1] >= -1024 && v[1] <= 7167))
-                throw GpuUnknown("a vertex on the screen already, outside the guard band or with a w that is not 1");
-            c[0] = v[0], c[1] = v[1], c[2] = v[2];
+            // They are not divided by w, which is what the values are to be multiplied by.
+            if (!(v[3] > 0) || !(v[0] >= -1024 && v[0] <= 7167 && v[1] >= -1024 && v[1] <= 7167))
+                throw GpuUnknown("a vertex on the screen already, outside the guard band or with a w that is not above 0");
+        } else {
+            c[0] = v[0] * vp[1] + v[3] * vp[0];
+            c[1] = v[1] * vp[3] + v[3] * vp[2];
+            c[2] = v[2] * vp[5] + v[3] * vp[4];
         }
         for (unsigned k = 0; k < 4; k++)
             if (!std::isfinite(c[k]))
@@ -695,83 +721,100 @@ void Renderer::set_up(const Draw& draw, unsigned number, float depth_step, Pictu
     const auto cut_if = [&](auto&& inside) {
         if (std::none_of(corners.begin(), corners.end(), [&](std::size_t c) { return inside(&places[c]) < 0; }))
             return;
-        std::vector<std::size_t>& kept = corners_kept_;
-        kept.clear();
+        std::vector<std::size_t>& left = corners_kept_;
+        left.clear();
         for (std::size_t n = 0; n < corners.size(); n++) {
             const std::size_t a = corners[n], b = corners[(n + 1) % corners.size()];
             const float da = inside(&places[a]), db = inside(&places[b]);
             if (da >= 0)
-                kept.push_back(a);
-            if ((da >= 0) != (db >= 0) && !(draw.lines && n)) {  // a line does not come back
+                left.push_back(a);
+            if ((da >= 0) != (db >= 0) && (corners.size() > 2 || !n)) {  // a line does not come back
                 const std::size_t c = places.size();
-                kept.push_back(c);
-                places.resize(c + stride);
+                left.push_back(c);
+                places.resize(c + kept);
                 const float t = da / (da - db);
-                for (unsigned k = 0; k < stride; k++)
+                for (unsigned k = 0; k < kept; k++)
                     places[c + k] = places[a + k] + (places[b + k] - places[a + k]) * t;
             }
         }
-        corners.swap(kept);
+        corners.swap(left);
     };
-    if (!placed) {  // without the viewport nothing is clipped
+    // What is left of the shape between these of the vertices
+    const auto cut = [&](std::initializer_list<unsigned> vertices) {
+        corners.clear();
+        for (const unsigned n : vertices)
+            corners.push_back(std::size_t{n} * kept);
+        if (placed)  // without the viewport nothing is clipped
+            return;
         cut_if([&](const float* c) { return c[3] - least; });
+        cut_if([&](const float* c) { return c[3] - c[stride]; });
+        cut_if([&](const float* c) { return c[3] + c[stride]; });
         cut_if([&](const float* c) { return c[0] + kGuard * c[3]; });
         cut_if([&](const float* c) { return kGuard * c[3] - c[0]; });
         cut_if([&](const float* c) { return c[1] + kGuard * c[3]; });
         cut_if([&](const float* c) { return kGuard * c[3] - c[1]; });
-    }
+    };
 
-    const auto on_screen = [&](const float* c, unsigned axis) { return static_cast<int>(std::lround(c[axis] / c[3] * kFine)); };
-    // A triangle with these corners and, on the screen, at these places
-    const auto add = [&](std::array<const float*, 3> c, std::array<int, 3> x, std::array<int, 3> y, unsigned culled, std::uint8_t turned) {
+    const auto snapped = [](float at) { return static_cast<int>(std::floor(at * kFine + 0.5f)); };
+    const auto on_screen = [&](const float* c, unsigned axis) { return snapped(placed ? c[axis] : c[axis] / c[3]); };
+    struct Face {
+        std::uint32_t front, bias, stencil;
+    };
+    const Face front{state.front, state.bias, state.stencil}, back{state.back[0], state.back[1], state.back[2]};
+    // What changes evenly over the screen: from its values at three places, not on one line, the
+    // one at a fourth, and what it grows by to the right and down.
+    struct Even {
+        double x1, y1, x2, y2, twice, from_x, from_y;
+        Even(const std::array<int, 3>& x, const std::array<int, 3>& y, int at_x, int at_y)
+            : x1(static_cast<double>(x[1] - x[0]) / kFine), y1(static_cast<double>(y[1] - y[0]) / kFine), x2(static_cast<double>(x[2] - x[0]) / kFine),
+              y2(static_cast<double>(y[2] - y[0]) / kFine),
+              twice(static_cast<double>(std::int64_t{x[1] - x[0]} * (y[2] - y[0]) - std::int64_t{x[2] - x[0]} * (y[1] - y[0])) / (kFine * kFine)),
+              from_x(static_cast<double>(at_x - x[0]) / kFine), from_y(static_cast<double>(at_y - y[0]) / kFine) {}
+        void operator()(double a, double b, double d, float* to) const {
+            if (twice == 0) {  // on one line after all
+                std::fill_n(to, 3, std::numeric_limits<float>::quiet_NaN());
+                return;
+            }
+            const double right = ((b - a) * y2 - (d - a) * y1) / twice, down = ((d - a) * x1 - (b - a) * x2) / twice;
+            to[0] = static_cast<float>(a + right * from_x + down * from_y);
+            to[1] = static_cast<float>(right);
+            to[2] = static_cast<float>(down);
+        }
+    };
+    // Three corners and where on the screen they are, not on one line
+    struct Three {
+        std::array<const float*, 3> c;
+        std::array<int, 3> x, y;
+    };
+    // A shape that has the words of this face, its values from three corners and its depth from
+    // three
+    const auto shape_of = [&](const Face& face, const Three& corner, const Three& deep) {
+        const auto& [c, x, y] = corner;
         Triangle t{};
-        t.turned = turned;
-        const std::int64_t area = std::int64_t{x[1] - x[0]} * (y[2] - y[0]) - std::int64_t{x[2] - x[0]} * (y[1] - y[0]);
-        if (!area || (culled == 1 && area > 0) || (culled == 2 && area < 0))
-            return;
-        // Front faces are the ones that run against the clock.
-        const bool back = (state.front & kTwoSided) && area > 0;
-        const std::uint32_t bias = back ? state.back[1] : state.bias;
-        t.front = back ? state.back[0] : state.front;
-        t.stencil = back ? state.back[2] : state.stencil;
-        t.index = bias & 0xFFF;
-        if (area < 0) {
-            std::swap(x[1], x[2]);
-            std::swap(y[1], y[2]);
-            std::swap(c[1], c[2]);
-        }
-        for (unsigned n = 0; n < 3; n++) {
-            t.x[n] = x[n];
-            t.y[n] = y[n];
-        }
-        // (not with a list: for three values the library's vector code takes far longer)
-        const auto x_low = std::min(std::min(x[0], x[1]), x[2]), x_high = std::max(std::max(x[0], x[1]), x[2]);
-        const auto y_low = std::min(std::min(y[0], y[1]), y[2]), y_high = std::max(std::max(y[0], y[1]), y[2]);
-        t.left = std::max(x_low >> 4, 0);
-        t.top = std::max(y_low >> 4, 0);
-        t.right = x_high >> 4;
-        t.bottom = y_high >> 4;
+        t.front = face.front;
+        t.stencil = face.stencil;
+        t.index = face.bias & 0xFFF;
         t.x0 = static_cast<float>(x[0]) / kFine;
         t.y0 = static_cast<float>(y[0]) / kFine;
-        const double twice = static_cast<double>(std::abs(area)) / (kFine * kFine);
-        const double x1 = static_cast<double>(x[1] - x[0]) / kFine, y1 = static_cast<double>(y[1] - y[0]) / kFine;
-        const double x2 = static_cast<double>(x[2] - x[0]) / kFine, y2 = static_cast<double>(y[2] - y[0]) / kFine;
-        const auto plane = [&](double a, double b, double d, float* to) {
-            to[0] = static_cast<float>(a);
-            to[1] = static_cast<float>(((b - a) * y2 - (d - a) * y1) / twice);
-            to[2] = static_cast<float>(((d - a) * x1 - (b - a) * x2) / twice);
-        };
-        double over[3];
-        for (unsigned n = 0; n < 3; n++)
-            over[n] = 1.0 / c[n][3];
+        const Even plane(x, y, x[0], y[0]);
+        // A bias: so many of the least steps of each corner's own depth, and so much of the slopes.
+        const auto signed_five = [](std::uint32_t v) { return static_cast<int>(v & 31) - static_cast<int>(v & 16) * 2; };
+        const int units = signed_five(face.bias >> 16), slopes = signed_five(face.bias >> 21);
+        double over[3], z[3];
+        for (unsigned n = 0; n < 3; n++) {
+            over[n] = placed ? c[n][3] : 1.0 / c[n][3];
+            z[n] = placed ? deep.c[n][2] : deep.c[n][2] * (1.0 / deep.c[n][3]);
+            if (units)
+                z[n] += units * static_cast<double>(std::bit_cast<float>(std::bit_cast<std::uint32_t>(static_cast<float>(z[n])) & 0x7F80'0000)) / (1 << 23);
+            z[n] = std::max(z[n], 0.0);
+        }
         plane(over[0], over[1], over[2], t.w);
-        plane(c[0][2] * over[0], c[1][2] * over[1], c[2][2] * over[2], t.z);
-        // A bias: so many of the least steps of depth, and so much of the steeper slope.
-        const auto signed_five = [](std::uint32_t v) { return static_cast<float>(static_cast<int>(v & 31) - static_cast<int>(v & 16) * 2); };
-        t.z[0] += signed_five(bias >> 16) * depth_step + signed_five(bias >> 21) * std::max(std::abs(t.z[1]), std::abs(t.z[2]));
+        Even(deep.x, deep.y, x[0], y[0])(z[0], z[1], z[2], t.z);
+        if (slopes)
+            t.z[0] += static_cast<float>(slopes) * (std::abs(t.z[1]) + std::abs(t.z[2]));
         t.flat = c[0][3] == c[1][3] && c[0][3] == c[2][3];
         t.values = picture.values.size();
-        t.held = (stride - 4) * 3;
+        t.held = (stride - 4) * 3 + (draw.sprites ? 6 : 0);
         picture.values.resize(t.values + t.held);
         float* const values = picture.values.data() + t.values;
         for (unsigned k = 4; k < stride; k++) {
@@ -780,29 +823,156 @@ void Renderer::set_up(const Draw& draw, unsigned number, float depth_step, Pictu
             else
                 plane(c[0][k] * over[0], c[1][k] * over[1], c[2][k] * over[2], &values[(k - 4) * 3]);
         }
+        return t;
+    };
+    // A triangle, whose corners run with the clock. The values may be those of another one.
+    const auto fill = [&](const Face& face, const Three& corner, const Three* values) {
+        Triangle t = shape_of(face, values ? *values : corner, corner);
+        const auto& [c, x, y] = corner;
+        for (unsigned n = 0; n < 3; n++) {
+            t.x[n] = x[n];
+            t.y[n] = y[n];
+        }
+        // (not with a list: for three values the library's vector code takes far longer)
+        t.left = std::max(std::min(std::min(x[0], x[1]), x[2]) >> 4, 0);
+        t.top = std::max(std::min(std::min(y[0], y[1]), y[2]) >> 4, 0);
+        t.right = std::max(std::max(x[0], x[1]), x[2]) >> 4;
+        t.bottom = std::max(std::max(y[0], y[1]), y[2]) >> 4;
         picture.triangles.push_back(t);
     };
-
-    if (draw.lines) {
-        // Two triangles: so many pixels as the line is wide, across the longer of its ways, with
-        // the values of each end all across it. No side of them is culled.
-        if (corners.size() != 2)
+    // A line: across the longer of its ways so many pixels as it is wide, with the same values.
+    const auto line = [&](const Face& face, const float* from, const float* to, const Three* values) {
+        const std::array<int, 2> a{on_screen(from, 0), on_screen(from, 1)}, b{on_screen(to, 0), on_screen(to, 1)};
+        if (a == b)
             return;
-        const float* const a = &places[corners[0]];
-        const float* const b = &places[corners[1]];
-        const int ax = on_screen(a, 0), ay = on_screen(a, 1), bx = on_screen(b, 0), by = on_screen(b, 1);
-        const bool steep = std::abs(by - ay) > std::abs(bx - ax);
-        const int half = static_cast<int>((state.front >> kWidthAt) + 1) * (kFine / 2);
-        const int dx = steep ? half : 0, dy = steep ? 0 : half;
-        // The pixel at the second end is not filled, also when the line runs left or up
-        const std::uint8_t turned = steep ? (by < ay ? 2 : 0) : (bx < ax ? 1 : 0);
-        add({a, b, b}, {ax - dx, bx - dx, bx + dx}, {ay - dy, by - dy, by + dy}, 0, turned);
-        add({a, b, a}, {ax - dx, bx + dx, ax + dx}, {ay - dy, by + dy, ay + dy}, 0, turned);
+        const unsigned along = std::abs(b[0] - a[0]) >= std::abs(b[1] - a[1]) ? 0 : 1, across = 1 - along;
+        const bool fills = face.front & kLastPixel, up = b[along] > a[along];
+        const int way = up ? 1 : -1;
+        // Whether an end is in the diamond round the middle of a pixel, its corners with it:
+        // of the pixel whose middle is at the end or was passed last, or is the next to be
+        const auto in = [&](const std::array<int, 2>& end, bool next) {
+            const int n = up == next ? (end[along] + kFine / 2 - 1) >> 4 : (end[along] - kFine / 2) >> 4;
+            const int e = end[along] - n * kFine - kFine / 2, c = (end[across] & (kFine - 1)) - kFine / 2;
+            return std::abs(e) + std::abs(c) < kFine / 2 || (std::abs(e) == kFine / 2 && !c) || !e;
+        };
+        // It is drawn from the pixel in whose diamond it begins up to that in whose diamond it
+        // ends, which is left out unless the state says otherwise. For that its ends are half a
+        // pixel further back or on, and then it has the pixels whose middle it passes, with one
+        // at its lower end but not one at its upper.
+        std::array<int, 2> begin = a, end = b;
+        const std::int64_t length = std::abs(b[along] - a[along]), rise = std::int64_t{b[across] - a[across]} * kFine / 2;
+        const auto move = [&](std::array<int, 2>& place, int sign) {
+            const std::int64_t twice = 2 * sign * rise + length, whole = twice / (2 * length);  // the nearest step
+            place[along] += sign * way * kFine / 2;
+            place[across] += static_cast<int>(whole - (twice < whole * 2 * length));
+        };
+        if (in(a, false))
+            move(begin, -1);
+        if (in(b, fills))
+            move(end, fills ? 1 : -1);
+        // The values are those of the ends, and of a place beside the first with the same. The
+        // depth is the same way between the moved ones.
+        Three own{{from, to, from}, {a[0], b[0], a[0]}, {a[1], b[1], a[1]}}, deep{own.c, {begin[0], end[0], begin[0]}, {begin[1], end[1], begin[1]}};
+        (along ? own.x : own.y)[2] += kFine;
+        (along ? deep.x : deep.y)[2] += kFine;
+        Triangle t = shape_of(face, values ? *values : own, deep);
+        t.kind = along ? Triangle::Standing : Triangle::Lying;
+        // Its two sides, with the clock: the upper one to the right, or the right one down
+        const std::array<int, 2>&low = up ? begin : end, &high = up ? end : begin;
+        const int half = static_cast<int>((face.front >> kWidthAt) + 1) * (kFine / 2), side = along ? half : -half;
+        (along ? t.y : t.x)[0] = low[along], (along ? t.y : t.x)[1] = high[along], (along ? t.y : t.x)[2] = low[along];
+        (along ? t.x : t.y)[0] = low[across] + side, (along ? t.x : t.y)[1] = high[across] + side, (along ? t.x : t.y)[2] = low[across] - side;
+        bool any = false;
+        for (unsigned k = 0; k < picture.samples; k++) {
+            const auto [first, last] = t.ends((along ? picture.sample_y : picture.sample_x)[k]);
+            any |= first <= last;
+        }
+        if (!any)
+            return;
+        (along ? t.top : t.left) = std::max(low[along] >> 4, 0);
+        (along ? t.bottom : t.right) = high[along] >> 4;
+        (along ? t.left : t.top) = std::max((std::min(low[across], high[across]) - half) >> 4, 0);
+        (along ? t.right : t.bottom) = (std::max(low[across], high[across]) + half) >> 4;
+        picture.triangles.push_back(t);
+    };
+    // A square round a corner
+    const auto point = [&](const Face& face, const float* c, float size, const Three* values) {
+        const float x = placed ? c[0] : c[0] / c[3], y = placed ? c[1] : c[1] / c[3];
+        const int left = snapped(x - size / 2), right = snapped(x + size / 2), top = snapped(y - size / 2), bottom = snapped(y + size / 2);
+        if (left >= right || top >= bottom)
+            return;
+        fill(face, {{c, c, c}, {left, right, left}, {top, top, bottom}}, values);
+        fill(face, {{c, c, c}, {right, right, left}, {top, bottom, bottom}}, values);
+        const std::uint32_t mode = face.front & kLines;
+        for (std::size_t k = picture.triangles.size() - 2; k < picture.triangles.size() && draw.sprites; k++) {
+            // From 0 at the left to 1 at the right side, and from 0 at the upper one to 1 or back
+            const Triangle& t = picture.triangles[k];
+            float* const place = picture.values.data() + t.values + t.held - 6;
+            const float over = static_cast<float>(kFine) / static_cast<float>(right - left), below = static_cast<float>(kFine) / static_cast<float>(bottom - top);
+            const float from_left = (t.x0 - static_cast<float>(left) / kFine) * over, from_top = (t.y0 - static_cast<float>(top) / kFine) * below;
+            if (mode == kPlaceUp)
+                std::ranges::copy(std::array{from_left, over, 0.0f, 1.0f - from_top, 0.0f, -below}, place);
+            else if (mode == kPlaceDown)
+                std::ranges::copy(std::array{from_left, over, 0.0f, from_top, 0.0f, below}, place);
+            else
+                std::fill_n(place, 6, 0.0f);
+        }
+    };
+
+    if (draw.ends < 3) {  // lines and points are always seen from the front
+        if (draw.ends == 2)
+            cut({0, 1});
+        else
+            cut({0});
+        if (corners.size() != draw.ends)
+            return;
+        if (draw.ends == 2)
+            return line(front, &places[corners[0]], &places[corners[1]], nullptr);
+        const float size = places[corners[0] + draw.size_at];
+        if (size <= kMostPoint)
+            point(front, &places[corners[0]], std::max(size, 1.0f), nullptr);
+        else
+            throw GpuUnknown("a point that is " + std::to_string(size) + " pixels wide");
         return;
     }
+    cut({0, 1, 2});
     for (std::size_t fan = 1; fan + 1 < corners.size(); fan++) {
         const float *a = &places[corners[0]], *b = &places[corners[fan]], *c = &places[corners[fan + 1]];
-        add({a, b, c}, {on_screen(a, 0), on_screen(b, 0), on_screen(c, 0)}, {on_screen(a, 1), on_screen(b, 1), on_screen(c, 1)}, state.cull & 3, 0);
+        const std::array<int, 3> x{on_screen(a, 0), on_screen(b, 0), on_screen(c, 0)}, y{on_screen(a, 1), on_screen(b, 1), on_screen(c, 1)};
+        const std::int64_t area = std::int64_t{x[1] - x[0]} * (y[2] - y[0]) - std::int64_t{x[2] - x[0]} * (y[1] - y[0]);
+        // Front faces are the ones that run with the clock on the screen. Whatever way they are drawn
+        // one side is culled, but none where the vertices are on the screen already.
+        const std::uint32_t culled = placed ? 0 : state.cull & 3;
+        if ((culled == 1 && area > 0) || (culled == 2 && area < 0))
+            continue;
+        const Face& face = (state.front & kTwoSided) && area < 0 ? back : front;
+        if (const std::uint32_t mode = face.front & kLines) {
+            // Its sides or its corners, in the way they go round, with the values that the triangle
+            // has there. One without an area has them too if its corners are three; its values are none.
+            const auto same = [&](unsigned m, unsigned n) { return x[m] == x[n] && y[m] == y[n]; };
+            if (same(0, 1) || same(1, 2) || same(2, 0))
+                continue;
+            std::vector<float>& held = values_from_;
+            held.assign(a, a + kept);
+            held.insert(held.end(), b, b + kept);
+            held.insert(held.end(), c, c + kept);
+            const Three values{{&held[0], &held[kept], &held[std::size_t{2} * kept]}, x, y};
+            for (unsigned n = 0; n < 3; n++) {
+                if (mode == kSidesAsLines)
+                    cut({n, (n + 1) % 3});
+                else
+                    cut({n});
+                if (mode == kSidesAsLines && corners.size() == 2)
+                    line(face, &places[corners[0]], &places[corners[1]], &values);
+                else if (mode == kCornersAsPoints && corners.size() == 1)
+                    point(face, &places[corners[0]], static_cast<float>((face.front >> kWidthAt) + 1), &values);
+            }
+            return;
+        }
+        if (area > 0)
+            fill(face, {{a, b, c}, x, y}, nullptr);
+        else if (area < 0)
+            fill(face, {{a, c, b}, {x[0], x[2], x[1]}, {y[0], y[2], y[1]}}, nullptr);
     }
 }
 
@@ -862,12 +1032,18 @@ void Renderer::scene(Addr directory, const Command& command, const CodeBases& ba
                 throw GpuUnknown("an instruction for the end of a tile: " + hex(high) + " " + hex(low));
             surface[n] = (low & 0x1F'FFFF) | (high >> 4 & 31) << 21 | (high >> 12 & 63) << 26;
         }
-        // It gives the mean of a pixel's samples; nobody has asked for the samples themselves.
-        if (memory.words<2>(at + 8) != std::array<std::uint32_t, 2>{picture.samples == 1 ? 0x0120'0082u : 0x0160'0082u, 0xFB24'0000})
-            throw GpuUnknown("how the program for the end of a tile ends");
-        picture.colour.set_up(memory, surface, picture.width, picture.height);
-        picture.pixel = picture.colour.bytes();
-        if (picture.samples > 1 && picture.colour.written() && !picture.colour.has_mean())
+        // The last one says how: the mean of the samples or all of them, dithered, with gamma.
+        const auto [low, high] = memory.words<2>(at + 8);
+        const std::uint32_t gamma = high >> 22 & 3;
+        const bool mean = low & 0x0040'0000, dither = low & 0x0200'0000;
+        if ((low & ~0x0240'0000u) != 0x0120'0082 || (high & ~0x00C0'0000u) != 0xFB24'0000 || gamma == 2 || (mean && picture.samples == 1))
+            throw GpuUnknown("how the program for the end of a tile ends: " + hex(high) + " " + hex(low));
+        picture.every = picture.samples > 1 && !mean;
+        const unsigned fine_x = picture.every ? picture.fine_x() : 1, fine_y = picture.every ? picture.fine_y() : 1;
+        picture.colour.set_up(memory, surface, gamma == 0 ? ColourPacking::Gamma::None : gamma == 1 ? ColourPacking::Gamma::First : ColourPacking::Gamma::Both, dither,
+                              picture.width * fine_x, picture.height * fine_y);
+        picture.words = picture.colour.registers();
+        if (mean && picture.colour.written() && picture.colour.channels() == Channels::Floats)
             throw GpuUnknown("the mean of samples of a picture of format " + hex(surface[0]));
     }
 
@@ -887,7 +1063,7 @@ void Renderer::scene(Addr directory, const Command& command, const CodeBases& ba
     for (std::size_t n = 0; n < job->draws.size(); n++) {
         const Draw& draw = job->draws[n];
         const State& state = draw.state;
-        if (state.clip[0] >> 30 == 1 || draw.triangles.empty())
+        if (state.clip[0] >> 30 == 1 || draw.corners.empty())
             continue;
         bool shades = false;
         const auto side = [&](std::uint32_t front, std::uint32_t bias) {
@@ -909,6 +1085,9 @@ void Renderer::scene(Addr directory, const Command& command, const CodeBases& ba
         try {
             job->shaded[n].shading = &picture.shadings.emplace_back(shading(memory, bases, state.shader, &state, job->later));
             picture.reads_memory |= job->shaded[n].shading->reads_memory;
+            job->draws[n].sprites = job->shaded[n].shading->sprites;
+            if (draw.sprites && draw.ends != 1)
+                throw GpuUnknown("a place in a point for what is none");
         } catch (...) {
             job->shaded[n].failure = std::current_exception();
         }
@@ -937,9 +1116,9 @@ void Renderer::prepare(Job& job) {
             throw GpuUnknown("a primitive that is clipped by " + hex(state.clip[0]));
         if (clip == 1)
             continue;  // to nothing
-        for (unsigned n = 0; n < draw.triangles.size() / (draw.lines ? 2 : 3); n++) {
+        for (unsigned n = 0; n < draw.corners.size() / draw.ends; n++) {
             const std::size_t first = picture.triangles.size();
-            set_up(draw, n, picture.surface.step(), picture);
+            set_up(draw, n, picture);
             for (std::size_t k = first; k < picture.triangles.size(); k++) {
                 Triangle& t = picture.triangles[k];
                 const std::uint32_t pass = t.front >> 25 & 7;
@@ -1000,10 +1179,10 @@ void Renderer::number_looks(Job& job) {
     };
     Picture& p = job.picture;
     p.number = looks_.now();
-    p.repeats = p.colour.written() && !p.surface.loads() && !p.surface.stores() && !p.reads_memory && !p.background.reads_memory;
+    p.repeats = p.colour.written() && !p.every && !p.surface.loads() && !p.surface.stores() && !p.reads_memory && !p.background.reads_memory;
     if (!p.repeats)
         return;
-    add(0, p.width, p.height, p.pixel, p.samples, std::bit_cast<std::uint32_t>(p.depth), p.stencil, p.mask, p.masked);
+    add(0, p.width, p.height, p.words, p.samples, std::bit_cast<std::uint32_t>(p.depth), p.stencil, p.mask, p.masked);
     for (unsigned n = 0; n < p.samples; n++)
         add(p.sample_x[n], p.sample_y[n]);
     p.look = look();
@@ -1201,7 +1380,7 @@ bool Renderer::Tile::describe(const Picture& picture, std::size_t tile) {
         if ((t.front & kVisibility) || key.size() > kMost)
             return false;
         add(t.shading->look, t.shading->look >> 32, t.front, t.stencil, t.x[0], t.y[0], t.x[1], t.y[1], t.x[2], t.y[2], t.left, t.top, t.right, t.bottom,
-            std::uint32_t{t.flat} << 8 | t.turned);
+            std::uint32_t{t.flat} << 8 | std::uint32_t{t.kind});
         add_bits(t.w, 3);
         add_bits(t.z, 3);
         add_bits(picture.values.data() + t.values, t.held);
@@ -1307,6 +1486,8 @@ void Renderer::Tile::run(const Shading& s, const Triangle* t, unsigned tile_x, u
         }
     }
     const auto interpolate = [&](int from, float* to) {
+        if (from >= kInPoint)
+            return vitaemu::interpolate(values + t->values + t->held - 6 + static_cast<std::size_t>(from - kInPoint) * 3, px, py, nullptr, to, lanes);
         if (from >= 4)
             return vitaemu::interpolate(values + t->values + static_cast<std::size_t>(from - 4) * 3, px, py, t->flat ? nullptr : w, to, lanes);
         alignas(32) float x[kLanes], y[kLanes];
@@ -1420,22 +1601,10 @@ std::uint8_t changed(std::uint32_t how, std::uint8_t kept, std::uint8_t referenc
         return static_cast<std::uint8_t>(kept - 1);
     }
 }
-
-// The mean of four samples of two 16-bit floats.
-std::uint32_t mean(const std::array<std::uint32_t, 4>& of) {
-    std::uint32_t out = 0;
-    for (unsigned c = 0; c < 2; c++) {
-        float sum = 0;
-        for (const std::uint32_t v : of)
-            sum += from_half(v >> (16 * c) & 0xFFFF);
-        out |= static_cast<std::uint32_t>(to_half(sum * 0.25f)) << (16 * c);
-    }
-    return out;
-}
 }  // namespace
 
 void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_y, Tile& tile, KeptTiles* kept) const {
-    tile.words = picture.pixel > 4 ? 2 : 1;
+    tile.words = picture.words;
     tile.samples = picture.samples;
     tile.surface = &picture.colour;
     if (picture.background.own)
@@ -1512,23 +1681,44 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
 
     const int left = static_cast<int>(tile_x * kTile), top = static_cast<int>(tile_y * kTile);
     tile.values = picture.values.data();
+    // Depth goes to memory in parts of 32 x 32 samples: of each, whether some shape is in it, if
+    // only at its edge and whether or not a pixel is
+    const unsigned parts = picture.fine_x() * picture.fine_y(), part_wide = kTile / picture.fine_x(), part_high = kTile / picture.fine_y();
+    unsigned touched = 0;
+    const auto touch = [&](const Triangle& t, const std::int64_t (&at_corner)[3], const std::int64_t (&across)[3], const std::int64_t (&down)[3]) {
+        for (unsigned p = 0; p < parts; p++) {
+            const int x = static_cast<int>(p % picture.fine_x() * part_wide), y = static_cast<int>(p / picture.fine_x() * part_high);
+            const int wide = static_cast<int>(part_wide), high = static_cast<int>(part_high);
+            bool in = t.left < left + x + wide && t.right >= left + x && t.top < top + y + high && t.bottom >= top + y;
+            for (unsigned n = 0; n < 3; n++)
+                in = in && at_corner[n] + across[n] * (across[n] > 0 ? x + wide : x) + down[n] * (down[n] > 0 ? y + high : y) >= 0;
+            touched |= unsigned{in} << p;
+        }
+    };
     for (std::uint32_t at = picture.starts[here]; at < picture.starts[here + 1]; at++) {
         const std::uint32_t number = picture.binned[at];
         const Triangle& t = picture.triangles[number];
         // Each side: its value at the samples of the tile's first pixel, and per pixel across and down.
-        std::int64_t start[Tile::kSamples][3], across[3], down[3], furthest = 0;
-        bool outside = false, everywhere = t.left <= left && t.top <= top && t.right >= left + 31 && t.bottom >= top + 31;
+        std::int64_t start[Tile::kSamples][3], at_corner[3], across[3], down[3], furthest = 0;
+        // The pixels that it may have
+        const int left_most = t.left, right_most = t.right, upper_most = t.top, lower_most = t.bottom;
+        const bool lies = t.kind == Triangle::Lying, stands = t.kind == Triangle::Standing;
+        bool outside = false, everywhere = left_most <= left && upper_most <= top && right_most >= left + 31 && lower_most >= top + 31;
+        if (lies)
+            everywhere &= t.x[0] <= left * kFine && t.x[1] >= (left + 32) * kFine;
+        if (stands)
+            everywhere &= t.y[0] <= top * kFine && t.y[1] >= (top + 32) * kFine;
         for (unsigned n = 0; n < 3; n++) {
-            const unsigned m = (n + 1) % 3;
-            const std::int64_t dx = t.x[m] - t.x[n], dy = t.y[m] - t.y[n];
-            bool owns = dy < 0 || (dy == 0 && dx > 0);  // a pixel right on a left or an upper side
-            if (t.turned && !(t.turned == 1 ? dx : dy))  // of the two ends of such a line, the other one
-                owns = !owns;
+            const bool line = t.kind != Triangle::Filled, turned = line && n == 1, none = line && n == 2;  // a line has no third side
+            const unsigned from = line ? (n ? 2 : 0) : n, to = (n + 1) % 3;
+            const std::int64_t dx = none ? 0 : turned ? t.x[0] - t.x[1] : t.x[to] - t.x[n], dy = none ? 0 : turned ? t.y[0] - t.y[1] : t.y[to] - t.y[n];
+            const bool owns = dy < 0 || (dy == 0 && dx >= 0);  // a pixel right on a left or an upper side
             across[n] = -dy * kFine;
             down[n] = dx * kFine;
+            at_corner[n] = dx * (top * kFine - t.y[from]) - dy * (left * kFine - t.x[from]);
             bool all_outside = true;
             for (unsigned k = 0; k < picture.samples; k++) {
-                start[k][n] = dx * (top * kFine + picture.sample_y[k] - t.y[n]) - dy * (left * kFine + picture.sample_x[k] - t.x[n]) - (owns ? 0 : 1);
+                start[k][n] = dx * (top * kFine + picture.sample_y[k] - t.y[from]) - dy * (left * kFine + picture.sample_x[k] - t.x[from]) - (owns ? 0 : 1);
                 const std::int64_t most = start[k][n] + std::max<std::int64_t>(across[n], 0) * 31 + std::max<std::int64_t>(down[n], 0) * 31;
                 const std::int64_t least = start[k][n] + std::min<std::int64_t>(across[n], 0) * 31 + std::min<std::int64_t>(down[n], 0) * 31;
                 all_outside &= most < 0;
@@ -1537,6 +1727,8 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
             }
             outside |= all_outside;
         }
+        if (picture.surface.stores())
+            touch(t, at_corner, across, down);
         if (outside)
             continue;
         const std::uint32_t front = t.front, compare = front >> 22 & 7, pass = front >> 25 & 7;
@@ -1567,7 +1759,7 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
             float z = t.z[0] + t.z[1] * (static_cast<float>(left + static_cast<int>(n)) + in_x(k)) + t.z[2] * y;
             if (lane >= 0)
                 tile.machine.replaced(static_cast<unsigned>(lane), z);
-            z = std::clamp(z, 0.0f, 1.0f);
+            z = z > 0 ? z : 0.0f;
             const std::uint32_t s = t.stencil, compared = s >> 8 & 0xFF;
             const std::uint8_t reference = static_cast<std::uint8_t>(front);
             std::uint8_t& there = sample.stencil[at];
@@ -1610,9 +1802,12 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
             });
         };
 
-        const int from_x = std::max(t.left - left, 0), to_x = std::min(t.right - left, 31);
-        const std::uint32_t columns = from_x > to_x ? 0 : (~0u >> (31 - (to_x - from_x))) << from_x;
-        const int first = std::max(t.top - top, 0) & ~1, last = std::min(t.bottom - top, 31);
+        const auto columns_of = [&](int from, int to) -> std::uint32_t {
+            const int from_x = std::max(from - left, 0), to_x = std::min(to - left, 31);
+            return from_x > to_x ? 0 : (~0u >> (31 - (to_x - from_x))) << from_x;
+        };
+        const std::uint32_t columns = columns_of(left_most, right_most);
+        const int first = std::max(upper_most - top, 0) & ~1, last = std::min(lower_most - top, 31);
         if (!everywhere && first <= last && columns)
             for (unsigned k = 0; k < picture.samples; k++) {
                 Sides sides{{start[k][0], start[k][1], start[k][2]}, {across[0], across[1], across[2]}, {down[0], down[1], down[2]}, furthest < 1 << 30};
@@ -1622,11 +1817,18 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
             continue;
         const auto upper = static_cast<unsigned>(first), lower = static_cast<unsigned>(last) | 1;
         std::uint32_t any = 0;
-        for (unsigned k = 0; k < picture.samples; k++)
+        for (unsigned k = 0; k < picture.samples; k++) {
+            int left_end = left_most, right_end = right_most, upper_end = upper_most, lower_end = lower_most;
+            if (lies || stands) {
+                const auto [least, most] = t.ends((lies ? picture.sample_x : picture.sample_y)[k]);
+                int &low = lies ? left_end : upper_end, &high = lies ? right_end : lower_end;
+                low = std::max(low, least), high = std::min(high, most);
+            }
+            const std::uint32_t across_it = left_end == left_most && right_end == right_most ? columns : columns_of(left_end, right_end);
             for (unsigned line = upper; line <= lower; line++) {
                 std::uint32_t& covered = tile.covered[k][line];
                 const int on_screen = top + static_cast<int>(line);
-                covered = everywhere ? ~0u : on_screen >= t.top && on_screen <= t.bottom && columns ? tile.inside[k][line] & columns : 0;
+                covered = everywhere ? ~0u : on_screen >= upper_end && on_screen <= lower_end && across_it ? tile.inside[k][line] & across_it : 0;
                 // A mask update sets or clears the mask, without any test.
                 if (pass == kMaskUpdate) {
                     for (unsigned n = 0; n < kTile; n++)
@@ -1638,6 +1840,7 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
                     test(k, line);
                 any |= covered;
             }
+        }
         if (!any || !t.shading->shades)
             continue;
         if (t.shading->late)  // the program first, then the tests
@@ -1646,11 +1849,31 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
             tile.shade(*t.shading, &t, tile_x, tile_y, upper, lower, nothing);
     }
 
-    if (picture.surface.stores())
-        for_samples([&](Tile::Sample& s, std::size_t at, unsigned x, unsigned y) { picture.surface.store(x, y, {s.depth[at], s.stencil[at], s.mask[at]}); });
+    if (picture.surface.stores() && touched)
+        for_samples([&](Tile::Sample& s, std::size_t at, unsigned x, unsigned y) {
+            if (touched >> (at / kTile / part_high * picture.fine_x() + at % kTile / part_wide) & 1)
+                picture.surface.store(x, y, {s.depth[at], s.stencil[at], s.mask[at]});
+        });
     if (!picture.colour.written())
         return;
-    if (picture.samples > 1 && picture.pixel != 8) {
+    if (picture.every) {
+        // Each at its place, as if the picture had so many more pixels
+        const unsigned fine_x = picture.fine_x(), fine_y = picture.fine_y();
+        unsigned at_place[4]{};
+        for (unsigned k = 0; k < picture.samples; k++)
+            at_place[(picture.sample_y[k] >= kFine / 2 ? fine_x : 0) + (fine_x > 1 && picture.sample_x[k] >= kFine / 2)] = k;
+        std::array<std::uint32_t, 2 * kTile * kTile> part;
+        for (unsigned part_y = 0; part_y < fine_y; part_y++)
+            for (unsigned part_x = 0; part_x < fine_x; part_x++) {
+                for (unsigned n = 0; n < tile.words * kTile * kTile; n++) {
+                    const unsigned x = part_x * kTile + n % kTile, y = part_y * kTile + n / kTile % kTile, second = n / (kTile * kTile) * kTile * kTile;
+                    part[n] = tile.sample[at_place[y % fine_y * fine_x + x % fine_x]].colour[second + y / fine_y * kTile + x / fine_x];
+                }
+                picture.colour.store(part.data(), tile_x * fine_x + part_x, tile_y * fine_y + part_y);
+            }
+        return;
+    }
+    if (picture.samples > 1 && picture.colour.channels() == Channels::Bytes) {
         const unsigned third = picture.samples == 4 ? 2 : 0, fourth = picture.samples == 4 ? 3 : 1;  // of two samples, each counts twice
         for (unsigned n = 0; n < tile.words * kTile * kTile; n += kTile)
             mean_of_bytes(&tile.sample[0].colour[n], &tile.sample[1].colour[n], &tile.sample[third].colour[n], &tile.sample[fourth].colour[n]);
@@ -1659,10 +1882,10 @@ void Renderer::draw_tile(const Picture& picture, unsigned tile_x, unsigned tile_
             for (unsigned o = 0; o < tile.words; o++)
                 for (unsigned x = 0; x < wide; x++) {
                     const std::size_t at = std::size_t{o * kTile + y} * kTile + x;
-                    // Of two samples, each counts twice
-                    const unsigned third = picture.samples == 4 ? 2 : 0, fourth = picture.samples == 4 ? 3 : 1;
-                    tile.sample[0].colour[at] =
-                        mean({tile.sample[0].colour[at], tile.sample[1].colour[at], tile.sample[third].colour[at], tile.sample[fourth].colour[at]});
+                    std::uint32_t of[4];
+                    for (unsigned k = 0; k < picture.samples; k++)
+                        of[k] = tile.sample[k].colour[at];
+                    tile.sample[0].colour[at] = mean_of_samples(picture.colour.channels(), tile.words == 1, {of, picture.samples});
                 }
     }
     if (kept)

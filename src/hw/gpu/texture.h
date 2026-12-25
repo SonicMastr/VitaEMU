@@ -39,6 +39,12 @@ struct Texture {
     bool smooth_small = false, smooth_large = false;  // shown smaller, larger than it is: the four nearest pixels are mixed
     std::vector<std::uint32_t> pixels;                // red in the lowest byte, then green, blue and alpha
     std::vector<std::array<float, 4>> floats;         // instead of these, for formats that hold more
+    // What is mixed between pixels: whole numbers, which are divided by the largest one (`most`,
+    // 1 if they are given as they are) after that; 16-bit floats; or 32-bit values, which are not
+    // mixed at all, whatever is asked for. Bytes are whole numbers.
+    enum class Kind : std::uint8_t { Whole, Halves, Words };
+    Kind kind = Kind::Whole;
+    std::array<float, 4> most{255.0f, 255.0f, 255.0f, 255.0f};
 
     // The same picture at half the size, a quarter of it and so on
     std::vector<Texture> smaller;
@@ -46,7 +52,6 @@ struct Texture {
     bool mixes = false;  // between the two nearest levels; else the nearest one
 
     float least = 0.0f;        // no level below this one is read
-    bool unfiltered = false;   // the pixels cannot be mixed (32-bit values): asking for that stops
     std::vector<Texture> rim;  // one, if any: the picture with its border of one pixel around it
     std::vector<Texture> sides;  // a cube map: the faces 1 to 5 (-x, +y, -y, +z, -z); this is face 0 (+x)
 
@@ -68,6 +73,8 @@ struct Texture {
     const Texture& face(unsigned n) const { return n ? sides[n - 1] : *this; }
     // The level for a direction that moves so far to the next pixel and to the next line
     float cube_level(const float (&d)[3], const float (&across)[3], const float (&down)[3]) const;
+    // The same from the directions of three pixels, that beside the first one and that below it
+    float cube_level_between(const float (&d)[3], const float (&beside)[3], const float (&below)[3]) const;
     // As sample(), by directions; the levels, if any, are those of the face that is hit.
     void sample_cube(const float* x, const float* y, const float* z, const float* levels, float (*out)[64], unsigned count) const;
 
@@ -76,6 +83,7 @@ struct Texture {
     // The level at which pixels of the texture and of the screen have the same size, from
     // how far the place moves to the next pixel and to the next line.
     float level(float u_across, float v_across, float u_down, float v_down) const;
+    float given_level(float level) const;  // one that a program names
     // One pixel of every place. The levels: 0 and less show the texture at its size or larger; nullptr: all 0.
     void sample(const float* at_u, const float* at_v, const float* levels, float (*out)[64], unsigned count) const;
     // sample() and registers() in one
@@ -84,14 +92,24 @@ struct Texture {
     void pixel(unsigned x, unsigned y, unsigned n, float (*out)[64]) const {
         const std::size_t at = std::size_t{y} * width + x;
         for (unsigned c = 0; c < 4; c++)
-            out[c][n] = floats.empty() ? static_cast<float>(pixels[at] >> (8 * c) & 255) * (1.0f / 255.0f) : floats[at][c];
+            out[c][n] = given(floats.empty() ? static_cast<float>(pixels[at] >> (8 * c) & 255) : floats[at][c], c);
     }
 
 private:
     void sample_lanes(const float* at_u, const float* at_v, const float* levels, float (*out)[64], unsigned count) const;
-    void sample_one(float at_u, float at_v, bool smooth, float (&out)[4]) const;
+    // What is stored at a place, or mixed there, as `pixels` or as `floats` have it
+    std::uint32_t bytes_at(float at_u, float at_v, bool smooth) const;
+    // all_whole: 16-bit floats below the least one with all its bits are 0, wherever they come up.
+    void values_at(float at_u, float at_v, bool smooth, bool all_whole, float (&out)[4]) const;
+    bool in_bytes() const { return rim.empty() ? floats.empty() : rim[0].floats.empty(); }
+    float given(float value, unsigned channel) const {
+        if (kind != Kind::Whole)
+            return value;
+        value /= most[channel];
+        return value < -1.0f && most[channel] != 1.0f ? -1.0f : value;  // -128 of 127
+    }
     // Eight at once, with AVX2 (texture_eights.cpp): whether they are all of one kind that can be
-    // done so, and then the same as sample_one gives, or as registers() makes of it.
+    // done so, and then the same as one alone gives, or as registers() makes of it.
     bool eight_alike(const float* levels, bool& smooth) const;
     void sample_eight(const float* at_u, const float* at_v, bool smooth, float (*out)[8]) const;
     void read_eight(As as, unsigned values, const float* at_u, const float* at_v, bool smooth, std::uint32_t (*out)[64], unsigned lane) const;

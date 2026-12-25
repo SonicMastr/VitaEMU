@@ -105,10 +105,20 @@ void gpu_usse_slopes() {
     lab.machine.run(decoded, lab.uniforms, {}, 64);
     for (unsigned n = 0; n < 64; n++)
         CHECK(lab.machine.output[0][n] == bits(3.0f) && lab.machine.output[2][n] == bits(5.0f));
-    // Vertices are no neighbours of each other, however many there are
-    lab.machine.run(decoded, lab.uniforms, {}, 64, nullptr, false);
+    // One for all four of a group: across in its upper line, down in its left column
     for (unsigned n = 0; n < 64; n++)
-        CHECK(lab.machine.output[0][n] == 0 && lab.machine.output[2][n] == 0);
+        lab.machine.primary[0][n] = bits(static_cast<float>(n * n));
+    lab.machine.run(decoded, lab.uniforms, {}, 64);
+    for (unsigned n = 0; n < 64; n++) {
+        const float first = static_cast<float>(n & ~9u);
+        CHECK(lab.machine.output[0][n] == bits(2 * first + 1) && lab.machine.output[2][n] == bits(16 * first + 64));
+    }
+    // Of vertices, four that follow each other are such a group; what one lacks is no slope
+    lab.machine.run(decoded, lab.uniforms, {}, 62, nullptr, false);
+    for (unsigned n = 0; n < 62; n++) {
+        const float first = static_cast<float>(n & ~3u);
+        CHECK(lab.machine.output[0][n] == bits(2 * first + 1) && lab.machine.output[2][n] == (n < 60 ? bits(4 * first + 4) : 0));
+    }
 }
 
 void gpu_usse_pack_and_bits() {
@@ -314,6 +324,66 @@ void gpu_usse_eights_agree() {
     }
 }
 
+// Zeros, denormals, infinities and what is not a number, as a dev kit's shader processor has them.
+void gpu_usse_special_values() {
+    using Operation = UsseInstruction::Operation;
+    using Bank = UsseOperand::Bank;
+    auto machine = std::make_unique<UsseMachine>();
+    UsseMachine::Uniforms uniforms{};
+    const auto result = [&](Operation operation, std::uint32_t a, std::uint32_t b, bool half) {
+        UsseProgram program;
+        UsseInstruction i{};
+        i.operation = operation;
+        i.from = UsseFormat::F32, i.to = half ? UsseFormat::F16 : UsseFormat::F32;
+        i.mask = 1, i.single = operation >= Operation::Reciprocal && operation <= Operation::Exp2;
+        i.target.bank = Bank::Output;
+        i.source[0].bank = i.source[1].bank = i.source[2].bank = Bank::Primary;
+        i.source[1].reg = 1, i.source[2].reg = 2;
+        program.instructions = {i};
+        machine->primary[0].fill(a), machine->primary[1].fill(b), machine->primary[2].fill(a);
+        std::uint32_t given[2];
+        for (const bool quick : {false, true}) {
+            if (quick)
+                UsseMachine::prepare(program);
+            machine->output[0].fill(0);
+            machine->run(program, uniforms, {}, 8);
+            given[quick] = machine->output[0][0];
+        }
+        CHECK(given[0] == given[1]);
+        return given[0];
+    };
+    struct One {
+        std::uint32_t in, reciprocal, root, log2, exp2, fraction;
+    };
+    constexpr std::uint32_t kNone = 0x7FFF'FFFF, kMost = 0x7F80'0000, kLeast = 0xFF80'0000, kOne = 0x3F80'0000;
+    for (const One& t : {One{0, kMost, kMost, kLeast, kOne, 0}, One{0x8000'0000, kLeast, kLeast, kLeast, kOne, 0}, One{1, kMost, kMost, kLeast, kOne, 0}, One{0x8000'0001, kLeast, kLeast, kLeast, kOne, 0},
+                         One{0x007F'FFFF, kMost, kMost, kLeast, kOne, 0}, One{0x807F'FFFF, kLeast, kLeast, kLeast, kOne, 0}, One{0x8080'0000, 0xFE80'0000, kNone, kNone, kOne, kOne}, One{0xBF80'0000, 0xBF80'0000, kNone, kNone, 0x3F00'0000, 0},
+                         One{0xFF7F'FFFF, 0x8000'0000, kNone, kNone, 0, 0}, One{kMost, 0, 0, kMost, kMost, kNone}, One{kLeast, 0x8000'0000, kNone, kNone, 0, kNone}, One{0x7FC0'0000, kNone, kNone, kNone, kNone, kNone},
+                         One{0xFF81'2345, kNone, kNone, kNone, kNone, kNone}}) {
+        CHECK(result(Operation::Reciprocal, t.in, 0, false) == t.reciprocal && result(Operation::ReciprocalRoot, t.in, 0, false) == t.root);
+        CHECK(result(Operation::Log2, t.in, 0, false) == t.log2 && result(Operation::Exp2, t.in, 0, false) == t.exp2);
+        CHECK(result(Operation::Fraction, t.in, t.in, false) == t.fraction && result(Operation::Move, t.in, 0, false) == t.in);
+    }
+    CHECK(result(Operation::Reciprocal, 0x7F7F'FFFF, 0, false) == 0 && result(Operation::Exp2, 0x477F'E000, 0, false) == kMost);
+    CHECK(result(Operation::Mul, 0x3F7F'FFFF, 0x0080'0000, false) == 0 && result(Operation::Mul, 0x3F7F'FFFF, 0x8080'0000, false) == 0x8000'0000);
+    CHECK(result(Operation::Mul, 0, kMost, false) == kNone && result(Operation::Add, kMost, kLeast, false) == kNone);
+    CHECK(result(Operation::Add, 0x007F'FFFF, 0x007F'FFFF, false) == 0 && result(Operation::Mad, 0x0080'0000, 0x3F7F'FFFF, false) == 0x0080'0000);
+    // The smaller and the larger: 0 is above -0, a number goes before what is none, and the second of two such stays as it is
+    struct Two {
+        std::uint32_t a, b, least, most;
+    };
+    for (const Two& t : {Two{0x8000'0000, 0, 0x8000'0000, 0}, Two{0, 0x8000'0000, 0x8000'0000, 0}, Two{0x807F'FFFF, 1, 0x8000'0000, 0}, Two{0x007F'FFFF, 0x8000'0001, 0x8000'0000, 0}, Two{0x007F'FFFF, kOne, 0, kOne},
+                         Two{0x7FC0'0000, 0x807F'FFFF, 0x8000'0000, 0x8000'0000}, Two{kOne, 0x7FC1'2345, kOne, kOne}, Two{0xFF81'2345, kLeast, kLeast, kLeast}, Two{0x7F81'2345, 0x7FC0'0000, 0x7FC0'0000, 0x7FC0'0000},
+                         Two{0x7FFF'FFFF, 0x7FC1'2345, 0x7FC1'2345, 0x7FC1'2345}, Two{kMost, kLeast, kLeast, kMost}, Two{0x3F80'0001, kOne, kOne, 0x3F80'0001}})
+        CHECK(result(Operation::Min, t.a, t.b, false) == t.least && result(Operation::Max, t.a, t.b, false) == t.most);
+    // As 16-bit floats: the nearest, the largest one for all that is larger, and one pattern with its sign for what is no number
+    constexpr std::uint32_t kHalves[][2] = {{0, 0}, {0x8000'0000, 0x8000}, {0x007F'FFFF, 0}, {0x3380'0000, 1}, {0x3300'0000, 0}, {0x387F'C000, 0x3FF}, {0x3F7F'FFFF, 0x3C00}, {0x477F'E000, 0x7BFF}, {0x477F'F000, 0x7BFF},
+                                            {0x4780'0000, 0x7BFF}, {0x7F7F'FFFF, 0x7BFF}, {0xFF7F'FFFF, 0xFBFF}, {kMost, 0x7C00}, {kLeast, 0xFC00}, {0x7FC0'0000, 0x7FFF}, {0xFFC0'0000, 0xFFFF}, {0x7F81'2345, 0x7FFF}, {0xFF81'2345, 0xFFFF}};
+    for (const auto& [value, half] : kHalves)
+        CHECK(result(Operation::Move, value, 0, true) == half);
+    CHECK(result(Operation::Reciprocal, 0x0080'0000, 0, true) == 0x7BFF && result(Operation::Reciprocal, 1, 0, true) == 0x7C00 && result(Operation::ReciprocalRoot, 0xBF80'0000, 0, true) == 0x7FFF);
+}
+
 // The logarithm and the power of 2: close to what 64 bits give, exact where that is a whole number.
 void gpu_usse_powers() {
     const auto near = [](float got, double wanted) {
@@ -510,10 +580,10 @@ void gpu_lanes() {
             float kept[32], was[32];
             const auto depth_at = [&](unsigned n) { return row.start + row.across * (row.left + static_cast<float>(n) + row.x) + row.down * row.y; };
             for (unsigned n = 0; n < 32; n++)
-                was[n] = kept[n] = random() % 3 ? unit() : std::clamp(depth_at(n), 0.0f, 1.0f);
+                was[n] = kept[n] = random() % 3 ? unit() : std::max(depth_at(n), 0.0f);
             const std::uint32_t bits_of = random() % 5 ? random() : ~0u, passed = test_depth(row, bits_of, kept);
             for (unsigned n = 0; n < 32; n++) {
-                const float z = std::clamp(depth_at(n), 0.0f, 1.0f);
+                const float z = std::max(depth_at(n), 0.0f);
                 const bool passes = (bits_of >> n & 1) && ((row.compare & 1 && z < was[n]) || (row.compare & 2 && z == was[n]) || (row.compare & 4 && z > was[n]));
                 CHECK((passed >> n & 1) == (passes ? 1u : 0u) && bits(kept[n]) == bits(passes && !row.stays ? z : was[n]));
             }
@@ -535,7 +605,7 @@ void gpu_lanes() {
             mean_of_bytes(mixed, rows[1], rows[2], rows[3]);
             for (unsigned n = 0; n < 32; n++)
                 for (unsigned at = 0; at < 32; at += 8) {
-                    unsigned sum = 2;
+                    unsigned sum = 0;
                     for (const auto& row_of : rows)
                         sum += row_of[n] >> at & 255;
                     CHECK((mixed[n] >> at & 255) == sum / 4);
@@ -823,11 +893,11 @@ void gpu_usse_textures() {
     const float middle = 0.4999f;
     CHECK(red(0, 0, {bits(middle), bits(middle)}) == 255);                    // nothing says that it is small
     CHECK(red(0, 2, {bits(middle), bits(middle), bits(0.0f)}) == 255);        // the level
-    CHECK(red(0, 2, {bits(middle), bits(middle), bits(1.0f)}) == 64);
+    CHECK(red(0, 2, {bits(middle), bits(middle), bits(1.0f)}) == 68);       // 33 of 64 steps twice, rounded
     CHECK(red(0, 3, {bits(middle), bits(middle), 0, 0, 0, 0}) == 255);        // the slopes
-    CHECK(red(0, 3, {bits(middle), bits(middle), 0, 0, 0, bits(0.6f)}) == 64);
+    CHECK(red(0, 3, {bits(middle), bits(middle), 0, 0, 0, bits(0.6f)}) == 68);
     const std::uint32_t half = to_half(0.499f);
-    CHECK(red(1, 2, {half << 16 | half, 0, 0x3C00}) == 64);
+    CHECK(red(1, 2, {half << 16 | half, 0, 0x3C00}) == 68);
 }
 
 // The other ways to read a texture, and what the program is given.
@@ -899,6 +969,12 @@ void gpu_usse_texture_forms() {
         sample(cube, 3, 0, 0, false, 64);
         CHECK(lab.machine.primary[10][0] == (step < 0.1f ? 0u : 0x80u));
     }
+    // Across an edge it hangs on the face of the first of the four pixels, as a dev kit has it
+    Texture large = plain(64, 0);
+    for (unsigned n = 1; n < 6; n++)
+        large.sides.push_back(plain(64, n));
+    CHECK(std::abs(large.cube_level_between({0.47457123f, 0.16547394f, -0.52853394f}, {0.47621155f, 0.11103249f, -0.63705444f}, {0.3965149f, 0.17546082f, -0.3550415f}) - 3.25f) <= 1.0f / 32);
+    CHECK(std::abs(large.cube_level_between({0.32173157f, 0.07656097f, -0.39860535f}, {0.32337189f, 0.022118568f, -0.50712585f}, {0.24367523f, 0.08654594f, -0.22511673f}) - 3.5f) <= 1.0f / 32);
     // Two coordinates: the level is added to as well
     Texture flat = plain(2, 7);
     flat.smaller.push_back(plain(1, 9));
@@ -921,7 +997,7 @@ void gpu_usse_texture_forms() {
     // What a program is given. 32-bit values as their bits, with the sign of zero and any not-a-number
     Texture words = plain(1, 0);
     words.pixels.clear();
-    words.unfiltered = true;
+    words.kind = Texture::Kind::Words;
     words.raw = Texture::Raw::Word, words.raw_bits = 32, words.channels = 2;
     words.floats = {{std::bit_cast<float>(0x8000'0000u), std::bit_cast<float>(0x7FA0'0001u), 0, 0}};
     for (const unsigned format : {0u, 3u}) {
@@ -939,6 +1015,7 @@ void gpu_usse_texture_forms() {
     // As stored: 16 bits with a sign, two to a register; bytes with a sign
     Texture pair = plain(1, 0);
     pair.pixels.clear();
+    pair.kind = Texture::Kind::Halves;  // as they are here
     pair.floats = {{-1.0f, 0.5f, 0.25f, -0.25f}};
     pair.raw = Texture::Raw::Signed, pair.raw_bits = 16, pair.raw_scale = 32767, pair.channels = 2;
     lab.machine.primary[11].fill(77);
@@ -1056,6 +1133,7 @@ void register_usse_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["gpu_usse_blend"] = gpu_usse_blend;
     tests["gpu_usse_lanes_agree"] = gpu_usse_lanes_agree;
     tests["gpu_usse_eights_agree"] = gpu_usse_eights_agree;
+    tests["gpu_usse_special_values"] = gpu_usse_special_values;
     tests["gpu_usse_settled"] = gpu_usse_settled;
     tests["gpu_usse_powers"] = gpu_usse_powers;
     tests["gpu_lanes"] = gpu_lanes;

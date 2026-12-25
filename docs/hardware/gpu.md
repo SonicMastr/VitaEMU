@@ -70,12 +70,14 @@ signed. A position and a size are x, or the width, in bits 25:13 and y, or the h
 12:0. The control word is `0x60000000`, plus `0x10` fill, `0x20` a colour key, `0x100` with it
 to pass what matches (else it is rejected), `0x80` halve.
 
-Row y of a linear surface is at address + y * stride. Colours go through 8 bits: fewer are
-widened by repeating them, more are cut to the top ones. A key is matched against the source
-widened so, and ANDed with the mask before it is compared; with Y, Cb and Cr against the pair of
-pixels as the destination has it; with 10 bits on both sides against the pixel as it is. Y, Cb
-and Cr change only their order. The colour of a fill is red, green, blue and alpha from the
-lowest byte, or Cr, Cb, Y and alpha, or, for 10 bits, the pixel itself.
+Row y of a linear surface is at address + y * stride. Colours go through 8 bits: fewer are widened
+by repeating them, more are cut to the top ones. A colour that the source lacks is 0; its alpha is
+full if it has red, green and blue, else 0. Two bits of alpha beside ten of colour stay two bits.
+Halving takes the mean of two pixels across and then of two of those, both cut down. A key is
+matched against the source widened so, in the bits that the mask has and in no others; with Y, Cb
+and Cr against the pair of pixels as the destination has it; with 10 bits on both sides against the
+pixel as it is. Y, Cb and Cr change only their order. The colour of a fill is red, green, blue and
+alpha from the lowest byte, or Cr, Cb, Y and alpha, or, for 10 bits, the pixel itself.
 
 The sizes, places, layouts and formats that the library refuses stop the run, and so do swizzled
 Y, Cb and Cr. Tested by the `gpu_transfer_*` tests in `tests/tests_gpu_transfer.cpp`.
@@ -92,18 +94,16 @@ measures of a triangle that stands on edge, and the tiler's samples, which must 
 picture's.
 
 Of the state: words 9 and 13 are 0; a region has tiles and a mode only; the cull word has the
-side and the least *w* only; a vertex has no other values than those named below; the depth bias
-is 0 (only the visibility index shares its word); bit 10 of the depth word is 0. A picture starts
-at its corner.
+side and the least *w* only; a vertex has no other values than those named below; bit 10 of the
+depth word is 0. A picture starts at its corner.
 
 Read, and without any effect on a picture here: the frame and scene numbers; the size of the
 background object; how many vertex partitions and how large the split of primitives; the layout
 of the tiler's tile memory; the large-target bit; how the hidden surfaces are split between the
 cores (`ISPRender`); the size of the tile's program and its data; the filter words of the pixel
 back end (used only to make a picture smaller, which stops); bit 9 of the depth word, which the
-library always sets, and its bits for lines and for the visibility test while both are off (both
-stop); the back face's three words while drawing is one-sided; the width in bits 31:28 of the
-depth word for triangles.
+library always sets; the back face's three words while drawing is one-sided; the width in bits
+31:28 of the depth word for triangles that are filled.
 
 ## Geometry
 
@@ -113,7 +113,7 @@ A stream of words, by the top four bits of each:
 |---|---|
 | `0`-`3` | goes on at that address over 4 |
 | `4`, `6` | runs a small program (PDS) that loads state, or constants for the vertices |
-| `8`-`B` | draws: 22 bits of count, bits 29:26 the shape (0 triangles, 1 lines, 3 a strip, 4 a fan), the indices, and the PDS program that loads a vertex |
+| `8`-`B` | draws: 22 bits of count, bits 29:26 the shape (0 triangles, 1 lines, 2 points, 3 a strip, 4 a fan; 5, triangles with marked edges, stops), the indices, and the PDS program that loads a vertex |
 | `C` | ends |
 
 The fourth word of a draw, if it is not 0, is how many indices there are: they are gone through
@@ -196,11 +196,13 @@ the first word turn channels from sRGB (8-bit kinds only): 1 red, or red, green 
 and green of two channels. Alpha stays. 32-bit integers and floats come as their bits and cannot
 be mixed; X8U24 with its first order gives the 24 bits of depth as an integer, else 0 to 1.
 
-PVRT and PVRT II (`texture_blocks.cpp`) give what the SDK's `psp2pvrt -d` gives: each colour is
-widened to 8 bits from the bits it has, mixed in full and cut off; at 2 bits a pixel the picks
-between are the mean of the picks around, not of their weights. PVRT II's second bit, taken from
-the upper left of the four blocks around a pixel, turns the mixing off; the pixel then has its own
-block's colours, or (with the first bit) one of a palette of the four blocks'.
+PVRT and PVRT II (`texture_blocks.cpp`): a block's colours are first widened to 5 bits, their alpha
+to 4. The mean of the four blocks around a pixel is taken from those, with 4 shares each way (8
+across at 2 bits a pixel), and only then made 8 bits; then the pick mixes the two in eighths, cut
+off. At 2 bits a pixel the picks between are the rounded mean of the eighths around. PVRT II's
+second bit, taken from the upper left of the four blocks around a pixel, turns the mixing off; the
+pixel then has its own block's colours, or (with the first bit) one of a palette of the four
+blocks'.
 
 Y, Cb and Cr are turned into red, green and blue with one of the two conversions of the scene: in
 three planes (bit 0 of the order puts Cr first, bit 1 chooses), in two planes (bit 0 clear: Cr in
@@ -215,11 +217,36 @@ made with none at all). Swizzled, they follow the picture without a gap, each ha
 high as the one before (the pictures in the firmware's own files prove the order); linear and
 tiled ones are spaced as for the powers of 2 that hold the picture. Bit 9 mixes the two nearest
 ones; without it the nearest one is read. Bits 26:21 are added to the level, in eighths, 31 being
-nothing. The level is the logarithm of the longer of the ways, in pixels of the texture, to the
-next pixel and to the next line. A least level is in bits 27:26 of the fourth word and, its high
-half, bits 1:0 of the address.
+nothing. A least level is in bits 27:26 of the fourth word and, its high half, bits 1:0 of the
+address.
+
+The level: one for every square of 2 x 2 pixels, from its first line and its first column. A way,
+in pixels of the texture, is as long as its longer part and half the other one; the longer of the
+two ways counts. The logarithm is a straight line from each power of 2 to the next, which is how a
+32-bit float has it, in steps of 1/64. The bias is added after that. The nearest copy of such a
+level is the closest one, that of a level which a program names is the one below. A level above 0
+makes the picture smaller, for the choice between the two filters.
+
+### How pixels are mixed
+
+Measured on a dev kit (see "What was measured").
+
+- A place is cut to 1/64 of a pixel on each way; so is what lies between two copies. The two pairs
+  across are mixed first, then those two, then the copies.
+- Bytes, and what is made of fewer bits or of blocks: at each step (a (64 - n) + b n + 32) / 64, cut
+  off. The channel is divided by its largest value at the very end, and that quotient has 16 bits
+  after the point, the rest cut off. Whole numbers of 16 bits do the same with 16 bits.
+- 16-bit floats, the packed small floats and 2-10-10-10: both in units of the last bit of the
+  larger one, cut off, then the sum as a 16-bit float again, a half rounded away from 0. As soon as
+  two copies are mixed, what is below the least number with all its bits is 0.
+- 32-bit values are not mixed at all: the pixel is read, whatever the filter.
+- With gamma all four channels are 16-bit floats before they are mixed.
+- A colour that the format lacks is 0, and the 1 of a swizzle is what 1 is stored as: 1 for a
+  32-bit integer.
 
 A cube map has its faces one behind the other: +x, -x, +y, -y, +z, -z, laid out as in Direct3D.
+Its level is from where the first pixel's direction and those beside and below it meet the face
+that the first one points at, even if the others point at another face.
 With a count of copies each face has room for all of them down to 1 x 1, rounded up to 2 KiB for
 large ones. A border (modes 4 to 7) lies before the pixels: the corners of 13 sizes, then the four
 edges (below, left, right, above) of every size from 1 up. Mode 5 goes all the way into it, mode 7
@@ -245,9 +272,6 @@ As stored is a texel's channels in the order the swizzle gives them, each at its
 in the lowest bits: bytes, 16-bit whole numbers and floats, 32-bit values with every bit. What
 is taken apart into bytes (4 to 6 bit channels, blocks, palettes) is given as those bytes.
 
-A cube map's level is from how the place in the pixel's own face changes (the quotient rule on
-the direction and its differences).
-
 ## Fixed point, local memory, byte tests
 
 10-bit fixed point (lowp) is signed, 1.0 is 255, and reaches from -512 to 511. Three channels
@@ -269,13 +293,29 @@ tiles of 16 above them, and the greatest x and y. Nothing outside the least and 
 written.
 
 A pixel is the first bytes of its output registers: of 8, 16 or 32 bits a channel, one to four
-channels, in the order of the swizzle. Formats that are converted (packed ones, `F11F11F10`, a
-register of another format than the surface's), gamma, dither and the downscale stop. A tiled
-surface is tiles of 32 x 32 along its stride; a swizzled one takes the bits of x and y in turns
-and must be written whole. The mean of samples is known for bytes and for four 16-bit floats.
+channels, in the order of the swizzle. Or it is packed from them (`colours.cpp`): from four bytes,
+or from 16-bit floats for the formats that need more than eight bits.
 
-Samples: two lie one above the other, four in two columns and two rows. A state that leaves out
-the viewport gives positions on the screen; only a w of 1 is known.
+- Bytes to fewer bits are cut off. Floats become whole numbers rounded to the nearest, what is not
+  a number 0. The small floats of `F11F11F10` and the shared exponent of `SE5M9M9M9` are made from
+  16-bit floats.
+- Gamma (sRGB) is put on red, green and blue; of one channel on that, of two on the first or on
+  both. The registers then hold 16-bit floats.
+- Dither, for channels of 4 to 6 bits: a square of 4 x 4 steps, mirrored in its own way for each
+  channel, is added before the bits are cut off.
+
+A tiled surface is tiles of 32 x 32 along its stride; a swizzled one takes the bits of x and y in
+turns and must be written whole. The downscale stops, and so do dither on `U3U3U2` and on
+`U8U8U8`.
+
+The last word that the end of a tile gives says what memory gets of several samples: their mean,
+or every one of them, as if the picture had so many more pixels. The mean of whole numbers is their
+sum, cut off downwards. 16-bit floats are added one by one, or in pairs where a pixel is one
+register, and what is below the least number with all its bits counts as 0. 32-bit floats have no
+mean.
+
+A state that leaves out the viewport gives positions on the screen: not divided by w, not cut at
+any plane, and no side of a triangle is culled. The w given is what the values are multiplied by.
 
 ## Drawing
 
@@ -287,20 +327,56 @@ drawn before from the same things is not drawn again, see "What is not done agai
 
 Drawn so: colour as below, one, two or four samples a pixel.
 
+A shape is cut where its w falls below the least one (word 11 of the state), and where a vertex's z,
+before the viewport, leaves the range from -w to w. Of a point its corner decides: it is there as a
+whole or not at all. Places are rounded to 1/16 of a pixel. Front faces are those that run **with** the clock on the
+screen; cull mode 1 leaves those out, 2 the others. A sample right on a left or an upper side
+belongs to the triangle, one right on another side does not.
+
+The depth is even over the screen. The depth bias is added at each corner: so many units of the
+last bit that a 32-bit float of that corner's depth has; then the slope factor times the sum of the
+two slopes, whichever way they go. What is below 0 is 0.
+
 ### Lines
 
 A line list (shape 1) needs the polygon mode *Line* (1) in the depth word: libgxm's debug checks
-ask for exactly that. The other modes (triangles drawn as lines or points) stop. Two indices are
-a line, one that is left over is dropped. A line is cut at the near plane like a triangle and
-then drawn as two triangles (`STANDINS.md`, 230-232): as many pixels as it is wide (1 to 16)
-across the longer of its two ways (x if both are alike), the values of each end all across it.
-Along that way it takes the pixels whose middle lies from the first end up to the second, the
-first one in and the second out. Lines are not culled. A line with two-sided drawing, a depth
-bias or the last pixel filled stops.
+ask for exactly that. Two indices are a line, one that is left over is dropped. A line is cut at
+the near plane like a triangle. Across the longer of its two ways (x if both are alike) it has as
+many pixels as it is wide (1 to 16), with the same values.
+
+Along that way each pixel has a diamond round its middle, half a pixel to each corner. A line
+begins at the pixel in whose diamond its first end lies, or at the next one that it reaches, and
+ends before the pixel in whose diamond the second end lies. With bit 19 of the depth word that one
+is filled as well. In fact the ends are moved, back or on by half a pixel, along the line, and
+rounded to 1/16 again; the line then has the samples between them, the one right at the lower end
+too, that at the upper end not. So with several samples a pixel the ends are cut sample by sample.
+The values are those of the ends as given, the depth is even between the moved ones.
+
+Lines and points are always seen from the front: no side is culled, and with two-sided drawing the
+words of the front count. A depth bias works as for a triangle.
+
+### Points
+
+A point list (shape 2) has polygon mode 2, 3 or 4: what tells the place in the point goes up, is
+always 0, or goes down. A program gets that place instead of the first texture coordinates: bit 30
+of an iterator's word for the value, bit 10 for a texture. A point is a square round its corner, as
+wide as its vertex says; one narrower than a pixel is a pixel wide. A vertex program that gives no
+size stops, and so does a size of more than 511.
+
+### Triangles as their sides or corners
+
+Polygon mode 5 draws a triangle's sides as lines, mode 6 its corners as points, in the way that the
+triangle goes round, if it is not culled. The width of either is in bits 31:28 of the depth word,
+less one. The values are those that the triangle has at that place, not those of the ends. A
+triangle whose corners are three on one line is drawn so too; one with two corners in the same place
+is not.
+
+### Samples
 
 Word 142 of a command is `0xC0000000` for four samples a pixel. Word 165 has the places of the
 samples in sixteenths of a pixel, four bits across and four down for each: `0x88` for one in the
-middle, `0xEAA26E26` for four. `0x40000000` in word 142 is two samples. Bit 22 of the instruction that ends the program for the end of a
+middle, `0xCC44` for two, at (4, 4) and (12, 12), and `0xEAA26E26` for four. `0x40000000` in word
+142 is two samples. Bit 22 of the instruction that ends the program for the end of a
 tile gives memory the mean of the samples. Each sample has its own depth, stencil and colour. A
 pixel is shaded once, at its middle, as long as the colours that are there already are the same
 in all its samples, and else once for each.
@@ -318,9 +394,12 @@ Tested by the `gpu_*` tests in `tests/tests_gpu.cpp`, `tests/tests_gpu_draw.cpp`
   says (`src/hw/gpu/surface.cpp`): bit 1 load, bit 2 store, bits 3-10 the stride in 32 sample
   tiles less one, bit 12 and 16 tiled, bits 13-15 and 17-19 the planes (stencil, depth, mask),
   bit 20 enabled, bits 21-23 and 24-26 the depth's type (float, packed with stencil, 16 bit).
-- Two-sided drawing takes the back words for faces that run with the clock. The depth bias is
-  its units in the least step of the stored depth plus its slope factor in the steeper slope.
-- Visibility counts the samples that pass, into the first core's table.
+- Depth of 16 and 24 bits is cut off, not rounded; the largest number stands for 1.
+- Only those parts of 32 x 32 samples are stored in which there is some shape, if only at its edge
+  and whether or not it has a pixel there. The others stay as they are in memory.
+- Two-sided drawing takes the back words for faces that run against the clock.
+- Visibility counts the samples that pass, into the first core's table. On a kit all four cores
+  count, each its own; the sum is the same.
 
 ## Which thread does what
 
@@ -345,7 +424,10 @@ A program runs for up to 64 vertices or pixels (lanes) at once.
   over each other. They come in eights of a line, only those of which something is covered.
   Where a program needs the neighbours of a pixel, for slopes and for the levels of textures,
   they come in pieces of 8 x 2 instead: 16 lanes, the upper line, then the lower one.
-  A vertex has no neighbours: its slopes and levels are 0.
+  The slopes of such a group are those of each square of 2 x 2: across from its upper line, down
+  from its left column, the same for all four.
+  A vertex has no neighbours. Its slopes are those of four vertices that follow each other, as if
+  they were such a square, and the level of a texture is 0.
 - With AVX2 the common instructions go eight lanes at a time (`usse_eights.cpp`), two 16-bit
   floats of one register at once. Where the operands are is looked up when the program is read.
   Textures are read in the same way (`texture_eights.cpp`), and so are the values between the
@@ -353,20 +435,45 @@ A program runs for up to 64 vertices or pixels (lanes) at once.
 - What follows from constants alone is worked out once for each draw (`UsseMachine::settle`). A
   program that gives one colour does not run at all.
 - `log2` and `exp2` are our own, sums and products in one order: the C library's differ in the
-  last place from processor to processor. A result that is not a number is always `0x7FC00000`.
+  last place from processor to processor.
+- 32-bit floats smaller than a normal number are 0, given or taken; a move hands them on. A result
+  that is not a number is always `0x7FFFFFFF`. The smaller and the larger of two know -0 from 0; if
+  one is not a number they are the other.
+- A result of 16 bits is worked out in full and rounded to the nearest, to the even one of two. What
+  is too large is the largest number, `0x7BFF`; only an infinity stays one. What is not a number is
+  `0x7FFF` with its sign.
+
+## What was measured
+
+In December 2026 five programs of our own ran on a dev kit with modified firmware and wrote down
+what its GPU gives, some 1,600 records: textures, transfers, the arithmetic of the shaders,
+triangles, lines and points at odd places, two and four samples, depth with a bias, and the formats
+of colour surfaces. The same was then done here and compared. What this file says of mixing,
+rounding, lines, points, facing, samples, bias and special values is what that showed. What still
+differs:
+
+- Values between the corners, and the depth, differ in the last bits, for the chip works them out in
+  another order. A depth of 16 bits is one off at up to 4 of 262,144 places.
+- Sums of 32 bits are mostly cut off on the chip and rounded here: the last bit. Products, roots,
+  logarithms and powers are off by a few in the last place.
+- The place of a line's moved end is one sixteenth of a pixel off for a few slanted lines: 2 or 3
+  pixels of 1,090.
+- The level of a texture is a step of 1/64 off at some pixels, most of all of cube maps; of a cube
+  map without copies 1.4 pixels of 1,000 differ.
+- Whole numbers of 32 bits as a texture were not read in a way that says anything.
 
 ### What is not done again
 
 Most programs draw the same picture sixty times a second, or nearly the same.
 
 - `KeptTiles` (`kept_tiles.h`) has for each place on the screen up to eight tiles that were drawn
-  there, each with all that its colours follow from: what the picture's tiles share (samples,
-  the start of depth, stencil and mask), the tile's colours after the background, and for each
-  triangle its places, planes and values and the numbers of its program and textures. All of it
-  is compared, not only a hash. A tile is kept when it comes for the second time. Past 128 MiB in all,
-  everything is forgotten before the next picture (`gpu_kept_tiles_limit`). Left out are
-  tiles that leave more than colours (depth or stencil in memory, counts of what is visible) and
-  programs that read memory.
+  there, each with all that its colours follow from: what the picture's tiles share (samples, the
+  start of depth, stencil and mask), the tile's colours after the background, and for each triangle
+  its places, planes and values and the numbers of its program and textures. All of it is compared,
+  not only a hash. A tile is kept when it comes for the second time. Past 128 MiB in all, everything
+  is forgotten before the next picture (`gpu_kept_tiles_limit`). Left out are tiles that leave more
+  than colours (depth or stencil in memory, counts of what is visible) and programs that read
+  memory.
 - A texture gets a new number whenever its memory has changed (it is compared for every picture,
   as before), a program when its words or its uniforms have. `ProgramCache` (`programs.h`) finds a
   program by its words, for drivers copy the same one to another place for each picture.

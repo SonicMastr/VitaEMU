@@ -6,23 +6,24 @@
 #include <cstdint>
 #include <vector>
 
+#include "hw/gpu/colours.h"
 #include "hw/gpu/gpu_memory.h"
 
 namespace vitaemu {
 
 // Where the colour goes. A pixel is the first bytes of its output registers, its channels in the
-// order that the surface's swizzle gives them.
+// order that the surface's swizzle gives them, or is packed from those (colours.h).
 class ColourSurface {
 public:
     static constexpr unsigned kTile = 32;
 
     // The six words that the program at the end of a tile gives to what writes the picture.
     // width and height are of the screen. Throws GpuUnknown.
-    void set_up(GpuView& memory, const std::array<std::uint32_t, 6>& words, unsigned width, unsigned height);
+    void set_up(GpuView& memory, const std::array<std::uint32_t, 6>& words, ColourPacking::Gamma gamma, bool dither, unsigned width, unsigned height);
 
     bool written() const { return written_; }
-    unsigned bytes() const { return bytes_; }  // of a pixel
-    bool has_mean() const { return mean_; }    // whether the mean of samples is known
+    unsigned registers() const { return packing_ ? packing_->registers() : bytes_ > 4 ? 2 : 1; }
+    Channels channels() const { return packing_ ? packing_->channels() : channels_; }
 
     // One tile of output registers: kTile x kTile of the first word, then of the second.
     void store(const std::uint32_t* pixels, unsigned tile_x, unsigned tile_y) const;
@@ -45,11 +46,13 @@ public:
 
 private:
     enum Layout : unsigned { kLinear = 0, kTiled = 1, kSwizzled = 2 };
-    bool written_ = false, mean_ = false;
+    bool written_ = false;
+    Channels channels_ = Channels::Bytes;
     Layout layout_ = kLinear;
     std::uint32_t at_ = 0;
     unsigned bytes_ = 4, channel_ = 1, count_ = 4;  // a pixel's, a channel's, and how many of those
     std::array<std::uint8_t, 4> order_{0, 1, 2, 3};  // the register's channel for each in memory
+    std::optional<ColourPacking> packing_;
     unsigned stride_ = 0;                            // pixels from a line, or a line of tiles, to the next
     unsigned width_ = 0, height_ = 0;                // of the whole surface
     unsigned left_ = 0, top_ = 0, right_ = 0, bottom_ = 0;  // what is written: from, and up to before
@@ -75,7 +78,6 @@ public:
     bool loads() const { return load_.planes != 0; }
     bool stores() const { return store_.planes != 0; }
     bool keeps_mask() const { return load_.planes & kMask; }
-    float step() const { return step_; }  // the least by which two depths differ
 
     // Every page that it reads or writes, which work may replace by another place of the same.
     template <typename Work>
@@ -109,7 +111,6 @@ private:
 
     Side load_, store_;
     unsigned stride_ = 0;  // samples
-    float step_ = 1.0f / (1 << 24);
 };
 
 }  // namespace vitaemu

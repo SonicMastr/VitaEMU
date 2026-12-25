@@ -108,7 +108,7 @@ VITAEMU_AVX2 inline __m256i lanes_of(unsigned bits) {
 
 VITAEMU_AVX2 std::uint32_t depth_eights(const DepthRow& row, std::uint32_t bits, float* kept) {
     const __m256 start = _mm256_set1_ps(row.start), across = _mm256_set1_ps(row.across), down = _mm256_set1_ps(row.down * row.y);
-    const __m256 first = _mm256_setr_ps(0, 1, 2, 3, 4, 5, 6, 7), in = _mm256_set1_ps(row.x), zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f);
+    const __m256 first = _mm256_setr_ps(0, 1, 2, 3, 4, 5, 6, 7), in = _mm256_set1_ps(row.x), zero = _mm256_setzero_ps();
     std::uint32_t out = 0;
     for (unsigned n = 0; n < 32; n += 8) {
         const unsigned here = bits >> n & 255;
@@ -116,7 +116,7 @@ VITAEMU_AVX2 std::uint32_t depth_eights(const DepthRow& row, std::uint32_t bits,
             continue;
         const __m256 x = _mm256_add_ps(_mm256_add_ps(first, _mm256_set1_ps(row.left + static_cast<float>(n))), in);
         __m256 z = _mm256_add_ps(_mm256_add_ps(start, _mm256_mul_ps(across, x)), down);
-        z = _mm256_min_ps(one, _mm256_max_ps(zero, z));  // not a number stays what it is
+        z = _mm256_max_ps(zero, z);  // not a number stays what it is
         const __m256 there = _mm256_loadu_ps(kept + n);
         __m256 passes = zero;
         if (row.compare & 1)
@@ -176,9 +176,9 @@ VITAEMU_AVX2 std::uint32_t unlike_eights(const std::uint32_t* a, const std::uint
 }
 
 VITAEMU_AVX2 void mean_eights(std::uint32_t* a, const std::uint32_t* b, const std::uint32_t* c, const std::uint32_t* d) {
-    const __m256i zero = _mm256_setzero_si256(), two = _mm256_set1_epi16(2);
+    const __m256i zero = _mm256_setzero_si256();
     for (unsigned x = 0; x < 32; x += 8) {
-        __m256i low = two, high = two;
+        __m256i low = zero, high = zero;
         for (const std::uint32_t* const from : {static_cast<const std::uint32_t*>(a), b, c, d}) {
             const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from + x));
             low = _mm256_add_epi16(low, _mm256_unpacklo_epi8(v, zero));
@@ -319,7 +319,7 @@ std::uint32_t test_depth(const DepthRow& row, std::uint32_t bits, float kept[32]
     for (unsigned n = 0; n < 32; n++) {
         if (!(bits >> n & 1))
             continue;
-        const float z = std::clamp(row.start + row.across * (row.left + static_cast<float>(n) + row.x) + row.down * row.y, 0.0f, 1.0f);
+        const float z = std::max(row.start + row.across * (row.left + static_cast<float>(n) + row.x) + row.down * row.y, 0.0f);
         if (!((row.compare & 1 && z < kept[n]) || (row.compare & 2 && z == kept[n]) || (row.compare & 4 && z > kept[n])))
             continue;
         out |= 1u << n;
@@ -368,7 +368,7 @@ void mean_of_bytes(std::uint32_t* a, const std::uint32_t* b, const std::uint32_t
     for (unsigned n = 0; n < 32; n++) {
         std::uint32_t out = 0;
         for (unsigned at = 0; at < 32; at += 8)
-            out |= ((a[n] >> at & 255) + (b[n] >> at & 255) + (c[n] >> at & 255) + (d[n] >> at & 255) + 2) / 4 << at;
+            out |= ((a[n] >> at & 255) + (b[n] >> at & 255) + (c[n] >> at & 255) + (d[n] >> at & 255)) / 4 << at;
         a[n] = out;
     }
 }

@@ -21,12 +21,9 @@ constexpr std::uint32_t kKnown = 0x07FF'F7FE;
 void DepthSurface::set_up(GpuView& memory, std::uint32_t control, const std::array<std::uint32_t, 4>& at, unsigned width, unsigned height) {
     load_ = {};
     store_ = {};
-    step_ = 1.0f / (1 << 24);
     if (control & ~kKnown)
         throw GpuUnknown("a depth surface with control " + std::to_string(control));
     const unsigned format = control >> 24 & 7;
-    if (format == 2)
-        step_ = 1.0f / 65535;
     const bool loads = control & kLoadForced, stores = control & kStoreForced;
     if (!loads && !stores)
         return;
@@ -64,14 +61,26 @@ std::uint8_t* DepthSurface::sample_at(const Plane& plane, bool tiled, unsigned x
     return plane.pages[at / GpuView::kPage] + at % GpuView::kPage;
 }
 
+namespace {
+// A depth of 16 or 24 bits: its bits behind the point, what lies between two is the one below. The
+// largest stands for 1 and all above it.
+float fixed(std::uint32_t v, std::uint32_t largest) {
+    return v == largest ? 1.0f : static_cast<float>(v) / static_cast<float>(largest + 1);
+}
+std::uint32_t to_fixed(float depth, std::uint32_t largest) {
+    const float v = depth * static_cast<float>(largest + 1);  // which changes none of its bits
+    return !(v > 0) ? 0 : v >= static_cast<float>(largest) ? largest : static_cast<std::uint32_t>(v);
+}
+}  // namespace
+
 void DepthSurface::load(unsigned x, unsigned y, Sample& sample) const {
     if (load_.planes & kDepth) {
         std::uint32_t v = 0;
         std::memcpy(&v, sample_at(load_.depth, load_.tiled, x, y), load_.depth.bytes);
         if (load_.format == Format::Short) {
-            sample.depth = static_cast<float>(v) / 65535.0f;
+            sample.depth = fixed(v, 0xFFFF);
         } else if (load_.format == Format::Packed) {
-            sample.depth = static_cast<float>(v & 0xFF'FFFF) / 16777215.0f;
+            sample.depth = fixed(v & 0xFF'FFFF, 0xFF'FFFF);
             if (load_.planes & kStencil)
                 sample.stencil = static_cast<std::uint8_t>(v >> 24);
         } else {
@@ -89,9 +98,9 @@ void DepthSurface::store(unsigned x, unsigned y, const Sample& sample) const {
     if (store_.planes & kDepth) {
         std::uint32_t v;
         if (store_.format == Format::Short) {
-            v = static_cast<std::uint32_t>(std::lround(std::clamp(sample.depth, 0.0f, 1.0f) * 65535.0f));
+            v = to_fixed(sample.depth, 0xFFFF);
         } else if (store_.format == Format::Packed) {
-            v = static_cast<std::uint32_t>(std::llround(std::clamp(sample.depth, 0.0f, 1.0f) * 16777215.0));
+            v = to_fixed(sample.depth, 0xFF'FFFF);
             v |= static_cast<std::uint32_t>(sample.stencil) << 24;
         } else {
             v = std::bit_cast<std::uint32_t>(sample.depth) & 0x7FFF'FFFF;
@@ -105,50 +114,54 @@ void DepthSurface::store(unsigned x, unsigned y, const Sample& sample) const {
 }
 
 namespace {
-// The formats whose pixel is the output register's bits. Those that are converted are marked in
-// the words by a bit that stops the run.
+// The formats whose pixel is the output register's bits.
 struct ColourFormat {
     std::uint32_t code;
-    unsigned channel, count;  // bytes of one, and how many
+    Channels channels;
+    unsigned count;  // of those
 };
 constexpr ColourFormat kColourFormats[] = {
-    {0x0000'0000, 1, 4}, {0x1000'0000, 1, 3}, {0x8080'0000, 1, 1}, {0x9080'0000, 1, 1}, {0xB080'0000, 1, 2}, {0xC080'0000, 1, 2},
-    {0xE080'0000, 1, 4}, {0xF000'0000, 2, 1}, {0x0080'0000, 2, 2}, {0x0100'0000, 2, 4}, {0x2080'0000, 2, 1}, {0x3080'0000, 2, 2},
-    {0x4080'0000, 2, 1}, {0x5080'0000, 2, 2}, {0x1080'0000, 4, 1}, {0x1100'0000, 4, 2},
+    {0x0000'0000, Channels::Bytes, 4},        {0x1000'0000, Channels::Bytes, 3},        {0x8080'0000, Channels::Bytes, 1},       {0xB080'0000, Channels::Bytes, 2},
+    {0x9080'0000, Channels::SignedBytes, 1},  {0xC080'0000, Channels::SignedBytes, 2},  {0xE080'0000, Channels::SignedBytes, 4}, {0x4080'0000, Channels::Shorts, 1},
+    {0x5080'0000, Channels::Shorts, 2},       {0x2080'0000, Channels::SignedShorts, 1}, {0x3080'0000, Channels::SignedShorts, 2}, {0xF000'0000, Channels::Halves, 1},
+    {0x0080'0000, Channels::Halves, 2},       {0x0100'0000, Channels::Halves, 4},       {0x1080'0000, Channels::Floats, 1},      {0x1100'0000, Channels::Floats, 2},
 };
-constexpr std::uint32_t kWritten = 0x1'0000, kFormat = 0xF180'0000, kSwizzle = 0x0030'0000, kType = 0x0C00'0000;
+constexpr std::uint32_t kWritten = 0x1'0000, kFormat = ColourPacking::kFormat, kSwizzle = ColourPacking::kSwizzle, kType = 0x0C00'0000;
 }  // namespace
 
-void ColourSurface::set_up(GpuView& memory, const std::array<std::uint32_t, 6>& words, unsigned width, unsigned height) {
+void ColourSurface::set_up(GpuView& memory, const std::array<std::uint32_t, 6>& words, ColourPacking::Gamma gamma, bool dither, unsigned width, unsigned height) {
     const auto refuse = [&](const char* what) {
         char text[96];
         std::snprintf(text, sizeof text, "a picture %s: %08x %08x %08x", what, words[0], words[2], words[4]);
         throw GpuUnknown(text);
     };
     *this = {};
-    written_ = words[0] & kWritten;
-    const ColourFormat* format = nullptr;
-    for (const ColourFormat& f : kColourFormats)
-        if (f.code == (words[0] & kFormat))
-            format = &f;
-    if (!format || (words[0] & ~(kWritten | kFormat | kSwizzle | kType)) || words[3])
+    if ((words[0] & ~(kWritten | kFormat | kSwizzle | kType)) || words[3])
         refuse("of a format");
+    if (!(words[0] & kWritten))
+        return;
+    written_ = true;
     const unsigned type = (words[0] & kType) >> 26, swizzle = (words[0] & kSwizzle) >> 20;
     if (type > kSwizzled)
         refuse("of a layout");
     layout_ = static_cast<Layout>(type);
-    channel_ = format->channel;
-    count_ = format->count;
-    bytes_ = channel_ * count_;
-    mean_ = format->code == 0x0000'0000 || format->code == 0x0100'0000;
-    static constexpr std::array<std::uint8_t, 4> kOfFour[4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {3, 0, 1, 2}};
-    // Which of the register's channels the other swizzles of one or two take is not known.
-    if ((count_ == 1 && swizzle) || (count_ != 4 && swizzle > 1))
+    packing_ = ColourPacking::of(words[0], gamma, dither);
+    if (packing_) {
+        bytes_ = packing_->bytes();
+    } else {
+        const ColourFormat* const format = std::ranges::find(kColourFormats, words[0] & kFormat, &ColourFormat::code);
+        if (format == std::end(kColourFormats))
+            refuse("of a format");
+        channels_ = format->channels;
+        channel_ = channels_ == Channels::Floats ? 4 : channels_ == Channels::Bytes || channels_ == Channels::SignedBytes ? 1 : 2;
+        count_ = format->count;
+        bytes_ = channel_ * count_;
+    }
+    static constexpr std::array<std::uint8_t, 4> kOfFour[4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {3, 0, 1, 2}}, kOfTwo[4] = {{0, 1}, {1, 0}, {3, 0}, {0, 3}};
+    // Of two channels of bytes one may be the fourth; one alone is the first or the last that a register has.
+    if (!packing_ && swizzle >= (count_ == 4 || (count_ == 2 && channel_ == 1) ? 4u : channel_ == 4 && count_ == 1 ? 1u : 2u))
         refuse("of a swizzle");
-    order_ = count_ == 4   ? kOfFour[swizzle]
-             : count_ == 3 ? (swizzle ? std::array<std::uint8_t, 4>{2, 1, 0, 3} : kOfFour[0])
-             : count_ == 2 && swizzle ? std::array<std::uint8_t, 4>{1, 0, 2, 3}
-                                      : kOfFour[0];
+    order_ = count_ >= 3 ? kOfFour[swizzle] : count_ == 2 ? kOfTwo[swizzle] : std::array<std::uint8_t, 4>{static_cast<std::uint8_t>(swizzle * (4 / channel_ - 1))};
     at_ = words[1];
     stride_ = (words[2] + 1) * 2;
     // The least x and y that are written and the greatest; above them, the size's logarithm in tiles of 16
@@ -164,7 +177,7 @@ void ColourSurface::set_up(GpuView& memory, const std::array<std::uint32_t, 6>& 
     if (layout_ == kSwizzled && (!std::has_single_bit(width_) || !std::has_single_bit(height_) || (words[4] >> 24 & 15) != logarithm(width_) ||
                                  words[4] >> 28 != logarithm(height_)))
         refuse("that is swizzled and clipped");
-    if (!written_ || left_ >= right_ || top_ >= bottom_)
+    if (left_ >= right_ || top_ >= bottom_)
         return;
     const std::size_t pixels = layout_ == kLinear   ? std::size_t{stride_} * (bottom_ - 1) + right_
                                : layout_ == kTiled ? std::size_t{(bottom_ + kTile - 1) / kTile} * (stride_ / kTile) * kTile * kTile
@@ -213,7 +226,14 @@ void ColourSurface::store(const std::uint32_t* pixels, unsigned tile_x, unsigned
         const std::uint32_t* const line = pixels + (y - y0) * kTile;
         std::uint32_t turned[2 * kTile];
         const std::uint8_t* from = reinterpret_cast<const std::uint8_t*>(line);
-        if (bytes_ == 4 && channel_ == 1) {
+        if (packing_) {
+            std::uint8_t* to = reinterpret_cast<std::uint8_t*>(turned);
+            for (unsigned x = 0; x < kTile; x++, to += bytes_) {
+                const std::uint32_t pixel = packing_->pack(line[x], packing_->registers() > 1 ? line[kTile * kTile + x] : 0, x0 + x, y);
+                std::memcpy(to, &pixel, bytes_);
+            }
+            from = reinterpret_cast<const std::uint8_t*>(turned);
+        } else if (bytes_ == 4 && channel_ == 1) {
             const unsigned kind = order_[0];  // which of the four orders
             if (kind) {
                 for (unsigned x = 0; x < kTile; x++) {

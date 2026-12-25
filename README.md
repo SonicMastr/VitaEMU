@@ -61,7 +61,8 @@ lists the milestones; 1 to 7 are done and 8 is under way. In the order of a boot
 | Shell | `SceShell` and the applications it starts, as user processes, drawing with the GPU | [gpu.md](docs/hardware/gpu.md) |
 
 One part is a *model*: the GPU's microkernel, whose commands are answered as it would, without
-running it. The GPU's shader programs are run for what they are, in software. Venezia, the media
+running it. The GPU's shader programs are run for what they are, in software, and what it draws was
+compared bit by bit with a dev kit's ([gpu.md](docs/hardware/gpu.md#what-was-measured)). Venezia, the media
 processor, runs its own firmware on eight MeP cores with their vector unit
 ([venezia.md](docs/hardware/venezia.md)): JPEG pictures, MP3, AAC, ATRAC9, CELP
 and SILK sound, MPEG-4 and H.264 decoding, H.264 encoding, the synthesizer NGS and the echo canceller work

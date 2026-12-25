@@ -310,7 +310,7 @@ void gpu_texture_sampling() {
     t.smooth_large = true;
     t.u = Texture::Outside::Clamp;
     t.sample(u, v, nullptr, out, 4);
-    CHECK(out[0][0] == 0.0f && out[0][1] == 1.0f && std::fabs(out[0][2] - 0.5f) < 1e-6f && out[0][3] == 1.0f);
+    CHECK(out[0][0] == 0.0f && out[0][1] == 1.0f && out[0][2] == 128.0f / 255.0f && out[0][3] == 1.0f);
 }
 
 // Eight pixels at once are the same as each alone, wherever they are and whatever is outside.
@@ -324,10 +324,12 @@ void gpu_texture_eight_agree() {
                 Texture t;
                 t.width = width, t.height = height;
                 t.u = outside, t.v = kind & 4 ? Outside::Clamp : outside;
+                t.kind = kind != 7 ? Texture::Kind::Whole : outside == Outside::Clamp ? Texture::Kind::Halves : outside == Outside::Mirror ? Texture::Kind::Words : t.kind;
+                t.most = {kind == 7 ? 127.0f : 255.0f, 255.0f, 255.0f, 255.0f};
                 t.smooth_large = kind & 1, t.smooth_small = kind & 2;
                 for (unsigned n = 0; n < width * height; n++)
                     if (kind == 7)
-                        t.floats.push_back({static_cast<float>(random() % 1000) / 7.0f, 1.0f, -0.0f, static_cast<float>(n)});
+                        t.floats.push_back({static_cast<float>(random() % 1000) - 500.0f, 1.0f, -0.0f, static_cast<float>(n)});
                     else
                         t.pixels.push_back(static_cast<std::uint32_t>(random()));
                 for (unsigned n = 0; n < 64; n++) {
@@ -420,7 +422,7 @@ void gpu_texture_levels() {
         TextureCache cache;
         const Texture& t = cache.get(view, words);
         CHECK(t.asks_level() && t.smaller.size() == count - 1);
-        const float at[6] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f}, levels[6] = {-1.0f, 0.0f, 0.4f, 1.75f, 9.0f, NAN};
+        const float at[6] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f}, levels[6] = {-1.0f, 0.0f, 0.40625f, 1.75f, 9.0f, NAN};
         float out[4][64];
         t.sample(at, at, levels, out, 6);
         std::array<int, 6> tenths{};  // of a level: 0 is the largest picture
@@ -431,7 +433,7 @@ void gpu_texture_levels() {
     constexpr std::uint32_t kNoBias = 31u << 21, kMixes = 0x200;
     for (const std::uint32_t type : {0u, 3u}) {
         CHECK((shades(type, kNoBias, 4) == std::array<int, 6>{0, 0, 0, 200, 300, 0}));
-        CHECK((shades(type, kNoBias | kMixes, 4) == std::array<int, 6>{0, 0, 40, 175, 300, 0}));
+        CHECK((shades(type, kNoBias | kMixes, 4) == std::array<int, 6>{0, 0, 41, 175, 300, 0}));  // 26 and 48 steps of 64
     }
     CHECK(shades(0, kNoBias, 2)[4] == 100);
 
@@ -439,9 +441,17 @@ void gpu_texture_levels() {
     Texture t;
     t.width = 16, t.height = 8;
     CHECK(t.level(1.0f / 16, 0, 0, 1.0f / 8) == 0.0f && t.level(1.0f / 16, 0, 0, 4.0f / 8) == 2.0f && t.level(2.0f / 16, 0, 0, 0) == 1.0f);
-    CHECK(std::fabs(t.level(3.0f / 16, 4.0f / 8, 0, 0) - std::log2(5.0f)) < 1e-5f);
+    // A slanted way counts as its longer part and half the shorter one, a number between two
+    // powers of 2 lies as far between their logarithms, and what is below 1/64 is cut off.
+    CHECK(t.level(3.0f / 16, 4.0f / 8, 0, 0) == 2.0f + 24.0f / 64 && t.level(0, 0, 3.0f / 16, 0) == 1.5f);
+    CHECK(t.level(1.009f / 16, 0, 0, 0) == 0.0f && t.level(1.017f / 16, 0, 0, 0) == 1.0f / 64 && t.level(0, 0, 0, 0) <= -100.0f);
     t.bias = 0.5f;
     CHECK(t.level(1.0f / 16, 0, 0, 0) == 0.5f);
+    // A level that the program gives gets the same added. Without a mix of two it is the one below.
+    t.mixes = true;
+    CHECK(t.given_level(1.51f) == 2.0f && t.given_level(1.24f) == 1.0f + 47.0f / 64);
+    t.mixes = false;
+    CHECK(t.given_level(1.24f) == 1.0f && t.given_level(1.5f) == 2.0f);
 
     const auto stops = [&](std::uint32_t type, unsigned width, std::uint32_t more, std::uint32_t last) {
         TextureWords words = texture_words(type, 0x0C, width, 8, w.put(Words(4096)));

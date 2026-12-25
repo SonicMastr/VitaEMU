@@ -9,6 +9,7 @@
 
 #include "hw/gpu/gpu_memory.h"
 #include "hw/gpu/texture.h"
+#include "hw/gpu/usse.h"
 #include "test_util.h"
 
 using namespace vitaemu;
@@ -117,13 +118,15 @@ void gpu_texture_numbers() {
     // 8-3-3-2: alpha, red, green, blue from the top
     CHECK(is(m, 0x03, 0, {0x33E3}, {1, 0, 1, 0x33 / 255.0f}));
     // 5-5-6: two signed and one unsigned, which one by the order
-    CHECK(is(m, 0x06, 0, {15u | 17u << 5 | 63u << 10}, {1, -1, 1, 1}) && is(m, 0x06, 1, {21u | 17u << 6 | 15u << 11}, {1, -1, 21 / 63.0f, 1}));
+    // (the signed ones get their upper bits once more below, but for the sign)
+    CHECK(is(m, 0x06, 0, {15u | 17u << 5 | 63u << 10}, {1, -120 / 127.0f, 1, 1}) && is(m, 0x06, 1, {21u | 18u << 6 | 15u << 11}, {1, -111 / 127.0f, 21 / 63.0f, 1}));
     // 8-8-8 of which two are signed
     CHECK(is(m, 0x14, 0, {0x0081'7FFF}, {1, 1, -1, 1}) && is(m, 0x14, 1, {0x00FF'817F}, {1, -1, 1, 1}));
-    // 2-10-10-10, the two bits at the top or at the bottom
-    CHECK(is(m, 0x0E, 0, {2u << 30 | 1023u << 20 | 341}, {341 / 1023.0f, 0, 1, 2 / 3.0f}));
-    CHECK(is(m, 0x0E, 2, {1023u << 22 | 341u << 12 | 1}, {1, 341 / 1023.0f, 0, 1 / 3.0f}));
-    CHECK(is(m, 0x0E, 6, {1023u << 22 | 341u << 12 | 1}, {1, 341 / 1023.0f, 0, 1}));
+    // 2-10-10-10, the two bits at the top or at the bottom: as 16-bit floats
+    constexpr float kThird = 0x1.554p-2f, kTwoThirds = 0x1.554p-1f;
+    CHECK(is(m, 0x0E, 0, {2u << 30 | 1023u << 20 | 341}, {kThird, 0, 1, kTwoThirds}));
+    CHECK(is(m, 0x0E, 2, {1023u << 22 | 341u << 12 | 1}, {1, kThird, 0, kThird}));
+    CHECK(is(m, 0x0E, 6, {1023u << 22 | 341u << 12 | 1}, {1, kThird, 0, 1}));
     CHECK(is(m, 0x9A, 0, {3u << 30 | 448u << 20 | 512u << 10 | 480}, {1, 2, 0.5f, 1}));
     CHECK(is(m, 0x9A, 1, {3u << 30 | 448u << 20 | 512u << 10 | 480}, {0.5f, 2, 1, 1}));
     CHECK(is(m, 0x0F, 0, {0x0000'FFFF}, {1, 0, 0, 0}) && is(m, 0x10, 0, {0x8001'7FFF}, {1, -1, 0, 0}) && is(m, 0x11, 0, {0xC000'3C00}, {1, -2, 0, 0}));
@@ -131,28 +134,35 @@ void gpu_texture_numbers() {
     CHECK(is(m, 0x1E, 0, {0x3F80'0000, 0xC040'0000}, {1, -3, 0, 0}));
     // Three mantissas and one exponent
     CHECK(is(m, 0x19, 0, {24u << 27 | 1u << 18 | 511u << 9 | 5}, {5, 511, 1, 1}) && is(m, 0x19, 1, {24u << 27 | 1u << 18 | 511u << 9 | 5}, {1, 511, 5, 1}));
+    // What is not a number keeps its bits
+    CHECK(bits_at(one(m, 0x0B, 0, {0xFD5B}), 0) == 0xFFAB'6000);
     // Three small floats, red at the bottom or at the top
     CHECK(is(m, 0x1A, 0, {960u | 1040u << 11 | 448u << 22}, {1, 2.5f, 0.5f, 1}) && is(m, 0x1A, 1, {448u | 1040u << 10 | 960u << 21}, {1, 2.5f, 0.5f, 1}));
     CHECK(pixel(one(m, 0x1A, 0, {1}), 0)[0] == 0x1p-20f && std::isinf(pixel(one(m, 0x1A, 0, {31u << 6}), 0)[0]));
     CHECK(is(m, 0x1C, 0, {0x0000'FFFF, 0xFFFF'8000}, {1, 0, 32768 / 65535.0f, 1}) && is(m, 0x1D, 1, {0x8001'7FFF, 0x7FFF'0000}, {0, -1, 1, 1}));
     CHECK(is(m, 0x1D, 6, {0x8001'7FFF, 0x7FFF'0000}, {1, 0, -1, 1}));
-    // Depth with 8 bits that are not read: as it is (SD), or as 0 to 1 (DS)
-    CHECK(bits_at(one(m, 0x15, 0, {0xAB12'3456}), 0) == 0x12'3456);
-    CHECK(is(m, 0x15, 1, {0x8000'00AB}, {0x80'0000 / 16777215.0f, 0, 0, 0}));
+    // Depth above (SD) or below (DS) 8 bits that are not read: its bits behind the point, so never quite 1
+    CHECK(pixel(one(m, 0x15, 0, {0xABC0'0000}), 0)[0] == 0.75f && pixel(one(m, 0x15, 1, {0x8000'00AB}), 0)[0] == 0.5f);
+    CHECK(pixel(one(m, 0x15, 1, {0xFFFF'FF00}), 0)[0] == 0x1.FFFFFEp-1f && pixel(one(m, 0x15, 0, {0xAB12'3456}, false), 0)[0] == 1193046.0f);
+    CHECK(one(m, 0x15, 0, {0}).channels == 1);
     // 32-bit integers: the bits as they are, and 1 is the integer
     CHECK(bits_at(one(m, 0x17, 0, {0xDEAD'BEEF}), 0) == 0xDEAD'BEEF && bits_at(one(m, 0x18, 3, {0x8000'0000}), 3) == 0x8000'0000);
     CHECK(bits_at(one(m, 0x17, 2, {7}), 1) == 1 && bits_at(one(m, 0x1F, 0, {7, 0xFFFF'FFFF}), 1) == 0xFFFF'FFFF);
     // Orders that a format does not have, and formats that there are not
     CHECK(stops(m, 0x08, 6) && stops(m, 0x99, 2) && stops(m, 0x03, 1) && stops(m, 0x15, 2) && stops(m, 0x85, 1));
     CHECK(stops(m, 0x84, 0) && stops(m, 0x16, 0) && stops(m, 0x93, 0));
-    // 32-bit values cannot be mixed
+    // 32-bit values are not mixed, whatever is asked for: the pixel that the place is in
     for (const std::uint32_t format : {0x12u, 0x17u, 0x15u}) {
-        TextureWords words = words_of(kLinear, format, 8, 1, m.put(Raw(32)));
-        float u = 0.5f, v = 0.5f, out[4][64];
-        m.get(words).sample(&u, &v, nullptr, out, 1);
-        words[0] |= 0x1000;  // smooth
+        Raw bytes(32);
+        bytes[4 * 4 + 1] = bytes[4 * 4 + 2] = 64;
+        TextureWords words = words_of(kLinear, format, 8, 1, m.put(bytes));
+        words[0] |= 0x1600;  // smooth, also between levels
         const Texture& t = m.get(words);
-        CHECK(throws<GpuUnknown>([&] { t.sample(&u, &v, nullptr, out, 1); }));
+        const float want = pixel(t, 4)[0];
+        float u[8], v[8] = {}, out[4][64];
+        std::fill_n(u, 8, 0.51f);
+        t.sample(u, v, nullptr, out, 8);
+        CHECK(want != 0.0f && std::bit_cast<std::uint32_t>(out[0][0]) == std::bit_cast<std::uint32_t>(want) && std::bit_cast<std::uint32_t>(out[0][7]) == std::bit_cast<std::uint32_t>(want));
     }
 }
 
@@ -160,25 +170,105 @@ void gpu_texture_as_they_are() {
     Memory m;
     const auto raw = [&](std::uint32_t format, std::uint32_t swizzle, const Words& data) { return pixel(one(m, format, swizzle, data, false), 0); };
     CHECK(near(raw(0x00, 0, {200}), {200, 0, 0, 0}) && near(raw(0x01, 0, {0x81}), {-127, 0, 0, 0}) && near(raw(0x09, 0, {50000}), {50000, 0, 0, 0}));
-    CHECK(near(raw(0x05, 0, {31u | 63u << 5 | 1u << 11}), {31, 63, 1, 1}) && near(raw(0x02, 0, {0x4321}), {1, 2, 3, 4}));
+    // Narrow channels are widened to 8 bits before that, and what a format lacks is its largest number
+    CHECK(near(raw(0x05, 0, {31u | 62u << 5 | 1u << 11}), {255, 251, 8, 255}) && near(raw(0x02, 0, {0x4321}), {17, 34, 51, 68}));
+    CHECK(near(raw(0x01, 0, {0x80}), {-128, 0, 0, 0}) && near(raw(0x01, 5, {0x80}), {-128, -128, -128, 127}) && near(raw(0x09, 2, {7}), {7, 65535, 65535, 65535}));
+    CHECK(near(raw(0x06, 0, {16u | 31u << 5 | 1u << 10}), {-128, -1, 4, 255}) && near(raw(0x14, 0, {0xFF'8003}), {3, -128, -1, 255}) && near(raw(0x99, 0, {0xFF'8003}), {3, -128, -1, 127}));
     CHECK(near(raw(0x0C, 1, {0x0403'0201}), {3, 2, 1, 4}));
     CHECK(near(raw(0x0E, 0, {1023}), {1, 0, 0, 0}));  // this one is 0 to 1 all the same
 }
 
+// Between pixels: how far is 64 steps, first across and then down, each rounded. The numbers are
+// some of a kit's.
+void gpu_texture_mixing() {
+    Memory m;
+    const auto read = [&](std::uint32_t format, const Words& data, unsigned bytes, unsigned across, unsigned down, bool normalize) {
+        // The two lines of 8 pixels start with these, two of them in each
+        Raw stored(std::size_t{16} * bytes);
+        const Raw all = bytes_of(data);
+        std::copy_n(all.begin(), 2 * bytes, stored.begin());
+        std::copy_n(all.begin() + 2 * bytes, 2 * bytes, stored.begin() + 8 * bytes);
+        TextureWords words = words_of(kLinear, format, 8, 2, m.put(stored));
+        words[0] |= 0x1400;
+        words[3] &= normalize ? ~0u : 0x7FFF'FFFF;
+        const Texture& t = m.get(words);
+        float u[8], v[8], out[4][64];
+        // Just before the next step: what is left over is cut off
+        std::fill_n(u, 8, (0.5f + (static_cast<float>(across) + 0.97f) / 64) / 8);
+        std::fill_n(v, 8, (0.5f + (static_cast<float>(down) + 0.97f) / 64) / 2);
+        t.sample(u, v, nullptr, out, 8);
+        CHECK(std::bit_cast<std::uint32_t>(out[0][0]) == std::bit_cast<std::uint32_t>(out[0][7]));
+        t.sample(u, v, nullptr, out, 1);
+        CHECK(std::bit_cast<std::uint32_t>(out[0][0]) == std::bit_cast<std::uint32_t>(out[0][7]));
+        return out[0][0];
+    };
+    const auto rgba8 = [](unsigned red) { return red | 0x0102'0300u; };
+    const Words bytes{rgba8(227), rgba8(68), rgba8(187), rgba8(49)};
+    CHECK(read(0x0C, bytes, 4, 3, 9, false) == 215.0f && read(0x0C, bytes, 4, 3, 9, true) == 215.0f / 255.0f);
+    const Words shorts{64865 | 28440u << 16, 33814 | 57168u << 16};
+    CHECK(read(0x09, shorts, 2, 50, 41, false) == 46434.0f && read(0x09, shorts, 2, 50, 41, true) == 46434.0f / 65535.0f);
+    // 16-bit floats: the smaller of two loses the bits below the larger one's last; a half goes away from 0
+    CHECK(read(0x0B, {0xC3CE'BDC4, 0x457C'47DE}, 2, 25, 46, true) == 0x1.14p+2f);
+    CHECK(read(0x0B, {0xC3CE'BDC4, 0x457C'47DE}, 2, 25, 0, true) == -0x1.338p+1f);
+    CHECK(std::bit_cast<std::uint32_t>(read(0x0B, {0x7C00'FC00, 0x3C00'3C00}, 2, 25, 0, true)) == 0x7FFF'E000);
+    // One byte is that byte over 255, to the last bit
+    for (unsigned n = 0; n < 256; n++)
+        CHECK(read(0x0C, {n, n, n, n}, 4, 17, 5, true) == static_cast<float>(n) / 255.0f);
+}
+
+// Between two levels, 16-bit floats go by a rule of their own; the numbers are a dev kit's.
+void gpu_texture_levels_of_floats() {
+    Memory m;
+    const auto between = [&](unsigned one, unsigned other, unsigned steps) {
+        Raw stored;
+        for (unsigned n = 0; n < 64 + 16; n++) {
+            const unsigned v = n < 64 ? one : other;
+            stored.insert(stored.end(), {static_cast<std::uint8_t>(v), static_cast<std::uint8_t>(v >> 8)});
+        }
+        TextureWords words = words_of(kSwizzled, 0x0B, 8, 8, m.put(stored));
+        words[0] |= 1u << 17 | 1u << 9;
+        const float place = 0.3f, level = static_cast<float>(steps) / 64.0f;
+        float out[4][64];
+        m.get(words).sample(&place, &place, &level, out, 1);
+        return static_cast<unsigned>(to_half(out[0][0]));
+    };
+    // The smaller one keeps four bits below the larger one's last; a half goes away from 0
+    CHECK(between(0xCB55, 0x2EB8, 27) == 0xC837 && between(0xC3A1, 0x088E, 55) == 0xB84A && between(0xAE53, 0x1469, 61) == 0x9B63);
+    CHECK(between(0x13E6, 0x0AE5, 61) == 0x0C07 && between(0x33B2, 0x1460, 61) == 0x224B && between(0x45F9, 0x2FBC, 11) == 0x44F8);
+    // What is below the least number with all its bits counts as 0, before and after
+    CHECK(between(0x0097, 0x0F23, 1) == 0 && between(0x0097, 0x0F23, 31) == 0x0AEA && between(0x1874, 0x02A9, 63) == 0);
+    // And within the levels too: pixels of 2A9 and 17FA, one step of 64 from the first, are 0 as soon as there is a second level
+    Raw stored;
+    for (unsigned n = 0; n < 64 + 16; n++) {
+        const unsigned v = n < 64 ? 0x02A9 : n & 2 ? 0x17FA : 0x02A9;  // the second level's columns
+        stored.insert(stored.end(), {static_cast<std::uint8_t>(v), static_cast<std::uint8_t>(v >> 8)});
+    }
+    TextureWords words = words_of(kSwizzled, 0x0B, 8, 8, m.put(stored));
+    words[0] |= 1u << 17 | 1u << 9 | 0x1400;
+    const float across = (0.5f + 1.5f / 64) / 4, down = 0.3f, level = 0.5f, none = 0.0f;
+    float out[4][64];
+    m.get(words).sample(&across, &down, &level, out, 1);
+    CHECK(out[0][0] == 0.0f);
+    m.get(words).sample(&across, &down, &none, out, 1);
+    CHECK(to_half(out[0][0]) == 0x02A9);
+}
+
+float as_half(float v) { return from_half(to_half(v)); }
 float linear_of(float v) { return std::pow((v + 0.055f) / 1.055f, 2.4f); }
 
 void gpu_texture_gamma() {
     Memory m;
-    const float half = linear_of(128 / 255.0f);
-    CHECK(std::fabs(half - 0.21586f) < 1e-4f);
+    // All four channels are 16-bit floats then
+    const float half = as_half(linear_of(128 / 255.0f)), rest = as_half(128 / 255.0f);
+    CHECK(std::fabs(half - 0.21586f) < 1e-4f && rest == 0x1.01p-1f);
     const auto turned = [&](std::uint32_t format, std::uint32_t swizzle, const Words& data, std::uint32_t gamma, bool normalize = true) {
         return pixel(one(m, format, swizzle, data, normalize, gamma), 0);
     };
     // Red, green and blue; alpha stays, wherever the order puts it. Always 0 to 1.
-    CHECK(near(turned(0x0C, 0, {0x8000'FF80}, 1), {half, 1, 0, 128 / 255.0f}) && near(turned(0x0C, 2, {0x80FF'0080}, 1), {half, 1, 0, 128 / 255.0f}));
-    CHECK(near(turned(0x0C, 0, {0x8000'FF80}, 1, false), {half, 1, 0, 128 / 255.0f}));
+    CHECK(near(turned(0x0C, 0, {0x8000'FF80}, 1), {half, 1, 0, rest}) && near(turned(0x0C, 2, {0x80FF'0080}, 1), {half, 1, 0, rest}));
+    CHECK(near(turned(0x0C, 0, {0x8000'FF80}, 1, false), {half, 1, 0, rest}));
     // One or two channels, by the mode; the swizzle comes afterwards
-    CHECK(near(turned(0x07, 0, {0x8080}, 1), {half, 128 / 255.0f, 0, 0}) && near(turned(0x07, 0, {0x8080}, 3), {half, half, 0, 0}));
+    CHECK(near(turned(0x07, 0, {0x8080}, 1), {half, rest, 0, 0}) && near(turned(0x07, 0, {0x8080}, 3), {half, half, 0, 0}));
     CHECK(near(turned(0x00, 6, {0x80}, 1), {0, 0, 0, half}));
     Raw palette(1024);
     palette[4] = palette[5] = palette[6] = palette[7] = 128;
@@ -187,7 +277,7 @@ void gpu_texture_gamma() {
     TextureWords words = words_of(kLinear, 0x95, 8, 1, m.put(Raw(8, 1)));
     words[3] |= at >> 6;
     words[0] |= 1u << 27;
-    CHECK(near(pixel(m.get(words), 0), {half, half, half, 128 / 255.0f}));
+    CHECK(near(pixel(m.get(words), 0), {half, half, half, rest}));
     CHECK(stops(m, 0x00, 0, 2) && stops(m, 0x01, 0, 1) && stops(m, 0x0C, 0, 3) && stops(m, 0x89, 0, 1));
 }
 
@@ -206,7 +296,7 @@ void gpu_texture_blocks() {
     constexpr std::uint32_t kEight = 0xFAC688;
     const auto two_ends = [](std::uint32_t a, std::uint32_t b) { return Words{a | b << 8 | kEight << 16, kEight >> 16}; };
     const Texture& t = blocks_of(m, 0x88, 4, 4, two_ends(255, 0));
-    static constexpr int kSix[8] = {255, 0, 218, 182, 145, 109, 72, 36};
+    static constexpr int kSix[8] = {255, 0, 219, 182, 146, 109, 73, 36};  // sevenths, rounded
     for (unsigned n = 0; n < 8; n++)
         CHECK(near(pixel(t, n % 4, n / 4), {kSix[n] / 255.0f, 0, 0, 0}));
     // The first end not the larger one: four between, then the least and the most. -128 is -127.
@@ -224,6 +314,16 @@ void gpu_texture_blocks() {
     const Words clear{0xF800'001F, 0x0000'00FF};
     CHECK(blocks_of(m, 0x85, 4, 4, clear).pixel(0, 0) == 0);
     CHECK(blocks_of(m, 0x85, 4, 4, clear, 4).pixel(0, 0) == rgba(0, 0, 0));
+    // What lies between two colours is rounded: thirds and, in a three colour block, halves
+    const Texture& c = blocks_of(m, 0x85, 4, 4, {(5u | 5u << 5 | 5u << 11) << 16 | (6u | 6u << 5 | 7u << 11), 0xE4});  // 57 24 49, 41 20 41
+    CHECK(c.pixel(0, 0) == rgba(57, 24, 49) && c.pixel(1, 0) == rgba(41, 20, 41) && c.pixel(2, 0) == rgba(52, 23, 46) && c.pixel(3, 0) == rgba(46, 21, 44));
+    const Texture& three = blocks_of(m, 0x85, 4, 4, {(1u | 8u << 11) << 16, 0xE4});  // 0 and 66, 0, 8
+    CHECK(three.pixel(2, 0) == rgba(33, 0, 4) && three.pixel(3, 0) == 0);
+    const Texture& odd = blocks_of(m, 0x85, 4, 4, {4u << 16, 0xE4});  // 0 and 33
+    CHECK(odd.pixel(2, 0) == rgba(0, 0, 17));
+    // Three colour blocks are there in UBC2 and UBC3 as well: the fourth is black, the alpha its own
+    CHECK(blocks_of(m, 0x86, 4, 4, {0x9999'9999, 0x9999'9999, 4u << 16, 0xE4}).pixel(3, 0) == rgba(0, 0, 0, 153));
+    CHECK(blocks_of(m, 0x87, 4, 4, {0x0000'8080, 0, 4u << 16, 0xE4}).pixel(2, 0) == rgba(0, 0, 17, 128));
 }
 
 // A PVRT block with two solid colours: red, green and blue of 5, 5 and 4 bits, and of 5, 5 and 5.
@@ -261,21 +361,22 @@ void gpu_texture_pvrt() {
     // Colours with alpha: 3 bits of it, 4 of red, green and blue (3 for the first one's blue)
     const std::array<std::uint32_t, 2> thin{0xC0, (7u << 12 | 15u << 8 | 3u << 4 | 9u) << 16 | 7u << 12 | 2u << 8 | 7u << 1};
     const Texture& a = pvrt(m, 0x81, {thin, thin, thin, thin});
-    CHECK(a.pixel(0, 0) == rgba(34, 0, 255, 238) && a.pixel(3, 0) == rgba(255, 51, 153, 238));
+    // They are made 5 bits (4 of alpha), mixed as those, and made 8 bits after that
+    CHECK(a.pixel(0, 0) == rgba(33, 0, 255, 238) && a.pixel(3, 0) == rgba(255, 49, 156, 238));
 
     // 2 bits a pixel, a bit each
     const std::array<std::uint32_t, 2> bit{0xA, red_green};
     const Texture& b = pvrt(m, 0x80, {bit, bit, bit, bit});
     CHECK(b.pixel(0, 0) == rgba(255, 0, 0) && b.pixel(1, 0) == rgba(0, 255, 0) && b.pixel(3, 0) == rgba(0, 255, 0) && b.pixel(8, 4) == b.pixel(0, 0));
-    // or two bits for every other pixel, and between them the mean of the picks around: of all
+    // or two bits for every other pixel, and between them the mean of the eighths around: of all
     // four, of those beside or of those above and below. Here the first pick is 0, all else 3.
     const auto between = [&](std::uint32_t picks) {
         const std::array<std::uint32_t, 2> block{picks, colours_of(31, 0, 0, 0, 31, 0, true)};
         return pvrt(m, 0x80, {block, block, block, block}).pixel(1, 0);
     };
-    CHECK(between(0xFFFF'FFFC) == rgba(95, 159, 0));  // all four: (0 + 3 + 3 + 3 + 2) / 4 is the third pick
-    CHECK(between(0xFFEF'FFFD) == rgba(95, 159, 0));  // beside: (0 + 3 + 1) / 2
-    CHECK(between(0xFFFF'FFFD) == rgba(0, 255, 0));   // above and below: (3 + 3 + 1) / 2
+    CHECK(between(0xFFFF'FFFC) == rgba(63, 191, 0));   // all four: (0 + 8 + 8 + 8 + 2) / 4
+    CHECK(between(0xFFEF'FFFD) == rgba(127, 127, 0));  // beside: (0 + 8 + 1) / 2
+    CHECK(between(0xFFFF'FFFD) == rgba(0, 255, 0));    // above and below
 }
 
 void gpu_texture_pvrt_second() {
@@ -419,6 +520,8 @@ void gpu_texture_cubes() {
     CHECK(read(t, 1, -0.25f, 0.75f) == 8 && read(t, -1, -0.25f, -0.75f) == 24 && read(t, -0.75f, 1, 0.25f) == 40);
     CHECK(read(t, -0.75f, -1, -0.25f) == 56 && read(t, -0.75f, -0.25f, 1) == 72 && read(t, 0.75f, -0.25f, -1) == 88);
     CHECK(read(t, 2, -2 * 0.75f, -2 * 0.75f) == 15);
+    // The quotient has 16 bits after the point: this one is still a quarter of the face
+    CHECK(read(t, -0.500005f, 0, 1) == 73 && read(t, -0.50002f, 0, 1) == 72);
     float u = 0, out[4][64];
     CHECK(throws<GpuUnknown>([&] { t.sample(&u, &u, nullptr, out, 1); }));
     TextureCache none;
@@ -474,6 +577,8 @@ void gpu_texture_borders() {
     // Half of the border at the most: between the edge and the picture
     const Texture& half = m.get(words(7, 7, 0x1000));
     CHECK(near(read(half, -5, 0.25f), (58 + 64) / 2.0f));
+    // Only where pixels are mixed: the nearest one is always one of the picture
+    CHECK(read(m.get(words(7, 7)), -5, 0.25f) == 64 && read(m.get(words(7, 7)), 5, 5) == 67);
     // Left out: these two clamp and repeat, and the picture still lies behind the border
     CHECK(near(read(m.get(words(6, 6)), -5, 0.25f), 64) && near(read(m.get(words(4, 4)), 1.25f, 0.25f), 64));
     CHECK(near(read(m.get(words(5, 4)), -5, 1.25f), 58));
@@ -491,6 +596,8 @@ void gpu_texture_borders() {
 void register_gpu_texture_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["gpu_texture_numbers"] = gpu_texture_numbers;
     tests["gpu_texture_as_they_are"] = gpu_texture_as_they_are;
+    tests["gpu_texture_mixing"] = gpu_texture_mixing;
+    tests["gpu_texture_levels_of_floats"] = gpu_texture_levels_of_floats;
     tests["gpu_texture_gamma"] = gpu_texture_gamma;
     tests["gpu_texture_blocks"] = gpu_texture_blocks;
     tests["gpu_texture_pvrt"] = gpu_texture_pvrt;

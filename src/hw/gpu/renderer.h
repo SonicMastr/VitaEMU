@@ -72,8 +72,10 @@ private:
         State state;
         std::vector<float> vertices;  // stride floats each: x, y, z, w, then what is interpolated
         unsigned stride = 0;
-        std::vector<std::uint32_t> triangles;  // three corners each, or the two ends of a line
-        bool lines = false;
+        unsigned size_at = 0;                // of a point's size among them, if they have one
+        unsigned ends = 3;                   // of a triangle; 2 of a line, 1 of a point
+        bool sprites = false;                // its pixels ask for their place in a point
+        std::vector<std::uint32_t> corners;  // so many vertices for each
     };
     struct Target {
         State state;
@@ -94,7 +96,7 @@ private:
     Shading shading(GpuView& memory, const CodeBases& bases, const std::array<std::uint32_t, 3>& state, const State* of, TextureCache::Later& later,
                     const Picture* own = nullptr);
     // depth_step: the unit of a depth bias
-    void set_up(const Draw& draw, unsigned number, float depth_step, Picture& picture);
+    void set_up(const Draw& draw, unsigned number, Picture& picture);
     void prepare(Job& job);  // its triangles, from the vertices
     void draw_picture(Job& job);
     void hand_over(std::unique_ptr<Job> job);
@@ -128,6 +130,7 @@ private:
     mutable std::atomic<std::uint64_t> tiles_copied_{0};
     std::vector<float> corners_;                 // of set_up, for whoever draws: their values, and where those that are left and kept start
     std::vector<std::size_t> corners_left_, corners_kept_;
+    std::vector<float> values_from_;             // of set_up as well: a triangle's corners, when its sides or corners are drawn
 
     // The pictures that are drawn apart, numbered from 1 on.
     bool apart_ = false;

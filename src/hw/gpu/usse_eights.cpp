@@ -55,10 +55,13 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m256 work(__m256 a, __m256 b, __m256 c) {
         out = _mm256_add_ps(a, b);
     else if constexpr (kOf == Operation::Fraction)
         out = _mm256_sub_ps(a, _mm256_floor_ps(b));
-    else if constexpr (kOf == Operation::Min)
-        return _mm256_min_ps(a, b);
-    else if constexpr (kOf == Operation::Max)
-        return _mm256_max_ps(a, b);
+    else if constexpr (kOf == Operation::Min || kOf == Operation::Max) {
+        // Both ways round, as 0 is above -0. If one is not a number it is the other, and b if both are none.
+        constexpr bool kLess = kOf == Operation::Min;
+        const __m256 ab = kLess ? _mm256_min_ps(a, b) : _mm256_max_ps(a, b), ba = kLess ? _mm256_min_ps(b, a) : _mm256_max_ps(b, a);  // each gives its second then
+        const __m256 one = _mm256_blendv_ps(ba, ab, _mm256_cmp_ps(a, a, _CMP_UNORD_Q));
+        return _mm256_blendv_ps(kLess ? _mm256_or_ps(ab, ba) : _mm256_and_ps(ab, ba), one, _mm256_cmp_ps(a, b, _CMP_UNORD_Q));
+    }
     else if constexpr (kOf == Operation::Reciprocal)
         out = _mm256_div_ps(_mm256_set1_ps(1.0f), a);
     else if constexpr (kOf == Operation::ReciprocalRoot)
@@ -89,7 +92,7 @@ constexpr unsigned sources_of(Operation operation) {
     }
 }
 
-VITAEMU_AVX2 VITAEMU_ALWAYS __m256i halves(__m256 value) { return _mm256_cvtepu16_epi32(_mm256_cvtps_ph(value, 0)); }
+VITAEMU_AVX2 VITAEMU_ALWAYS __m256i halves(__m256 value) { return _mm256_cvtepu16_epi32(lanes::shader_halves(value)); }
 
 template <Operation kOf>
 VITAEMU_AVX2 void arithmetic(std::byte* machine, const UsseEights& op, const std::uint32_t* active, unsigned lanes) {
@@ -157,8 +160,8 @@ VITAEMU_AVX2 void arithmetic_twos(std::byte* machine, const UsseEights& op, cons
         for (unsigned p = 0; p < op.computed; p++) {
             const Two a = fetch_two(machine, from[3 * p], lane);
             const Two b = sources_of(kOf) > 1 ? fetch_two(machine, from[3 * p + 1], lane) : a, c = sources_of(kOf) > 2 ? fetch_two(machine, from[3 * p + 2], lane) : a;
-            result[p] = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm256_cvtps_ph(work<kOf>(a.first, b.first, c.first), 0)),
-                                                _mm256_cvtps_ph(work<kOf>(a.second, b.second, c.second), 0), 1);
+            result[p] = _mm256_inserti128_si256(_mm256_castsi128_si256(lanes::shader_halves(work<kOf>(a.first, b.first, c.first))),
+                                                lanes::shader_halves(work<kOf>(a.second, b.second, c.second)), 1);
         }
         for (unsigned p = 0; p < op.stored; p++) {
             auto* const at = reinterpret_cast<std::uint32_t*>(machine + op.to[p].at);
@@ -537,6 +540,7 @@ void each_source(auto& op, Work&& work) {
 void UsseMachine::settle(UsseProgram& program, const Uniforms& uniforms) {
     if (!program.direct)
         return;
+    const FlushDenormals flush;
     auto* const start = reinterpret_cast<std::byte*>(this);
     const auto place = [&](unsigned same) { return static_cast<std::uint32_t>(reinterpret_cast<std::byte*>(&same_[same]) - start); };
     std::vector<UsseProgram::Same> sames = program.sames;
