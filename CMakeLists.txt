@@ -485,7 +485,7 @@ foreach(t
         personalise_roundtrip loader_checks_pass loader_checks_fail slsk_limits loader_real_365
         slb2_replace unpack_memory_matches_disk volume_fat16 volume_exfat volume_files install_synthetic install_errors install_is_safe
         stage0_synthetic stage0_365
-        image_constants_lookup image_constants_unknown image_constants_real_365
+        image_constants_lookup image_constants_unknown image_constants_real_365 image_constants_real_cex
         aes_cmac_vectors aes_xts_vectors
         console_keys_derive leaf_section_roundtrip snvs_seal_open console_format2 console_format1_refused
         install_unknown_loader console_data_real_365

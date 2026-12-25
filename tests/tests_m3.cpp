@@ -1,4 +1,5 @@
 // Milestone 3 tests. Registered from tests.cpp through register_m3_tests.
+#include "test_firmware.h"
 #include "test_util.h"
 
 #include "boot/image_constants.h"
@@ -100,6 +101,17 @@ void image_constants_real_365() {
     CHECK(seeds.slot204_seed.size() == 16 && nonzero(seeds.slot204_seed));
     CHECK(seeds.snvs_seeds.size() == 0x60 && nonzero(seeds.snvs_seeds));
     CHECK(seeds.snvs_iv.size() == 16 && nonzero(seeds.snvs_iv));
+}
+
+// The consumer firmware that Sony gave for development kits: another build of the loader, with the
+// same constants at the same places. VITAEMU_FW_365_CEX is a folder with its PSP2UPDAT.PUP.
+void image_constants_real_cex() {
+    const fs::path cex = env_or_skip("VITAEMU_FW_365_CEX"), fw = env_or_skip("VITAEMU_FW_365"), key_dir = env_or_skip("VITAEMU_KEYS");
+    const testfw::RealFirmware consumer(cex, key_dir), kit(fw, key_dir);
+    const ConsoleSeeds a = console_seeds_for(consumer.pup, consumer.console, consumer.keys.loader);
+    const ConsoleSeeds b = console_seeds_for(kit.pup, kit.console, kit.keys.loader);
+    CHECK(a.slot204_seed == b.slot204_seed && a.snvs_seeds == b.snvs_seeds && a.snvs_iv == b.snvs_iv);
+    CHECK(consumer.pup.version == kit.pup.version);
 }
 
 // ---- Task 2: AES-CMAC and XTS (published vectors) ----
@@ -835,6 +847,7 @@ void register_m3_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["image_constants_lookup"] = image_constants_lookup;
     tests["image_constants_unknown"] = image_constants_unknown;
     tests["image_constants_real_365"] = image_constants_real_365;
+    tests["image_constants_real_cex"] = image_constants_real_cex;
     tests["aes_cmac_vectors"] = aes_cmac_vectors;
     tests["aes_xts_vectors"] = aes_xts_vectors;
     tests["console_keys_derive"] = console_keys_derive;

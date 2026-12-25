@@ -15,6 +15,8 @@ The firmware's own shell, drawn by the emulated GPU. [More pictures](#pictures) 
 The firmware boots from the first loader to the home screen, which answers to touch and buttons.
 Its own applications start from there: Settings, Browser, Trophies, Videos, Music, Photos with the
 cameras, Email, Calendar, Content Manager, near. No game or homebrew has been tried yet.
+Sony's consumer firmware for kits ("Which firmware" below) goes through its first setup to its home screen, too;
+Settings, Photos, Music and Trophies were started there.
 
 An ordinary SD card, as a file, can take the place of Sony's memory card (`--sd-card`, "A memory card" below). It is optional.
 
@@ -77,8 +79,8 @@ hold the console, which the mouse, `T` and `G` decide.
 A device or a register the emulator does not know stops the run and is named; nothing is
 passed over in silence.
 
-This repository holds no Sony code, firmware or keys. You supply an update package (PUP): the
-3.65 one for development kits ("TOOL"), the only one `install` knows so far. You also supply
+This repository holds no Sony code, firmware or keys. You supply an update package (PUP): one of the
+two for development kits that `install` knows so far ("Which firmware" below). You also supply
 a directory of key files (below). An emulated console is generated, not a copy of a
 real one; [docs/STANDINS.md](docs/STANDINS.md) lists every place that matters.
 
@@ -98,6 +100,16 @@ $env:VITAEMU_KEYS = "D:\vita\keys"
 The home screen comes by itself, with the PC's time on its clock. Click a bubble to open it. Use the Release build: a Debug one is many times slower. Add `--keep-writes` to keep what the
 console saves. Restarting, and switching off and on again, work as on a console. So does sleep: press `P`, and about
 15 seconds later the console sleeps with its memory kept; `P` again wakes it.
+
+**Which firmware.** Two updates to 3.65 work, both for development kits; `vitaemu-fw info` shows a file's build number.
+
+| Update | Build | What you get |
+|---|---|---|
+| for kits ("TOOL") | 570280 | the home screen at once, with the kit's own tools |
+| the consumer firmware for kits ("CEX for TOOL") | 570052 | what a console in a shop has: the first setup, where you peel the foil off the screen, then the lock screen, PS Store's bubble and the rest. Without an account, answer "No, I don't" |
+
+The update for ordinary consoles is not known to `install`. The free place on the first page of the consumer firmware is
+Welcome Park's: a factory puts that application on the console, and no update has it.
 
 A console installed with an earlier version of this tool must be installed again: the
 package versions in its sealed storage and the formatted user partitions are new.
@@ -363,7 +375,7 @@ A console installed before VitaEMU had the motion sensor chip has no `motion_fla
 
 Consoles are format 2. One made by an earlier build (format 1) is refused: create a new
 one and install again. `install` works only with a `second_loader` build it knows
-(3.65 TOOL so far), because part of the console's data is derived from constants in
+(those of the two 3.65 updates for kits so far), because part of the console's data is derived from constants in
 that loader.
 
 `install` personalises both loaders for that console and lays the update out as an eMMC:
@@ -427,6 +439,7 @@ skipped otherwise:
 
 - `VITAEMU_KEYS`: the key directory above
 - `VITAEMU_FW_365`: a folder holding `PSP2UPDAT.PUP` and its sceutils output (`PUP`, `PUP_dec`, `SLB2`, `SLB2_dec`, `tools_py3`)
+- `VITAEMU_FW_365_CEX`: a folder holding the `PSP2UPDAT.PUP` of the consumer firmware for kits
 - `VITAEMU_FW_400`: a folder holding a raw `slb2` image with `extracted\slb2`, `decrypted\slb2` and `tools_py3`
 
 ## Documents
