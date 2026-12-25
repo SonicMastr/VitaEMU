@@ -3736,9 +3736,10 @@ void vita_machine_close_turns() {
     CHECK(instructions > 4 * 200 * 5 * 11 && turns <= 4 * 200 * 5);
 }
 
-// The guest's choice of clock, and its divider, from inside a slice.
+// The guest's choice of clock, and its divider, from inside a slice: two clocks an instruction, and
+// 0.2 us more for a read of a device that is not one of the processor's own.
 void vita_machine_arm_clock() {
-    const auto time_of = [](std::uint32_t selector, std::uint32_t divider, std::uint64_t slice) {
+    const auto time_of = [](std::uint32_t selector, std::uint32_t divider, std::uint64_t slice, std::uint32_t device = 0) {
         MachineOptions o = small();
         o.arm_slice = slice;
         VitaMachine m(o);
@@ -3757,6 +3758,11 @@ void vita_machine_arm_clock() {
         p.op(arm::str(2, 0, 4));
         for (int i = 0; i < 1000; i++)
             p.op(arm::kNop);
+        if (device) {
+            p.li(0, device);
+            for (int i = 0; i < 100; i++)
+                p.op(arm::ldr(1, 0, 0));
+        }
         p.op(arm::kWfi);
         load_arm(m, p);
         start_releasing_cmep(m);
@@ -3768,17 +3774,52 @@ void vita_machine_arm_clock() {
     };
     for (const std::uint64_t slice : {7u, 256u}) {
         const Picoseconds fast = time_of(14, 0, slice), slow = time_of(7, 0, slice), half = time_of(7, 8, slice);
-        CHECK(slow - fast > 1000 * (3003 - 2252) && slow - fast < 1010 * (3003 - 2252));
-        CHECK(half - slow > 1000 * 3003 && half - slow < 1010 * 3003);
+        CHECK(slow - fast > 2000 * (3003 - 2252) && slow - fast < 2020 * (3003 - 2252));
+        CHECK(half - slow > 2000 * 3003 && half - slow < 2020 * 3003);
         CHECK(half == time_of(7, 8, 1000));
         CHECK(time_of(8, 0, slice) == fast && time_of(10, 0, slice) == slow);
         for (const auto& [selector, ps] : {std::pair{12u, 8000}, {13u, 4000}})
-            CHECK(time_of(selector, 0, slice) - slow > 1000 * (ps - 3003) && time_of(selector, 0, slice) - slow < 1010 * (ps - 3003));
+            CHECK(time_of(selector, 0, slice) - slow > 2000 * (ps - 3003) && time_of(selector, 0, slice) - slow < 2020 * (ps - 3003));
         for (const std::uint32_t selector : {9u, 15u})
-            CHECK(slow - time_of(selector, 0, slice) > 1000 * (3003 - 2000) && slow - time_of(selector, 0, slice) < 1010 * (3003 - 2000));
+            CHECK(slow - time_of(selector, 0, slice) > 2000 * (3003 - 2000) && slow - time_of(selector, 0, slice) < 2020 * (3003 - 2000));
         for (const std::uint32_t selector : {0u, 2u, 11u, 16u})
             CHECK(time_of(selector, 0, slice) == 0);  // nobody knows these
         CHECK(time_of(7, 16, slice) == 0);
+        // The level 2 cache's controller, then a timer: 66 and 88 whole clocks make 0.2 us.
+        const Picoseconds own = time_of(7, 0, slice, 0x1A00'2000);
+        CHECK(own - slow > 200 * 3003 && own - slow < 210 * 3003);
+        CHECK(time_of(7, 0, slice, 0xE20B'6000) - own == 100 * 66 * 3003);
+        CHECK(time_of(14, 0, slice, 0xE20B'6000) - time_of(14, 0, slice, 0x1A00'2000) == 100 * 88 * 2252);
+    }
+    // What is due at a time comes after the same instruction, whatever the core waited for before.
+    std::vector<std::uint64_t> first;
+    for (const std::uint64_t slice : {1u, 7u, 256u, 4096u}) {
+        MachineOptions o = small();
+        o.arm_slice = slice;
+        VitaMachine m(o);
+        arm::Prog p = arm::park_other_cores();
+        p.li(0, 0xE3103000);
+        p.li(1, 14);
+        p.op(arm::str(1, 0, 0));
+        p.li(0, 0xE20B6000);
+        p.li(2, 1000);
+        const std::uint32_t loop = p.here();
+        p.op(arm::ldr(1, 0, 0));
+        for (int i = 0; i < 200; i++)
+            p.op(arm::kNop);
+        p.op(arm::subs_imm(2, 2, 1));
+        p.bne(loop);
+        p.op(arm::kWfi);
+        load_arm(m, p);
+        start_releasing_cmep(m);
+        std::vector<std::uint64_t> then;
+        for (unsigned n = 1; n <= 10; n++)
+            m.scheduler.schedule(n * 77'700'000, [&] { then.push_back(m.core(0).instructions()); });
+        CHECK(m.run(1'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+        CHECK(then.size() == 10 && then[9] > 100'000 && then[9] < 170'000);
+        if (first.empty())
+            first = then;
+        CHECK(then == first);
     }
 }
 

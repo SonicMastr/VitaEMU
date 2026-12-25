@@ -159,6 +159,35 @@ guest, as on hardware, and the trace says so (`exception: undefined instruction 
 <pc>`). Every register that the code of the 3.65 kernel modules names is there; the list,
 made by reading all of `os0`'s modules, is the table of `arm_kernel_registers_are_there`.
 
+## How long things take
+
+Once the guest has chosen its clock, an instruction takes **two clocks**, whatever it is, and a read of a device
+**0.2 us** besides, in which the core stands still (`ArmCore::set_cost`, `ArmCore::clocks`; `kArmClocks` and `kDeviceRead` in
+`src/machine/vita_machine.cpp`). The processor's private devices (`0x1A000000` on) answer at once, and nobody waits for a write.
+There are no caches to miss. Tested by `arm_clocks` and `vita_machine_arm_clock`.
+
+The two numbers are from a dev kit, where two programs of our own read the performance monitor through `libperf`. One core
+went at 444 MHz; each row is the thread's own clocks, without what it slept:
+
+| Work | Clocks an instruction |
+|---|---|
+| Empty loop; additions that wait for each other | 0.5; 0.8 |
+| `snprintf`, packing and unpacking, `qsort`, `malloc` | 0.85 to 1.3 |
+| Copying 256 bytes at a time; 4 MiB; filling 4 MiB | 1.2; 8.7; 4.4 |
+| Following pointers through 16 KiB, 1 MiB, 4 MiB | 1.0, 7.1, 27 |
+| All sorts of user code by turns | 1.2 |
+| Semaphore, mutex, event flag, memory block, thread | 1.9, 1.9, 1.9, 1.5, 2.3 |
+| A system call that finds nothing to do | 3.1 (627 clocks) |
+| Loading eleven modules, unloading them | 2.9, 1.8 |
+| Asking for a file's state; reading a folder | 6.1 to 6.8; 16 to 21, mostly standing still; why was not looked at |
+
+So user code takes about 1.2 and the kernel 1.5 to 3. During a start and while an application opens, nearly three quarters of the
+instructions here are the kernel's, and at rest on the home screen a little more than a third. Two is the mean for a start; it is too much for
+a program that only computes, and too little for one that misses the caches a lot.
+
+A system call that reads a timer three times takes 887 clocks where one that reads nothing takes 627: 87 clocks a read,
+0.2 us. The user's own time functions, which read the same registers once or three times, differ by 80 clocks a read.
+
 ## Performance monitor
 
 `ArmMonitor` (`src/cpu/arm/arm_monitor.cpp`): the cycle counter and six event counters, by the
@@ -166,8 +195,8 @@ architecture manual's chapter on them and the Cortex-A9 manual's list of events.
 counters with its threads, `libperf` reads them from user mode, and `ScePamgr` and the debugger's
 modules set them for a PC's profiler.
 
-**One instruction is one cycle**, as everywhere here (`docs/STANDINS.md`, 60); a core asleep counts none. So the cycle
-counter says how much code ran, and not how long a Vita takes for it.
+**A cycle is a clock as the core counts them** (above; `docs/STANDINS.md`, 60); a core asleep counts none. So the cycle
+counter fits the timers, but does not say how long a Vita takes for one piece of code or another.
 
 | Events | |
 |---|---|

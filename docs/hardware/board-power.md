@@ -142,12 +142,12 @@ not always hear it, seen with 3.65:
 |---|---|
 | in the first 0.4 s after the SoC went into reset | the syscon does not take it, nor a button that is held from then on |
 | less than 3 s after a wake | the shell passes over it |
-| during a start, before the shell is ready (9 s) | the console sleeps, but on waking the drivers for Bluetooth and the cameras report "busy" without end, and it never sleeps again |
+| during a start, before the shell is ready (19 s) | the console sleeps, but on waking the drivers for Bluetooth and the cameras report "busy" without end, and it never sleeps again |
 | while it goes to sleep | it wakes |
 
-So the button waits until 4 s after a wake, and a console that started less than 15 s ago is not put to sleep: the run just
+So the button waits until 5 s after a wake, and a console that started less than 24 s ago is not put to sleep: the run just
 ends. Its next start is a full one.
 
 A wake in a new process and one in the same process write the same lines, and the ARM cores run the same number of
 instructions to 0.03 %. The lock page is there after 3 s of the machine's time, which take about 2 s on a fast PC; a start
-takes 13 s, which take 20 to 25. Tested by `ernie_real_state`, `sleeping_console_file` and `console_sleeps_between_runs`.
+takes 19 s, which take about 25. Tested by `ernie_real_state`, `sleeping_console_file` and `console_sleeps_between_runs`.

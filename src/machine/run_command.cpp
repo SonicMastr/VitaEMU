@@ -288,9 +288,9 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
     // A piece is known once it is over, so the track is taken as it was this long ago.
     constexpr Picoseconds kLongestPiece = 1'000'000'000'000;
     // The firmware sleeps 16 s after the button. It passes over it for 3 s after it woke. Before its
-    // shell is ready, after 9 s, it does take it, but its drivers do not come back from such a sleep
+    // shell is ready, after 19 s, it does take it, but its drivers do not come back from such a sleep
     // (docs/hardware/board-power.md).
-    constexpr Picoseconds kGoingToSleep = 60'000'000'000'000, kStarting = 15'000'000'000'000, kWakingUp = 4'000'000'000'000;
+    constexpr Picoseconds kGoingToSleep = 60'000'000'000'000, kStarting = 24'000'000'000'000, kWakingUp = 5'000'000'000'000;
     // Just after the SoC went off, for 0.4 s, the syscon does not hear its button.
     constexpr Picoseconds kDeafAfterwards = 1'000'000'000'000;
     constexpr Picoseconds kWaking = 5'000'000'000'000, kComingToRest = 5'000'000'000'000;

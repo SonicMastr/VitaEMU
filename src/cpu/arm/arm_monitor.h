@@ -11,7 +11,7 @@ namespace vitaemu {
 
 // What the core has done so far. The second half is known only while the translated code counts.
 struct ArmCounts {
-    std::uint64_t instructions = 0, exceptions = 0, interrupts = 0, returns = 0, contexts = 0;
+    std::uint64_t instructions = 0, clocks = 0, exceptions = 0, interrupts = 0, returns = 0, contexts = 0;
     std::uint64_t loads = 0, stores = 0, accesses = 0, immediate_branches = 0, jumps = 0, branches = 0, isb = 0, dsb = 0, dmb = 0;
 };
 

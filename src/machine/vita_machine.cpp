@@ -91,6 +91,10 @@ constexpr unsigned kMailboxInterrupt = 200;       // the Cmep's mailbox word is 
 // one gets ahead: kClose, and up to kCloseOn more to end at a branch. The next meeting is about
 // 30 on. A turn cut inside a block costs a translation of its own.
 constexpr std::uint64_t kClose = 8, kCloseFor = 64, kCloseOn = 8;
+// What an ARM instruction takes on average, and a read of a device besides, once the guest has
+// chosen its clock. Measured on a dev kit (docs/hardware/cortex-a9.md, "How long things take").
+constexpr unsigned kArmClocks = 2;
+constexpr Picoseconds kDeviceRead = 200'000;
 constexpr std::uint64_t kSharedSlice = 256;       // a lone ARM core's slice while the Cmep is awake
 constexpr std::uint64_t kVeneziaSlice = MepTurns::kTurn;  // of each of its cores; the VIP's too
 constexpr std::uint64_t kPspSlice = 256;
@@ -110,7 +114,7 @@ constexpr unsigned kDebugSdioInterrupt[2] = {176, 184};  // of the first channel
 }  // namespace
 
 VitaMachine::VitaMachine(const MachineOptions& options)
-    : cmep(options), options_(options), random_(seeded(options.seed)), arm_instruction_(options.arm_ps_per_instruction) {
+    : cmep(options), options_(options), random_(seeded(options.seed)), arm_clock_(options.arm_ps_per_instruction), arm_instruction_(arm_clock_) {
     if (options.arm_slice == 0 || options.cmep_slice == 0 || options.arm_ps_per_instruction == 0)
         throw std::invalid_argument("VitaMachine: a slice and the ARM instruction time must not be 0");
 
@@ -400,10 +404,13 @@ void VitaMachine::map_vip() {
     p.on_arm_clock = [this](unsigned hz) {
         if (is_arm(running_)) {  // what it has run so far took the old time
             time_[running_] = now();
-            slice_start_ = instructions(running_);
+            slice_start_ = spent(running_);
             wake_ends_slice();
         }
-        arm_instruction_ = kSecond / hz;
+        arm_clock_ = kSecond / hz;
+        arm_instruction_ = kArmClocks * arm_clock_;
+        for (const auto& core : cores_)
+            core->set_cost(kArmClocks, static_cast<unsigned>(kDeviceRead / arm_instruction_));
     };
     p.on_vip_clock = [this](unsigned level) {
         vip_instruction_ = level ? kSecond / (kVipMhz[level] * 1'000'000) : 0;
@@ -917,6 +924,11 @@ std::uint64_t VitaMachine::instructions(unsigned processor) {
     return processor == kCmep ? cmep.cpu.instructions() : processor == kVenezia ? venezia_->instructions() : processor == kVip ? vip_->instructions() : cores_[processor - kArm0]->instructions();
 }
 
+// What `elapsed` turns into time: an ARM core's clocks, the instructions of any other.
+std::uint64_t VitaMachine::spent(unsigned processor) {
+    return is_arm(processor) ? cores_[processor - kArm0]->clocks() : instructions(processor);
+}
+
 // Not much further than the one that is behind.
 std::uint64_t VitaMachine::close(unsigned processor) const {
     Picoseconds first = UINT64_MAX;
@@ -994,7 +1006,7 @@ Picoseconds VitaMachine::now() {
     if (running_ == kPsp)
         return kermit_->now();
     std::uint64_t remainder = cmep_remainder_;
-    return time_[running_] + elapsed(running_, instructions(running_) - slice_start_, remainder);
+    return time_[running_] + elapsed(running_, spent(running_) - slice_start_, remainder);
 }
 
 void VitaMachine::wake_ends_slice() {
@@ -1059,8 +1071,8 @@ void VitaMachine::on_arm_post() {
     wake_ends_slice();
 }
 
-// The one place a processor's instructions become time. An ARM instruction takes
-// arm_ps_per_instruction. A Cmep instruction takes one cycle of its clock (MepCpu:
+// The one place a processor's instructions become time. An ARM core counts its clocks
+// (ArmCore::clocks), and one takes arm_clock_. A Cmep instruction takes one cycle of its clock (MepCpu:
 // "one cycle is one instruction"), 10^12 / clock_hz picoseconds, which is not a whole
 // number: the part of a picosecond left over is carried in `cmep_remainder` (in units
 // of 1/clock_hz ps), so the Cmep's time does not depend on how its run was cut into
@@ -1072,7 +1084,7 @@ Picoseconds VitaMachine::elapsed(unsigned processor, std::uint64_t count, std::u
     if (processor == kVip)
         return count * vip_instruction_;
     if (processor != kCmep)
-        return count * arm_instruction_;
+        return count * arm_clock_;
     const std::uint64_t hz = cmep.cpu.clock_hz();
     if (hz == 0)
         throw std::logic_error("VitaMachine: the Cmep's clock rate is 0");
@@ -1135,7 +1147,7 @@ void VitaMachine::apply_reset_write(Picoseconds at) {
 RunResult VitaMachine::run_slice(unsigned processor, std::uint64_t count, std::uint64_t most) {
     running_ = processor;
     sev_ = false;
-    slice_start_ = instructions(processor);
+    slice_start_ = spent(processor);
     cmep.diag.select_processor(processor == kVenezia ? kVenezia0 : processor == kVip ? kVip0 : processor == kPsp ? kPsp0 : processor);
     std::uint32_t up = 0;  // of the Cmep and the four ARM cores
     for (unsigned p = 0; p < kArmEnd; p++)
@@ -1158,7 +1170,7 @@ RunResult VitaMachine::run_slice(unsigned processor, std::uint64_t count, std::u
         throw;
     }
     time_[processor] += processor == kPsp ? psp_time
-                                          : elapsed(processor, is_arm(processor) ? instructions(processor) - slice_start_ : result.cycles, cmep_remainder_);
+                                          : elapsed(processor, is_arm(processor) ? spent(processor) - slice_start_ : result.cycles, cmep_remainder_);
     work_.turns[processor]++;
     work_.instructions[processor] += result.cycles;
     deliver_event();

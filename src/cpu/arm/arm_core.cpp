@@ -23,6 +23,7 @@ namespace vitaemu {
 namespace {
 
 constexpr std::uint64_t kPage = 0x1000, kSpaceEnd = 0x1'0000'0000ull;
+constexpr Addr kPrivate = 0x1A;  // the top byte of the processor's private devices
 constexpr std::uint32_t kCpsrThumb = 0x20, kCpsrFiq = 0x40, kCpsrIrq = 0x80, kCpsrMode = 0x1F, kModeMonitor = 0x16;
 // Exceptions taken one after another with no instruction run between them. A few can
 // be real (an abort, then an interrupt at its vector); a guest whose vector cannot be
@@ -90,9 +91,14 @@ struct ArmCore::Impl {
     std::uint64_t taken = 0, interrupts = 0;  // exceptions, and those of them that are IRQ or FIQ
     bool counting = false, to_count = false;  // the translated code counts what it does; it is to
     std::uint64_t instructions = 0;
+    unsigned cost = 1, read_cost = 0;          // set_cost
+    std::uint64_t waited = 0;                  // for devices: as many clocks
+    std::uint64_t settled = 0, settled_at = 0;  // the clocks of so many instructions, by earlier costs
 
     // The run in progress, or the last one. Unicorn counts the instructions.
     std::uint64_t budget = 0;
+    std::uint64_t waited_now = 0;  // for devices: as long as so many instructions
+    bool waits = false;
     std::uint64_t reported = 0;    // how many Diagnostics has been told about
     unsigned exceptions = 0;       // exceptions taken in a row, with no instruction between them,
     std::uint64_t exceptions_at = 0;  // ... when so many instructions had begun
@@ -151,6 +157,7 @@ struct ArmCore::Impl {
         must(uc_vita_counts(uc, n), "counts");
         ArmCounts c;
         c.instructions = owner->instructions();
+        c.clocks = owner->clocks();
         c.exceptions = taken;
         c.interrupts = interrupts;
         c.returns = n[UC_VITA_COUNT_RETURNS];
@@ -432,6 +439,16 @@ struct ArmCore::Impl {
         return at.pc;
     }
 
+    // The core stands still until a device has answered. Unicorn is told to stop, to go on with a
+    // run that is shorter by that: what is due on the machine's clock must come after the same
+    // instruction however long the runs are.
+    void wait() {
+        waited += std::uint64_t{read_cost} * cost;
+        waited_now += read_cost;
+        waits = true;
+        uc_emu_stop(uc);
+    }
+
     std::uint32_t bus_read(Addr addr, unsigned size) {
         std::uint32_t value = 0;
         if (dead)
@@ -441,6 +458,8 @@ struct ArmCore::Impl {
             BusFault f;
             if (!diag.stopped() && !bus.read(addr, size, value, &f))
                 fault(f, at);
+            if (read_cost && addr >> 24 != kPrivate)
+                wait();
             if (diag.stopped())  // the fault, a device that stops the run itself, or a stuck wait
                 cut();
         } catch (...) {
@@ -525,19 +544,23 @@ struct ArmCore::Impl {
         }
 
         budget = max_instructions;
+        waited_now = 0;
         reported = 0;
-        dead = bad_fetch = sent_event = ended = false;
+        waits = dead = bad_fetch = sent_event = ended = false;
         exceptions = 0;
         thrown.reset();
 
         uc_err err = UC_ERR_OK;
         int halted = 0;
-        std::uint64_t left = max_instructions;
+        std::uint64_t done = 0;
         for (;;) {
             running = true;
-            const std::uint64_t done = max_instructions - left;
-            err = uc_vita_run(uc, count > done ? count - done : 0, left, &left);
+            const std::uint64_t gone = done + waited_now;
+            std::uint64_t left = max_instructions - gone;
+            budget = done + left;
+            err = uc_vita_run(uc, count > gone ? count - gone : 0, left, &left);
             running = false;
+            done = budget - left;
             must(uc_vita_halted(uc, &halted), "halted");
             if (bad_fetch)  // the program counter is left on what could not be fetched
                 write_reg(UC_ARM_REG_PC, fetch_pc | ((read_reg(UC_ARM_REG_CPSR) & kCpsrThumb) ? 1u : 0u));
@@ -547,12 +570,12 @@ struct ArmCore::Impl {
                 must(uc_vita_count_code(uc, to_count), "count");
                 counting = to_count;
             }
-            // A stop that was only for something the guest invalidated: go on.
-            if (maintained && left && !sent_event && !ended && !dead && !halted && !thrown && err == UC_ERR_OK && !diag.stopped())
+            // A stop that was only for something the guest invalidated, or for a device: go on.
+            const bool waited_here = std::exchange(waits, false);
+            if ((maintained || waited_here) && done + waited_now < (waited_now ? count : max_instructions) && !sent_event && !ended && !dead && !halted && !thrown && err == UC_ERR_OK && !diag.stopped())
                 continue;
             break;
         }
-        const std::uint64_t done = max_instructions - left;
         instructions += done;
         if (done > reported)
             diag.note_instructions(done - reported);
@@ -573,7 +596,7 @@ struct ArmCore::Impl {
             say([&] { return std::string("sleep: ") + (halted == 2 ? "wfe" : "wfi") + " at " + hex8(progress().pc); });
             return RunResult{done, StopReason::Sleep};
         }
-        if (!left || sent_event || ended || done >= count)
+        if (sent_event || ended || done + waited_now >= count)
             return RunResult{done, StopReason::Budget};
         // Unicorn has no other reason to return. If it finds one, that is not a sleep.
         diag.stop("cpu error", read_reg(UC_ARM_REG_PC),
@@ -630,6 +653,17 @@ std::uint64_t ArmCore::instructions() const {
     const Impl& s = *impl_;
     const std::uint64_t started = s.running ? s.progress().started : 0;
     return s.instructions + (started ? started - 1 : 0);
+}
+std::uint64_t ArmCore::clocks() const {
+    const Impl& s = *impl_;
+    return s.settled + (instructions() - s.settled_at) * s.cost + s.waited;
+}
+void ArmCore::set_cost(unsigned clocks_each, unsigned device_read) {
+    Impl& s = *impl_;
+    s.settled = clocks() - s.waited;
+    s.settled_at = instructions();
+    s.cost = clocks_each;
+    s.read_cost = device_read;
 }
 void ArmCore::apply(const ArmMaintenance& maintenance) {
     if (impl_->running)

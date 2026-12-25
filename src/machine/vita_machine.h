@@ -321,6 +321,7 @@ private:
     void on_cmep_reset(bool held);
     void on_arm_post();
     std::uint64_t instructions(unsigned processor);
+    std::uint64_t spent(unsigned processor);
     std::uint64_t slice(unsigned processor) const;
     std::uint64_t close(unsigned processor) const;
     std::uint64_t turns_alone(unsigned processor) const;
@@ -384,7 +385,7 @@ private:
     std::shared_ptr<Vip> vip_;
     Picoseconds vip_instruction_ = 0;     // 0: it has no clock
     Picoseconds close_until_ = 0;         // the ARM cores stay close to each other until then
-    Picoseconds arm_instruction_;         // changes with the clock the guest selects
+    Picoseconds arm_clock_, arm_instruction_;  // these change with the clock the guest selects
     std::unique_ptr<Kermit> kermit_;
     bool psp_started_ = false;            // its core has been let go at least once
     std::array<std::shared_ptr<IftuHead>, 2> iftu_;
@@ -401,7 +402,7 @@ private:
     std::uint32_t woken_ = 0;  // a bit for each that `wake` found and that has had no turn since
     std::uint64_t cmep_remainder_ = 0;    // of the Cmep's time: see elapsed
     unsigned running_ = kNobody;          // whose slice it is
-    std::uint64_t slice_start_ = 0;       // that processor's instruction count when the slice began
+    std::uint64_t slice_start_ = 0;       // that processor's `spent` when the slice began
 
     // Held: in reset, or its boot ROM has given up. Waiting: let go, and its boot ROM
     // polls the mailbox for an image's address. In neither does it run an instruction.

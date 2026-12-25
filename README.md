@@ -28,7 +28,7 @@ and show what is there. With `--network` the console has a wired network, and it
 **What does not work yet**
 
 - **Speed.** On a fast PC with nothing else to do, the home screen and Settings run at the console's speed.
-  Starting up does not: the home screen is there after 20 to 25 seconds, while the console's own clock counts 13.
+  Starting up does not: the home screen is there after about 25 seconds, while the console's own clock counts 19.
   With `--resume` the console sleeps while the emulator is closed, and is back in 2 to 3 seconds.
   Opening an application can be up to 3 times slower than on the console for a second or two, and a film plays at a little
   more than half its speed. The [faster build](#build) takes about 15 % less time for a start, and 10 % less for a film.
@@ -300,7 +300,7 @@ reported as information ("stopped beyond what this build models"). Anything else
   the PC's time while the emulator is off. A second run with the same console waits for the end of the first.
 - `--resume <file>` lets the console sleep between two runs. If it sleeps as the run ends, it is kept in that file (about
   50 MB), and the next run with the same options wakes it. Closing the window puts it to sleep first, unless it started
-  less than 15 seconds ago. The file is used once. If the storage has changed since, or the file is damaged, the console
+  less than 24 seconds ago. The file is used once. If the storage has changed since, or the file is damaged, the console
   starts as usual. It needs `--keep-writes`. Treat the file like the console's folder: it holds the console's memory, with
   the secrets in it.
 - `--measure` prints, for each second of the machine's clock, how long it took and what each processor

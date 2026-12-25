@@ -169,6 +169,52 @@ struct Rig {
     bool said(const char* text) const { return diag.report().detail.find(text) != std::string::npos; }
 };
 
+// What the core takes, in its own clocks: two for an instruction and 25 times that to read a device,
+// but not one of its private ones. A run is shorter by what it waited.
+void arm_clocks() {
+    const auto ldrb = [](unsigned rt, unsigned rn) { return 0xE5D0'0021u | rn << 16 | rt << 12; };
+    Rig rig;
+    rig.bus.map_device(0x1A00'0000, 0x100, rig.dev);
+    rig.load(0, {ldrb(2, 1), ldrb(3, 4), add_imm(0, 0, 1), b(0xC, 0)});
+    rig.core.set_reg(1, kDevice);
+    rig.core.set_reg(4, 0x1A00'0000);
+    rig.core.run(8);
+    CHECK(rig.core.clocks() == 8 && rig.core.reg(0) == 2);  // one each, until it is told
+    rig.core.set_cost(2, 25);
+    CHECK(rig.core.clocks() == 8);
+    rig.core.run(1);
+    CHECK(rig.core.clocks() == 8 + 52 && rig.core.instructions() == 9);
+    rig.core.run(3);
+    CHECK(rig.core.clocks() == 8 + 58);
+    const RunResult r = rig.core.run(100);  // 52, 110, 168, 226: more than 200
+    CHECK(r.reason == StopReason::Budget && r.cycles == 13 && rig.core.instructions() == 25 && rig.core.clocks() == 66 + 226);
+    CHECK(rig.core.reg(2) == 0x5A && rig.core.reg(0) == 6);
+    CHECK(rig.core.run(3).cycles == 3 && rig.core.run(28).cycles == 3);  // two more after the read
+    CHECK(rig.core.run(1).cycles == 1 && rig.core.run_to_branch(28, 100).cycles == 4 &&  // and to the branch
+          !rig.diag.stopped());
+
+    // A write does not wait. What it changes counts from the next instruction on.
+    Rig other;
+    other.dev->on_write = [&] { other.core.set_cost(3, 0); };
+    other.load(0, {0xE581'0010u /* str r0, [r1, #0x10] */, ldrb(2, 1), b(8, 8)});
+    other.core.set_reg(1, kDevice);
+    other.core.set_cost(2, 25);
+    other.core.run(4);
+    CHECK(other.core.clocks() == 4 * 3 && other.core.instructions() == 4);
+
+    // The performance monitor's cycles are these; its instructions are not.
+    const auto w = [](unsigned rt, unsigned crm, unsigned opc2) { return mcr(15, 0, rt, 9, crm, opc2); };
+    const auto get = [](unsigned rt, unsigned crm, unsigned opc2) { return mrc(15, 0, rt, 9, crm, opc2); };
+    Rig seen;
+    seen.load(0, {mov_imm(0, 0), w(0, 12, 5), mov_imm(0, 0x68), w(0, 13, 1), 0xE3E0'0000u /* mvn r0, #0 */, w(0, 12, 1), mov_imm(0, 1), w(0, 12, 0),
+                  get(5, 13, 0), get(6, 13, 2), ldrb(2, 1), get(7, 13, 0), get(8, 13, 2), b(0x34, 0x34)});
+    seen.core.set_reg(1, kDevice);
+    seen.core.set_cost(2, 25);
+    for (int n = 0; n < 14; n++)
+        seen.core.run(1);
+    CHECK(!seen.diag.stopped() && seen.core.reg(7) - seen.core.reg(5) == 3 * 2 + 50 && seen.core.reg(8) - seen.core.reg(6) == 3);
+}
+
 void arm_runs_counted() {
     Rig rig;
     rig.load(0, {
@@ -2465,7 +2511,7 @@ void arm_kernel_registers_are_there() {
         throw TestFailure("the kernel's code uses these:" + missing);
 }
 
-// The performance monitor. One instruction is one cycle; sleep is none.
+// The performance monitor. One instruction is one cycle (but see arm_clocks); sleep is none.
 void arm_performance_monitor() {
     constexpr std::uint32_t kPmcr = 0x4109'3000;
     const auto w = [](unsigned rt, unsigned crm, unsigned opc2) { return mcr(15, 0, rt, 9, crm, opc2); };
@@ -2542,22 +2588,22 @@ void arm_performance_monitor() {
 void arm_performance_monitor_alone() {
     ArmMonitor m;
     ArmCounts n;
-    n.instructions = 1000;
+    n.clocks = 1000;
     m.write(0xD0, 0, n);
     m.write(0xC1, 0x8000'0000, n);
     m.write(0xC0, 9, n);  // on, one of 64
     for (unsigned i = 0; i < 129; i++) {
-        n.instructions++;
+        n.clocks++;
         (void)m.read(0xD0, n);  // looking loses nothing
     }
     CHECK(m.read(0xD0, n) == 2);
-    n.instructions += 63;
+    n.clocks += 63;
     CHECK(m.read(0xD0, n) == 3);
-    n.instructions += 40;
+    n.clocks += 40;
     m.write(0xC0, 1 | 4 | 8, n);  // from nothing again
-    n.instructions += 63;
+    n.clocks += 63;
     CHECK(m.read(0xD0, n) == 0);
-    n.instructions++;
+    n.clocks++;
     CHECK(m.read(0xD0, n) == 1);
 
     // A counter that is given another event begins with what comes now.
@@ -2904,6 +2950,7 @@ void arm_exception_storm_ends() {
 
 void register_arm_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["arm_runs_counted"] = arm_runs_counted;
+    tests["arm_clocks"] = arm_clocks;
     tests["arm_address_spaces_kept"] = arm_address_spaces_kept;
     tests["arm_counts_at_any_length"] = arm_counts_at_any_length;
     tests["arm_long_chains"] = arm_long_chains;

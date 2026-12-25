@@ -11,8 +11,8 @@ namespace {
 // PMCR: implementer ARM, this processor, six counters.
 constexpr std::uint32_t kIdentity = 0x4109'3000, kEnable = 1, kResetEvents = 2, kResetCycles = 4, kDivide = 8, kKept = 0x39;
 
-// How often an event has happened, or nothing if it is not modelled. One instruction is one cycle
-// here, and there are no caches, no lookaside buffers, no branch prediction and no waiting: what
+// How often an event has happened, or nothing if it is not modelled. A cycle is one of
+// ArmCore::clocks. There are no caches, no lookaside buffers, no branch prediction and no waiting: what
 // counts their misses and stalls stays at zero (docs/STANDINS.md).
 std::optional<std::uint64_t> count_of(unsigned event, const ArmCounts& n) {
     switch (event) {
@@ -25,7 +25,7 @@ std::optional<std::uint64_t> count_of(unsigned event, const ArmCounts& n) {
     case 0x0B: return n.contexts;
     case 0x0C: return n.jumps;
     case 0x0D: return n.immediate_branches;
-    case 0x11: return n.instructions;  // cycles
+    case 0x11: return n.clocks;
     case 0x12: return n.branches;
     case 0x68: return n.instructions;
     case 0x72: return n.accesses;  // instructions for the load and store unit
@@ -75,7 +75,7 @@ void ArmMonitor::settle(const ArmCounts& now) {
     };
     for (unsigned n = 0; n < kEvents; n++)
         add(counters_[n], n, count_of(counters_[n].event, now).value_or(0));
-    add(cycles_, kCycles, now.instructions);
+    add(cycles_, kCycles, now.clocks);
 }
 
 // Nothing may run that counts something else than it says.

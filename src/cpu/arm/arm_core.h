@@ -85,6 +85,13 @@ public:
     // Completed since construction. Asked from inside a run (by a device the core is
     // accessing), it counts the instructions before the one making the access.
     std::uint64_t instructions() const;
+    // How many of the core's clocks that took, as the costs were at the time. set_cost says what an
+    // instruction takes, and as how many instructions a read of a device counts besides (1 and 0
+    // without it). The private devices of the processor, at 0x1Axxxxxx, answer at once, and nobody
+    // waits for a write. A run is shorter by the instructions it waited for.
+    // Both may be called by a device the core is accessing.
+    void set_cost(unsigned clocks_each, unsigned device_read);
+    std::uint64_t clocks() const;
     unsigned index() const;
 
     // Drops it on this core. More than was asked for may go. Not from inside this core's
