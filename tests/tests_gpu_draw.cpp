@@ -12,6 +12,7 @@
 #include "gpu_world.h"
 #include "hw/gpu/colours.h"
 #include "hw/gpu/lanes.h"
+#include "hw/gpu/planes.h"
 #include "hw/gpu/renderer.h"
 #include "hw/gpu/texture.h"
 #include "hw/gpu/usse.h"
@@ -283,7 +284,7 @@ void ram_gate_waits() {
 
 // Triangles of all sizes and kinds, over and through each other: the same bits however many
 // threads draw them, with and without AVX2, and in every version that means to change none.
-constexpr std::uint64_t kSameAsEver = 0xAB82'A229'9C83'9297;
+constexpr std::uint64_t kSameAsEver = 0xA9D8'590D'351A'A10E;
 void gpu_picture_same_every_way() {
     const auto drawn = [](unsigned seed, unsigned workers, bool allowed) {
         allow_eights(allowed);
@@ -719,6 +720,36 @@ void gpu_picture_interpolates() {
     // One that is no number has every bit but those, and no sign
     for (const std::uint32_t none : {0x7FC0'0000u, 0xFFC1'2345u})
         CHECK(across(std::bit_cast<float>(none), 1, 20) == 0x7FFF'FF00);
+}
+
+// 1 / w of a corner, as a dev kit has it. At all of these the nearest float is the next one.
+void gpu_corner_reciprocal() {
+    struct Pair {
+        std::uint32_t w, over;
+    };
+    const Pair kit[] = {{0x3F88'0520, 0x3F70'E7DC}, {0x3F98'7000, 0x3F56'F5D1}, {0x3FA6'64C0, 0x3F44'EE42}, {0x3FB7'6700, 0x3F32'AAD3}, {0x3FC7'EE80, 0x3F23'E561}, {0x3FD9'2120, 0x3F16'EA24},
+                {0x3FE7'8620, 0x3F0D'8824}, {0x3FF8'2F00, 0x3F04'0802}, {0x3F88'6C65, 0x3F70'3180}, {0x3F98'A105, 0x3F56'B0C7}, {0x3FA7'1045, 0x3F44'2413}, {0x3FB7'E845, 0x3F32'2D3D},
+                {0x3FC8'22A5, 0x3F23'BAAD}, {0x3FD8'7E05, 0x3F17'5BD7}, {0x3FE7'7645, 0x3F0D'91D6}, {0x3FF7'9CE5, 0x3F04'55EA}, {0x3F88'08FF, 0x3F70'E101}, {0x3F97'947F, 0x3F58'2D1A},
+                {0x3FA6'483F, 0x3F45'1004}, {0x3FB6'C83F, 0x3F33'4601}, {0x3FC6'6ADF, 0x3F25'2591}, {0x3FD8'3CDF, 0x3F17'8971}, {0x3FE7'5F1F, 0x3F0D'A000}, {0x3FF8'9E1F, 0x3F03'CCFF}};
+    const auto over = [](std::uint32_t w) { return bits(one_over_w(std::bit_cast<float>(w))); };
+    for (const Pair& p : kit) {
+        CHECK(over(p.w) == p.over);
+        CHECK(over(p.w + (3u << 23)) == p.over - (3u << 23) && over(p.w | 1u << 31) == (p.over | 1u << 31));
+    }
+    CHECK(over(0x3F80'0000) == 0x3F80'0000 && over(0x4080'0000) == 0x3E80'0000 && over(0x3E80'0000) == 0x4080'0000);
+    // All over the way from 1 to 2, in units of the last of 24 bits. The table has 3 to 47 of
+    // 160,000 of the kit's a unit off, the nearest float 27,000.
+    std::uint64_t sum = 0xCBF2'9CE4'8422'2325;
+    std::uint32_t before = 0x3F80'0001;
+    for (std::uint32_t part = 0; part < 1u << 23; part += 64) {
+        const std::uint32_t at = over(0x3F80'0000 + part);
+        CHECK(at < before);
+        before = at;
+        sum = (sum ^ (part ? at - 0x3E80'0000 : 1u << 24)) * 0x100'0000'01B3;
+    }
+    CHECK(sum == 0xEE43'48C1'68A3'62FE);
+    // What has no such parts is left to the PC
+    CHECK(over(0) == 0x7F80'0000 && over(0x7F80'0000) == 0 && std::isnan(one_over_w(std::bit_cast<float>(0x7FC0'0000u))));
 }
 
 // To the last bit, as a dev kit has it: values between the corners, and the depth.
@@ -1835,6 +1866,7 @@ void register_gpu_draw_tests(std::map<std::string, std::function<void()>>& tests
     tests["gpu_picture_samples"] = gpu_picture_samples;
     tests["gpu_samples_mean"] = gpu_samples_mean;
     tests["gpu_picture_interpolates"] = gpu_picture_interpolates;
+    tests["gpu_corner_reciprocal"] = gpu_corner_reciprocal;
     tests["gpu_picture_to_the_bit"] = gpu_picture_to_the_bit;
     tests["gpu_picture_coordinates"] = gpu_picture_coordinates;
     tests["gpu_picture_formats"] = gpu_picture_formats;

@@ -358,14 +358,26 @@ Drawn so: colour as below, one, two or four samples a pixel.
 
 A shape is cut where its w falls below the least one (word 11 of the state), and where a vertex's z,
 before the viewport, leaves the range from -w to w. Of a point its corner decides: it is there as a
-whole or not at all. A corner is placed with 1 / w rounded to a 32-bit float; the products with that
-and with the viewport are not rounded in between. Places are then rounded to 1/16 of a pixel. Front
+whole or not at all. A corner is placed with 1 / w as a 32-bit float (see below); the products with
+that and with the viewport are not rounded in between. Places are then rounded to 1/16 of a pixel. Front
 faces are those that run **with** the clock on the screen; cull mode 1 leaves those out, 2 the others.
 A sample right on a left or an upper side belongs to the triangle, one right on another side does not.
 
 A triangle that has lost one corner has four. The chip draws it as two triangles, each with its own
 values, for the new corners are rounded to 1/16 of a pixel as well. The line that parts the two never
 runs from the uppermost corner to the lowest one. Which one it is otherwise is not known.
+
+The 1 / w of a corner is a table's, but not the one the shaders have: 128 parabolas over the way from
+1 to 2 (`one_over_w` in `src/hw/gpu/planes.cpp`). With `t` the 16 bits below the first 7, less 2^15:
+
+- `start * 4 + slope * t / 2^13 + square * t^2 / 2^28`, in sixteenths of the last of 24 bits, plus 8
+  of them, cut.
+- Both products are made in lines, two bits of `t` or of the square's coefficient a line, and each line
+  is rounded on its own: to a sixteenth, and to a quarter of one. A line below 0 has its bits turned
+  round without one being added. The lowest bit of the square's coefficient is a line of its own.
+- `t` goes into its square without its two lowest bits, and the first 12 bits are kept of that.
+
+A power of two gives an exact one. In one of six places the nearest 32-bit float would be another one.
 
 The depth is even over the screen. The depth bias is added at each corner: so many units of the
 last bit that a 32-bit float of that corner's depth has; then the slope factor times the sum of the
@@ -553,9 +565,10 @@ differs:
 
 - Values between the corners are the same at 98 of 100 pixels, or at 90 where w changes; the others are
   mostly a step of their 16 bits off. Where a texture is read, no texel was another one.
-- The 1 / w of a corner is a table's too, but not the shaders' one: up to three steps off the nearest
-  32-bit float, which is what is taken here. So with the viewport a depth of 32 bits is off, mostly by a step, at 45 of 100 pixels,
-  and without it at 20. One of 16 bits is off at about 1 of 1,000.
+- A depth of 32 bits is off, mostly by a step, at 20 of 100 pixels, and with the viewport at 29. One of
+  16 bits is off at about 1 of 1,000.
+- The 1 / w of a corner: 109 of 643,000 are a step off, all of them where what the square of `t` loses
+  is just below a whole step.
 - Where a triangle is cut at the near or the far plane, the parting line is often the other one. The
   values there are then up to a sixteenth of a pixel's worth off.
 - The place of a line's moved end is one sixteenth of a pixel off for a few slanted lines: 2 or 3

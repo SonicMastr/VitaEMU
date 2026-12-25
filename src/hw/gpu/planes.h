@@ -8,6 +8,9 @@
 
 namespace vitaemu {
 
+// 1 / w of a corner, which everything of it is multiplied by: not always the nearest float.
+float one_over_w(float w);
+
 // Three places on the screen between which values change, in sixteenths of a pixel. On one line
 // they have none between them: every value is no number then.
 class Between {

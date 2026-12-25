@@ -753,18 +753,24 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
 
     // Where the viewport puts a corner, and its depth: times 1 / w, which is a float, then the
     // rest in one go
-    const auto place_of = [&](const float* c, unsigned axis) {
-        return placed ? c[axis] : static_cast<float>(static_cast<double>(c[axis]) * (1.0f / c[3]) * vp[2 * axis + 1] + vp[2 * axis]);
+    struct Corner {
+        const float* at;
+        float over;  // 1 / w
+        const float& operator[](unsigned n) const { return at[n]; }
+    };
+    const auto corner_at = [&](const float* c) { return Corner{c, placed ? c[3] : one_over_w(c[3])}; };
+    const auto place_of = [&](const Corner& c, unsigned axis) {
+        return placed ? c[axis] : static_cast<float>(static_cast<double>(c[axis]) * c.over * vp[2 * axis + 1] + vp[2 * axis]);
     };
     const auto snapped = [](float at) { return static_cast<int>(std::floor(at * kFine + 0.5f)); };
-    const auto on_screen = [&](const float* c, unsigned axis) { return snapped(place_of(c, axis)); };
+    const auto on_screen = [&](const Corner& c, unsigned axis) { return snapped(place_of(c, axis)); };
     struct Face {
         std::uint32_t front, bias, stencil;
     };
     const Face front{state.front, state.bias, state.stencil}, back{state.back[0], state.back[1], state.back[2]};
     // Three corners and where on the screen they are, not on one line
     struct Three {
-        std::array<const float*, 3> c;
+        std::array<Corner, 3> c;
         std::array<int, 3> x, y;
     };
     // A shape that has the words of this face, its values from three corners and its depth from
@@ -781,7 +787,7 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
         const int units = signed_five(face.bias >> 16), slopes = signed_five(face.bias >> 21);
         double z[3];
         for (unsigned n = 0; n < 3; n++) {
-            t.w[n] = placed ? c[n][3] : 1.0f / c[n][3];
+            t.w[n] = c[n].over;
             z[n] = place_of(deep.c[n], 2);
             if (units)
                 z[n] += units * static_cast<double>(std::bit_cast<float>(std::bit_cast<std::uint32_t>(static_cast<float>(z[n])) & 0x7F80'0000)) / (1 << 23);
@@ -817,7 +823,7 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
         picture.triangles.push_back(t);
     };
     // A line: across the longer of its ways so many pixels as it is wide, with the same values.
-    const auto line = [&](const Face& face, const float* from, const float* to, const Three* values) {
+    const auto line = [&](const Face& face, const Corner& from, const Corner& to, const Three* values) {
         const std::array<int, 2> a{on_screen(from, 0), on_screen(from, 1)}, b{on_screen(to, 0), on_screen(to, 1)};
         if (a == b)
             return;
@@ -872,7 +878,7 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
         picture.triangles.push_back(t);
     };
     // A square round a corner
-    const auto point = [&](const Face& face, const float* c, float size, const Three* values) {
+    const auto point = [&](const Face& face, const Corner& c, float size, const Three* values) {
         const float x = place_of(c, 0), y = place_of(c, 1);
         const int left = snapped(x - size / 2), right = snapped(x + size / 2), top = snapped(y - size / 2), bottom = snapped(y + size / 2);
         if (left >= right || top >= bottom)
@@ -900,15 +906,15 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
         if (corners.size() != draw.ends)
             return;
         if (draw.ends == 2)
-            return line(front, &places[corners[0]], &places[corners[1]], nullptr);
+            return line(front, corner_at(&places[corners[0]]), corner_at(&places[corners[1]]), nullptr);
         const float size = places[corners[0] + draw.size_at];
         if (std::isnan(size))
             throw GpuUnknown("a point whose width is not a number");
-        return point(front, &places[corners[0]], std::clamp(size, 1.0f, kMostPoint), nullptr);
+        return point(front, corner_at(&places[corners[0]]), std::clamp(size, 1.0f, kMostPoint), nullptr);
     }
     cut({0, 1, 2});
     for (std::size_t fan = 1; fan + 1 < corners.size(); fan++) {
-        const float *a = &places[corners[0]], *b = &places[corners[fan]], *c = &places[corners[fan + 1]];
+        const Corner a = corner_at(&places[corners[0]]), b = corner_at(&places[corners[fan]]), c = corner_at(&places[corners[fan + 1]]);
         const std::array<int, 3> x{on_screen(a, 0), on_screen(b, 0), on_screen(c, 0)}, y{on_screen(a, 1), on_screen(b, 1), on_screen(c, 1)};
         const std::int64_t area = std::int64_t{x[1] - x[0]} * (y[2] - y[0]) - std::int64_t{x[2] - x[0]} * (y[1] - y[0]);
         // Front faces are the ones that run with the clock on the screen. Whatever way they are drawn
@@ -924,19 +930,19 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
             if (same(0, 1) || same(1, 2) || same(2, 0))
                 continue;
             std::vector<float>& held = values_from_;
-            held.assign(a, a + stride);
-            held.insert(held.end(), b, b + stride);
-            held.insert(held.end(), c, c + stride);
-            const Three values{{&held[0], &held[stride], &held[std::size_t{2} * stride]}, x, y};
+            held.assign(a.at, a.at + stride);
+            held.insert(held.end(), b.at, b.at + stride);
+            held.insert(held.end(), c.at, c.at + stride);
+            const Three values{{Corner{&held[0], a.over}, Corner{&held[stride], b.over}, Corner{&held[std::size_t{2} * stride], c.over}}, x, y};
             for (unsigned n = 0; n < 3; n++) {
                 if (mode == kSidesAsLines)
                     cut({n, (n + 1) % 3});
                 else
                     cut({n});
                 if (mode == kSidesAsLines && corners.size() == 2)
-                    line(face, &places[corners[0]], &places[corners[1]], &values);
+                    line(face, corner_at(&places[corners[0]]), corner_at(&places[corners[1]]), &values);
                 else if (mode == kCornersAsPoints && corners.size() == 1)
-                    point(face, &places[corners[0]], static_cast<float>((face.front >> kWidthAt) + 1), &values);
+                    point(face, corner_at(&places[corners[0]]), static_cast<float>((face.front >> kWidthAt) + 1), &values);
             }
             return;
         }
