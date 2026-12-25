@@ -1,5 +1,7 @@
 #include "cpu/mep/mep_control_bus.h"
 
+#include <bit>
+
 namespace vitaemu {
 
 void MepControlBus::reset() {
@@ -15,12 +17,10 @@ unsigned MepControlBus::level_of(unsigned channel) const {
 
 void MepControlBus::evaluate() {
     const unsigned mask_level = (vector_ >> 8) & 0xF;
-    const std::uint32_t candidates = lines_ & enable_;
     int best = -1;
     unsigned best_level = mask_level;
-    for (unsigned channel = 0; channel < 32 && candidates >> channel; channel++) {
-        if (!((candidates >> channel) & 1))
-            continue;
+    for (std::uint32_t candidates = lines_ & enable_; candidates; candidates &= candidates - 1) {
+        const auto channel = static_cast<unsigned>(std::countr_zero(candidates));
         const unsigned level = level_of(channel);
         if (level > best_level) {  // strictly above the mask, and above any earlier channel
             best = static_cast<int>(channel);

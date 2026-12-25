@@ -92,7 +92,7 @@ constexpr unsigned kMailboxInterrupt = 200;       // the Cmep's mailbox word is 
 // 30 on. A turn cut inside a block costs a translation of its own.
 constexpr std::uint64_t kClose = 8, kCloseFor = 64, kCloseOn = 8;
 constexpr std::uint64_t kSharedSlice = 256;       // a lone ARM core's slice while the Cmep is awake
-constexpr std::uint64_t kVeneziaSlice = 64;        // of each of its cores
+constexpr std::uint64_t kVeneziaSlice = MepTurns::kTurn;  // of each of its cores; the VIP's too
 constexpr std::uint64_t kPspSlice = 256;
 constexpr unsigned kUsbPort = 2;
 constexpr unsigned kPspInterrupt = 64;             // of line 0 from the PSP
@@ -955,6 +955,26 @@ std::uint64_t VitaMachine::until_event(unsigned processor) const {
     return (at - time_[processor] + each - 1) / each;
 }
 
+// A media processor that is the only one awake would get one turn after the other. It gets them as
+// one, to the end of the turn in which the loop would find something else to do; what wakes another
+// processor ends it at the end of a turn too (wake_ends_slice).
+std::uint64_t VitaMachine::turns_alone(unsigned processor) const {
+    if (frame_open_ || (processor == kVip && vip_instruction_ != kVipClock))  // else its turns begin by the clock
+        return kVeneziaSlice;
+    for (unsigned p = 0; p < kProcessors; p++)
+        if (p != processor && awake(p))
+            return kVeneziaSlice;
+    Picoseconds until = next_second_;
+    if (ernie_)
+        until = std::min(until, ernie_->now() - ernie_start_ + kIdleSyscon);
+    if (motion_ && !motion_->idle())
+        until = std::min(until, motion_->now() + kIdleSyscon - ernie_start_);
+    if (until <= time_[processor])
+        return kVeneziaSlice;
+    const Picoseconds turn = kVeneziaSlice * (processor == kVip ? kVipClock : kVeneziaInstruction);
+    return (until - time_[processor] + turn - 1) / turn * kVeneziaSlice;
+}
+
 // After a sev, with nobody running. The core that ran it has set its own register.
 void VitaMachine::deliver_event() {
     if (!std::exchange(sev_, false))
@@ -982,6 +1002,10 @@ void VitaMachine::wake_ends_slice() {
         cores_[running_ - kArm0]->end_run();
     else if (running_ == kCmep)
         cmep.cpu.end_run();
+    else if (running_ == kVenezia)
+        venezia_->end_turn();
+    else if (running_ == kVip)
+        vip_->end_turn();
 }
 
 void VitaMachine::on_cmep_reset(bool held) {
@@ -1260,7 +1284,7 @@ VitaMachine::End VitaMachine::run_loop(std::uint64_t max_instructions) {
             }
             woken_ &= ~(1u << p);
             // What is due on the clock comes after the same instruction however long the turns are.
-            const std::uint64_t wanted = slice(p), left = std::min(until_event(p), max_instructions - done);
+            const std::uint64_t wanted = (p == kVenezia || p == kVip) && !asleep_still ? turns_alone(p) : slice(p), left = std::min(until_event(p), max_instructions - done);
             const RunResult result = run_slice(p, std::min(wanted, left), time_[p] < close_until_ ? std::min(wanted + kCloseOn, left) : left);
             if (result.reason == StopReason::Sleep && result.cycles == 0) {
                 asleep_[p] = true;  // still asleep: nothing woke it

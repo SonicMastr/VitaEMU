@@ -26,7 +26,6 @@ constexpr Addr kDoorbells = 0xE310'6000;
 constexpr Addr kVideo = 0x004F'5000;
 constexpr unsigned kDoorbellChannel = 15, kEachOtherChannel = 17, kVideoChannel = 21;
 constexpr std::uint32_t kFirstId = 0x0030'0500;
-constexpr std::uint64_t kStep = 16;                        // of one core before the next one's turn
 }  // namespace
 
 // The doorbells from the cores' side: what the ARM rings they clear, and the other way.
@@ -55,11 +54,23 @@ private:
 
 struct Venezia::Cores {
     explicit Cores(Venezia& owner);
-    void doorbell(bool level) {
-        for (auto& core : cpu)
-            core->set_irq(kDoorbellChannel, level);
+    void set_irq(unsigned core, unsigned channel, bool level) {
+        cpu[core]->set_irq(channel, level);
+        if (cpu[core].get() != turns.core() && !cpu[core]->stays_asleep())
+            turns.end_step();
+    }
+    bool others_sleep(unsigned than) const {
+        for (unsigned core = 0; core < kCores; core++)
+            if (core != than && !cpu[core]->stays_asleep())
+                return false;
+        return true;
+    }
+    void set_irq_of_all(unsigned channel, bool level) {
+        for (unsigned core = 0; core < kCores; core++)
+            set_irq(core, channel, level);
     }
 
+    MepTurns& turns;
     Bus bus;
     std::array<std::unique_ptr<MepCpu>, kCores> cpu;
 };
@@ -108,7 +119,7 @@ private:
 
     // The clock, or what core `n` has run of it.
     std::uint64_t now(unsigned n) const {
-        return n == kCores ? owner_.turn_began_ + owner_.turn_of_->instructions() : owner_.running_->cpu[n]->instructions();
+        return n == kCores ? owner_.turn_began_ + owner_.turns_.core()->instructions() : owner_.running_->cpu[n]->instructions();
     }
     std::uint64_t counted(unsigned n) const { return kept_[n] + (counting_ && (chosen_ >> n & 1) ? now(n) - since_[n] : 0); }
     void settle() {
@@ -180,13 +191,13 @@ private:
             throw UnmappedOffset(name(), offset);
         return {bank, core, reg, sets_[bank][core]};
     }
-    void raise(unsigned core) { cores_.cpu[core]->set_irq(kEachOtherChannel, (sets_[0][core].callers & sets_[0][core].heard) != 0); }
+    void raise(unsigned core) { cores_.set_irq(core, kEachOtherChannel, (sets_[0][core].callers & sets_[0][core].heard) != 0); }
 
     Cores& cores_;
     std::array<std::array<Set, kCores>, 2> sets_ = {};
 };
 
-Venezia::Cores::Cores(Venezia& owner) {
+Venezia::Cores::Cores(Venezia& owner) : turns(owner.turns_) {
     const VeneziaWindows w = owner.windows ? owner.windows() : VeneziaWindows{};
     // What is RAM of `size` bytes at physical `from`, at the cores' address `at`.
     const auto map = [&](Addr at, Addr from, std::uint64_t size, const char* what) {
@@ -221,10 +232,7 @@ Venezia::Cores::Cores(Venezia& owner) {
     bus.map_device(kLocks, 0x1000, std::make_shared<Locks>(owner));
     bus.map_device(kCalls, 0x1000, std::make_shared<Calls>(*this));
     // Whichever core has the channel enabled hears the macroblock unit.
-    bus.map_device(kVideo, 0x400, std::make_shared<VideoUnit>(bus, [this](bool level) {
-        for (auto& core : cpu)
-            core->set_irq(kVideoChannel, level);
-    }));
+    bus.map_device(kVideo, 0x400, std::make_shared<VideoUnit>(bus, [this](bool level) { set_irq_of_all(kVideoChannel, level); }));
     bus.map_device(kDoorbells, 0x1000, std::make_shared<Bells>(owner));
     bus.set_observer(&owner.diag_);
     for (unsigned n = 0; n < kCores; n++) {
@@ -262,7 +270,7 @@ void Venezia::hold(bool held) {
 void Venezia::set_ring(unsigned slot, std::uint32_t value) {
     ring_[slot] = value;
     if (running_)
-        running_->doorbell(std::any_of(ring_.begin(), ring_.end(), [](std::uint32_t r) { return r != 0; }));
+        running_->set_irq_of_all(kDoorbellChannel, std::any_of(ring_.begin(), ring_.end(), [](std::uint32_t r) { return r != 0; }));
 }
 
 void Venezia::set_back(unsigned slot, std::uint32_t value) {
@@ -277,10 +285,9 @@ RunResult Venezia::run(std::uint64_t count) {
         return {0, StopReason::Sleep};
     const unsigned selected = diag_.selected_processor();
     const std::uint64_t began = clock ? clock() : instructions_;
-    std::uint64_t done = 0;
     StopReason reason = StopReason::Budget;
-    while (done < count && reason == StopReason::Budget) {
-        const std::uint64_t step = std::min(kStep, count - done);
+    turns_.begin(count);
+    while (!turns_.over() && reason == StopReason::Budget) {
         std::uint64_t most = 0;
         bool asleep = true;
         for (unsigned n = 0; n < kCores && reason != StopReason::Fault; n++) {
@@ -288,9 +295,9 @@ RunResult Venezia::run(std::uint64_t count) {
                 continue;
             diag_.select_processor(first_processor_ + n);
             diag_.set_processor_running(first_processor_ + n, true);
-            turn_of_ = running_->cpu[n].get();
-            turn_began_ = began + done - turn_of_->instructions();
-            const RunResult r = running_->cpu[n]->run(step);
+            const bool alone = most == 0 && turns_.may_run_on() && running_->others_sleep(n);
+            turn_began_ = began + turns_.done() - running_->cpu[n]->instructions();
+            const RunResult r = turns_.run(*running_->cpu[n], alone ? turns_.left() : turns_.step());
             most = std::max(most, r.cycles);
             asleep = asleep && r.reason == StopReason::Sleep;
             if (r.reason == StopReason::Sleep)
@@ -298,13 +305,15 @@ RunResult Venezia::run(std::uint64_t count) {
             if (r.reason == StopReason::Fault)
                 reason = StopReason::Fault;
         }
-        done += most;
-        instructions_ += most;
+        turns_.pass(most);
         // One may have been woken by another after its turn.
         if (reason == StopReason::Budget && asleep && stays_asleep())
             reason = StopReason::Sleep;
     }
     diag_.select_processor(selected);
+    const std::uint64_t done = turns_.done();
+    turns_.begin(0);
+    instructions_ += done;
     return {done, reason};
 }
 

@@ -482,6 +482,83 @@ void vip_rests() {
     CHECK(r.reason == StopReason::Sleep && r.cycles > 900 && r.cycles < 1200 && c.vip.stays_asleep());
 }
 
+// Whole turns can be of any length, as Venezia's can (venezia_long_turns): each core has a timer
+// that it starts again and again beside its work, rings the ARM and hears it.
+void vip_long_turns() {
+    Asm a(0x0080'0000);
+    a.jmp24(0x0080'0100);
+    a.org(0x0080'0030 + 4 * 1); a.jmp24(0x0080'0280);
+    a.org(0x0080'0030 + 4 * 4); a.jmp24(0x0080'0300);
+    a.org(0x0080'0100);
+    a.ldc(r7, c_id); a.srli(r7, 16);
+    a.li(r10, 0x4000'1000); a.mov(r1, r7); a.slli(r1, 12); a.add3(r10, r10, r1);  // where it writes
+    a.mov(r8, r7); a.slli(r8, 2); a.neg(r8, r8);  // its words of the mailbox
+    a.li(r1, 0x3'0030); a.stcb(r1, 4);
+    a.movi8(r1, ~2); a.stcb(r1, 3);
+    a.movi8(r1, 0x12); a.stcb(r1, 2);
+    a.movi8(r1, 1); a.stcb(r1, 0x4000); a.stcb(r1, 0x4002);
+    a.movi16(r1, 1000); a.mul(r1, r7); a.ldc(r1, c_lo); a.add3i(r1, r1, 301); a.stcb(r1, 0x4007);  // core 1 rests longer
+    a.movi8(r1, 1); a.stcb(r1, 0x4005);
+    a.movi8(r6, 90); a.bnei(r7, 1, "set"); a.movi8(r6, 20);  // so many times
+    a.label("set");
+    a.movu16(r1, 0x101); a.stc(r1, c_psw);
+    a.bnez(r7, "wait");
+    a.movi8(r5, 100);
+    a.label("round");
+    a.mov(r1, r5); a.slli(r1, 3); a.sub(r1, r5); a.and3(r1, r1, 0xFF);
+    a.label("work"); a.addi(r1, -1); a.bgei(r1, 0, "work");
+    a.and3(r2, r5, 15); a.bnez(r2, "quiet");
+    a.li(r2, 0xE310'6054); a.add3(r2, r2, r8); a.movi8(r1, 1); a.sw(r1, r2);
+    a.label("quiet"); a.addi(r5, -1); a.bnez(r5, "round");
+    a.label("wait"); a.halt(); a.bra("wait");
+    a.org(0x0080'0280);  // the ARM rings
+    a.li(r9, 0xE310'6154); a.add3(r9, r9, r8); a.lw(r11, r9); a.sw(r11, r9);
+    a.ldcb(r9, 0x4004); a.sw(r9, r10); a.addi(r10, 4);
+    a.reti();
+    a.org(0x0080'0300);  // the timer
+    a.movi8(r9, 0); a.stcb(r9, 1);
+    a.ldcb(r9, 0x4004); a.sw(r9, r10); a.addi(r10, 4);
+    a.addi(r6, -1); a.beqz(r6, "enough");
+    a.movi8(r9, 1); a.stcb(r9, 0x4005);
+    a.label("enough"); a.reti();
+
+    struct Seen {
+        Bytes memory;
+        std::vector<std::uint64_t> rung;
+        std::uint64_t instructions = 0, runs = 0;
+    };
+    const auto with = [&](std::uint64_t length) {
+        Chip c;
+        Seen seen;
+        c.load(a);
+        c.vip.clock = [&] { return c.vip.instructions(); };
+        c.vip.on_interrupt = [&](unsigned, bool) {
+            seen.rung.push_back(c.vip.instructions());
+            c.vip.end_turn();
+        };
+        c.vip.hold(false);
+        while (!c.vip.stays_asleep() && seen.runs < 100'000) {
+            const RunResult r = c.vip.run(length);
+            CHECK(r.cycles && r.cycles <= length && r.reason != StopReason::Fault && (r.reason == StopReason::Sleep || r.cycles % 64 == 0));
+            seen.runs++;
+            if (c.vip.read(0x50, 4)) {
+                c.vip.write(0xD0, 4, 1);
+                c.vip.write(0x154, 4, 1);  // on to core 1
+            }
+        }
+        seen.memory.assign(c.memory->bytes().begin(), c.memory->bytes().begin() + 0x4000);
+        seen.instructions = c.vip.instructions();
+        return seen;
+    };
+    const Seen usual = with(64);
+    CHECK(usual.instructions > 25'000 && usual.rung.size() == 12);
+    for (const std::uint64_t length : {128, 7 * 64, 4096, 64'000'000}) {
+        const Seen longer = with(length);
+        CHECK(longer.memory == usual.memory && longer.rung == usual.rung && longer.instructions == usual.instructions);
+        CHECK(longer.runs < usual.runs * 2 / 3);
+    }
+}
+
 }  // namespace
 
 void register_vip_tests(std::map<std::string, std::function<void()>>& tests) {
@@ -498,5 +575,6 @@ void register_vip_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["vip_interrupt_levels"] = vip_interrupt_levels;
     tests["vip_timer_interrupt"] = vip_timer_interrupt;
     tests["vip_unit_slots"] = vip_unit_slots;
+    tests["vip_long_turns"] = vip_long_turns;
     tests["vip_rests"] = vip_rests;
 }

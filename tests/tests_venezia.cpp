@@ -154,6 +154,80 @@ void venezia_counters() {
     CHECK(got(9) >= 100 && got(9) < 115 && got(10) == 0);
 }
 
+// How long the turns are changes nothing, as long as they are whole ones and end where another
+// processor is to hear something: cores that wake each other at odd times, and one that runs alone.
+void venezia_long_turns() {
+    constexpr std::uint32_t kLog = 0x2000, kLogSize = 0x400;
+    Asm a(kStart);
+    a.jmp24(kStart + 0x200);
+    a.org(kStart + 0x30 + 4 * 17);
+    a.jmp24(kStart + 0x380);
+    a.org(kStart + 0x200);
+    a.li(r1, 0x00C0'0018); a.stc(r1, c_cfg);
+    a.ldc(r1, c_id); a.srli(r1, 16); a.and3(r1, r1, 7);
+    a.li(r7, kBetween); a.mov(r4, r1); a.slli(r4, 5); a.add3(r7, r7, r4);
+    a.li(r10, kShared + kLog); a.mov(r4, r1); a.slli(r4, 10); a.add3(r10, r10, r4);  // where its handler writes
+    a.li(r8, 0x004F'D080);
+    a.movu16(r2, 0xFF); a.sw16(r2, 8, r7);
+    a.movu24(r2, 0xA0); a.stcb(r2, 6);
+    a.movh(r2, 2); a.stcb(r2, 2);
+    a.movu16(r2, 0x101); a.stc(r2, c_psw);
+    a.bnei(r1, 0, "wait");
+    a.li(r6, kShared + kLog + 8 * kLogSize);
+    a.movu16(r5, 200);
+    a.label("round");  // core 0: some work, the time, and a call to one of the others or to itself
+    a.mov(r1, r5); a.slli(r1, 3); a.sub(r1, r5); a.and3(r1, r1, 0xFF);
+    a.label("work"); a.addi(r1, -1); a.bgei(r1, 0, "work");
+    a.lw(r2, r8); a.sw(r2, r6); a.addi(r6, 4);
+    a.and3(r3, r5, 7); a.movi8(r2, 1); a.sll(r2, r3); a.sw16(r2, 0x10, r7);
+    a.and3(r3, r5, 15); a.bnez(r3, "quiet");
+    a.li(r3, kBells + 0x10); a.movi8(r2, 1); a.sw(r2, r3);  // and now and then the ARM
+    a.label("quiet"); a.addi(r5, -1); a.bnez(r5, "round");
+    a.label("wait"); a.sleep(); a.bra("wait");
+    a.org(kStart + 0x380);  // called: the time, and after a while a call to the next one, up to core 0
+    a.movi8(r9, 0); a.sw(r9, r7);
+    a.lw(r9, r8); a.sw(r9, r10); a.addi(r10, 4);
+    a.ldc(r9, c_id); a.srli(r9, 16); a.and3(r9, r9, 7); a.beqz(r9, "done");
+    a.mov(r11, r9); a.slli(r11, 2);
+    a.label("while"); a.addi(r11, -1); a.bnez(r11, "while");
+    a.addi(r9, 1); a.and3(r9, r9, 7); a.movi8(r11, 1); a.sll(r11, r9); a.sw16(r11, 0x10, r7);
+    a.label("done"); a.reti();
+
+    struct Seen {
+        Bytes shared;
+        std::vector<std::uint64_t> rung;
+        std::uint64_t instructions = 0, runs = 0;
+    };
+    const auto with = [&](std::uint64_t length) {
+        Media m;
+        Seen seen;
+        m.load(a);
+        m.venezia.clock = [&] { return m.venezia.instructions(); };
+        m.venezia.on_interrupt = [&](unsigned, bool) {
+            seen.rung.push_back(m.venezia.instructions());
+            m.venezia.end_turn();
+        };
+        m.venezia.hold(false);
+        while (!m.venezia.stays_asleep() && seen.runs < 100'000) {
+            const RunResult r = m.venezia.run(length);
+            CHECK(r.cycles && r.cycles <= length && r.reason != StopReason::Fault && (r.reason == StopReason::Sleep || r.cycles % 64 == 0));
+            seen.runs++;
+            if (m.venezia.read(0x10, 4))
+                m.venezia.write(0x10, 4, 1);
+        }
+        seen.shared.assign(m.shared->bytes().begin(), m.shared->bytes().end());
+        seen.instructions = m.venezia.instructions();
+        return seen;
+    };
+    const Seen usual = with(64);
+    CHECK(usual.instructions > 50'000 && usual.rung.size() == 24);
+    for (const std::uint64_t length : {128, 7 * 64, 4096, 64'000'000}) {
+        const Seen longer = with(length);
+        CHECK(longer.shared == usual.shared && longer.rung == usual.rung && longer.instructions == usual.instructions);
+        CHECK(longer.runs < usual.runs * 2 / 3);
+    }
+}
+
 void venezia_stops() {
     const auto first = [](auto&& program) {
         auto m = std::make_unique<Media>();
@@ -185,5 +259,6 @@ void register_venezia_tests(std::map<std::string, std::function<void()>>& tests)
     tests["venezia_cores"] = venezia_cores;
     tests["venezia_locks"] = venezia_locks;
     tests["venezia_counters"] = venezia_counters;
+    tests["venezia_long_turns"] = venezia_long_turns;
     tests["venezia_stops"] = venezia_stops;
 }

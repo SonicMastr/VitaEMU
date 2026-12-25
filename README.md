@@ -30,7 +30,8 @@ and show what is there. With `--network` the console has a wired network, and it
 - **Speed.** On a fast PC with nothing else to do, the home screen and Settings run at the console's speed.
   Starting up does not: the home screen is there after 20 to 25 seconds, while the console's own clock counts 13.
   With `--resume` the console sleeps while the emulator is closed, and is back in 2 to 3 seconds.
-  Opening an application can be up to 3 times slower than on the console for a second or two.
+  Opening an application can be up to 3 times slower than on the console for a second or two, and a film plays at a little
+  more than half its speed. The [faster build](#build) takes about 15 % less time for a start, and 10 % less for a film.
 - **Wi-Fi, Bluetooth and PlayStation Network.** The network is a wired one (below).
 - **Sony's own memory cards.** Without `--sd-card` the firmware's check of the card in the slot is untouched.
   `--memory-stick` puts an ordinary Memory Stick there: the console finds it and refuses it, exactly as the 3.65
@@ -162,6 +163,16 @@ cmake --build build --config Release
 The first configure downloads mbedTLS, miniz and Unicorn, and patches Unicorn
 ([third_party/unicorn](third_party/unicorn)); it needs `git`. The first build compiles
 Unicorn, which takes a few minutes.
+
+Once a console starts, you can make a faster `vitaemu`. The script builds one that records what it does, starts your console
+with it for a while, and builds again with the record. Name the console and its storage as for `vitaemu run`; the console
+stays as it was.
+
+```powershell
+tools\fast-build.ps1 --console D:\vita\console1 --image D:\vita\emmc.img
+```
+
+The result is `build-fast\Release\vitaemu.exe`. Run the script again after a change of the source.
 
 ## vitaemu-fw
 

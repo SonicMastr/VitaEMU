@@ -2,8 +2,10 @@
 // What is implemented, and where each rule comes from: docs/hardware/mep.md.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include "core/bus.h"
 #include "core/cpu.h"
@@ -59,6 +61,9 @@ public:
     RunResult run(std::uint64_t max_cycles) override;
     // From a device, inside `run`: it returns after this instruction, as if its budget were spent.
     void end_run() { budget_ = 0; }
+    // The same, after `count` instructions of the run, of which this one is number ran() + 1.
+    void end_run_after(std::uint64_t count) { budget_ = std::min(budget_, count); }
+    std::uint64_t ran() const { return instructions_ - began_; }
     void set_irq(unsigned line, bool level) override;
     void reset() override;
     std::uint32_t pc() const override { return pc_; }
@@ -120,10 +125,14 @@ private:
     // A jump whose target carries in bit 0 whether the mode changes.
     void branch_or_change_mode(std::uint32_t target);
     void call_in_other_mode(std::uint32_t target);
-    bool fetch(std::uint32_t addr, unsigned size, std::uint32_t& value);
+    template <typename T>
+    bool fetch(std::uint32_t addr, T& value);
     bool fetch_slowly(Addr at, unsigned size, std::uint32_t& value);
     bool run_instruction();
     bool run_bundle();
+    bool interrupted() const;  // take_pending_interrupt has something to take
+    // At every access to memory or the control bus: where the core is, for whoever sees it.
+    void show_pc() { bus_.set_pc(pc_); diag_.set_pc(pc_); }
     void vector_instruction(std::uint32_t op, std::uint32_t ext);
 
     std::uint32_t vector_base() const;
@@ -137,6 +146,23 @@ private:
     Diagnostics& diag_;
     const std::int16_t* const rows_ = mep_first_word_rows();
     const MepInsn* const table_ = mep_table().data();
+    // Bundles, and instructions known only by their second halfword, as they were decoded, found
+    // by their bits: what they are depends on nothing else.
+    struct Bundle {
+        std::uint64_t bits = 0;
+        bool decoded = false, known = false;    // known: the first slots, as far as the core's part goes
+        Ivc2::Slot slot = Ivc2::Slot::P0Short;  // of `first`
+        const MepInsn* insn = nullptr;          // of the core, if it has one
+        std::uint32_t first = 0, second = 0;    // of the vector unit
+    };
+    struct TwoWords {
+        std::uint32_t bits = 0;
+        const MepInsn* insn = nullptr;
+    };
+    static constexpr unsigned kBundleBits = 9, kTwoWordsBits = 8;
+    static void decode(Bundle& bundle, std::uint64_t code);
+    std::vector<Bundle> bundles_;  // none before the first
+    TwoWords two_words_[1u << kTwoWordsBits];
     Bus::Window code_;               // where the last instruction came from
     std::size_t code_mappings_ = 0;  // the bus's when that was asked
     MepControlBus cbus_;
@@ -150,6 +176,7 @@ private:
     // between. Nothing else about a repeat loop is kept outside the three registers.
     bool repeat_tail_ = false;
     std::uint64_t instructions_ = 0;
+    std::uint64_t began_ = 0;   // instructions_ as the run began
     std::uint64_t budget_ = 0;  // of the run that is going on
     std::uint64_t clock_hz_ = 56'000'000;
 };

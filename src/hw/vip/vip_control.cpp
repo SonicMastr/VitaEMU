@@ -1,6 +1,7 @@
 #include "hw/vip/vip_control.h"
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 
 namespace vitaemu {
@@ -43,10 +44,11 @@ void VipControl::set_line(unsigned interrupt, bool level) {
 }
 
 void VipControl::update() {
-    const std::uint32_t now = asking(), changed = std::exchange(told_, now) ^ now;
-    for (unsigned n = 0; n < 32; n++)
-        if (changed >> n & 1 && on_interrupt)
-            on_interrupt(n, now >> n & 1);
+    const std::uint32_t now = asking();
+    for (std::uint32_t changed = std::exchange(told_, now) ^ now; changed && on_interrupt; changed &= changed - 1) {
+        const auto n = static_cast<unsigned>(std::countr_zero(changed));
+        on_interrupt(n, now >> n & 1);
+    }
 }
 
 bool VipControl::timer_runs() const { return (kept_.at(kTimerEnable) & 1) && (kept_.at(kTimerRun) & 1); }
@@ -112,6 +114,8 @@ bool VipControl::write(std::uint32_t reg, std::uint32_t value) {
         due_.reset();
         if (value)
             due_ = clock() + kept_.at(kTimerRest);
+        if (on_due)
+            on_due();
         return true;
     }
     if (reg == kTimerCount || reg == kTimerEnable || reg == kTimerRun) {

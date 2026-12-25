@@ -357,6 +357,32 @@ target_link_libraries(vitaemu_kit PUBLIC vitaemu_net vitaemu_hw)
 add_executable(vitaemu tools/vitaemu/main.cpp tools/vitaemu/speaker.cpp tools/vitaemu/window.cpp)
 target_link_libraries(vitaemu PRIVATE vitaemu_machine vitaemu_kit vitaemu_router vitaemu_outside vitaemu_usb_bridge vitaemu_usb_folder $<$<PLATFORM_ID:Windows>:winmm>)
 
+# A faster vitaemu, which tools/fast-build.ps1 makes: built to record, run once, and built again with the record.
+# Only the parts that every run spends its time in take part, as the linker makes small and slow what the
+# record does not reach: a film or a game may need it.
+set(VITAEMU_PROFILE "" CACHE STRING "record, use, or nothing: see tools/fast-build.ps1")
+if(VITAEMU_PROFILE)
+    if(NOT MSVC OR NOT VITAEMU_PROFILE MATCHES "^(record|use)$")
+        message(FATAL_ERROR "VITAEMU_PROFILE is \"record\" or \"use\", with Visual Studio")
+    endif()
+    foreach(library unicorn unicorn-common arm-softmmu vitaemu_core vitaemu_arm vitaemu_k0r)
+        target_compile_options(${library} PRIVATE $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/GL>)
+    endforeach()
+    set_source_files_properties(
+        src/cpu/mep/mep.cpp src/cpu/mep/mep_decode.cpp src/cpu/mep/mep_control_bus.cpp
+        src/hw/syscon/ernie_board.cpp src/hw/syscon/k0r_registers.cpp src/hw/syscon/k0r_interrupt_unit.cpp
+        src/hw/syscon/k0r_timers.cpp src/hw/syscon/k0r_i2c.cpp src/hw/syscon/k0r_host_link.cpp src/hw/syscon/k0r_adc.cpp
+        src/hw/syscon/k0r_serial.cpp src/hw/arm/gic.cpp src/hw/arm/scu.cpp src/hw/arm/pl310.cpp src/hw/arm/global_timer.cpp
+        src/hw/soc/soc_timer.cpp src/hw/register_list.cpp src/machine/vita_machine.cpp src/machine/cmep_machine.cpp
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/GL>")
+    set(profile "PGD=${CMAKE_BINARY_DIR}/vitaemu.pgd")
+    target_link_options(vitaemu PRIVATE /LTCG /INCREMENTAL:NO /OPT:REF /OPT:ICF
+                        $<IF:$<STREQUAL:${VITAEMU_PROFILE},record>,/GENPROFILE:${profile},/USEPROFILE:${profile}>)
+    get_filename_component(compiler_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    add_custom_command(TARGET vitaemu POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                       "${compiler_directory}/pgort140.dll" $<TARGET_FILE_DIR:vitaemu>)
+endif()
+
 # The bench for the PSP hardware: our own programs only; the window is vitaemu's.
 add_executable(vitaemu-psp tools/vitaemu-psp/main.cpp tools/vitaemu/window.cpp)
 target_include_directories(vitaemu-psp PRIVATE tools/vitaemu)
@@ -550,7 +576,7 @@ foreach(t
         gpu_picture_mask_and_visibility gpu_picture_two_sides_and_bias gpu_picture_lines gpu_picture_lines_values gpu_picture_lines_unknown gpu_picture_texture_fetch gpu_picture_surfaces gpu_picture_two_samples gpu_picture_no_viewport gpu_picture_memory_set_and_link
         i2c_talks spi_master_transfers oled_panel_commands touch_panel_registers audio_codec_registers audio_codec_records microphone_plays_file dmac_copies_and_fills dmac_ciphers_and_hashes dmac_counter_mode dmac_des dmac_cmac dmac_chains_ciphers dma_keyring_words dmac_paces_sound sound_track_places_and_mixes sound_file_is_wav sound_line_is_a_fifo sound_line_changes_the_rate audio_mixer_gains audio_mixer_unknown audio_codec_volumes sound_goes_its_way sound_records sound_rates vita_machine_sound clock_generator_registers camera_sensor_registers camera_port_fills_buffers register_list_starts register_list_refreshes
         png_layout picture_formats picture_from_the_vip picture_by_macroblocks iftu_planes iftu_quick_planes iftu_inverted iftu_converts iftu_matrices iftu_kinds iftu_fields iftu_places iftu_values dsi_timing venezia_cores venezia_locks venezia_stops
-        venezia_counters venezia_mp3 venezia_aac venezia_atrac9 venezia_atrac9_books venezia_jpeg venezia_jpeg_progressive venezia_jpeg_in_pieces venezia_jpeg_colours venezia_jpeg_encoder venezia_h264 venezia_mpeg4 venezia_encoder venezia_encoder_overflows venezia_celp venezia_silk venezia_echo venezia_firmware_counters venezia_ngs_generator venezia_ngs_player venezia_ngs_effects venezia_ngs_pitch venezia_ngs_reverb venezia_ngs_patches
+        venezia_counters venezia_long_turns venezia_mp3 venezia_aac venezia_atrac9 venezia_atrac9_books venezia_jpeg venezia_jpeg_progressive venezia_jpeg_in_pieces venezia_jpeg_colours venezia_jpeg_encoder venezia_h264 venezia_mpeg4 venezia_encoder venezia_encoder_overflows venezia_celp venezia_silk venezia_echo venezia_firmware_counters venezia_ngs_generator venezia_ngs_player venezia_ngs_effects venezia_ngs_pitch venezia_ngs_reverb venezia_ngs_patches
         sound_over_hdmi hdmi_registers hdmi_hot_plug hdmi_interrupt_enables hdmi_without_hdcp hdmi_shows hdmi_range hdmi_monitor hdmi_in_the_machine hdmi_script memory_stick_sizes memory_stick_answers memory_stick_not_modelled memory_stick_power_class memory_stick_sleeps memory_stick_formats msif_registers msif_packets msif_programs msif_reads_sectors memory_stick_writes msif_writes_sectors msif_driver_writes
         pervasive_memory_card memory_stick_in_the_machine memory_stick_script sd_card_begins sd_card_reads sd_card_writes adapter_wiring adapter_packets adapter_straight adapter_driver adapter_in_the_machine adapter_driver_source adapter_driver_put adapter_driver_code sd_card_in_the_slot sd_card_script card_check_found card_media_key_derivation card_media_mac_reference card_auth_mac_challenge card_authenticates card_presents_certificate card_is_the_extended_kind card_challenges_repeat card_from_file card_out_of_turn card_seed_from_module card_seed_matches_firmware pixel_clocks dsi_clock_of_the_mode
         scene_directions camera_sees_the_scene camera_exposes
@@ -575,7 +601,7 @@ foreach(t
         debug_sdio_packets cp_says_down cp_echoes cp_answers_cpup cp_clock_set cp_unknown_cpup_stops cp_takes_notices cp_says_up cp_kit_sleeps cp_passes_packets
         kit_packets_split kit_port_local_only kit_port_connects kit_port_bad_packet kit_tool_text kit_tool_starts_text kit_tool_runs drfp_reads drfp_pieces drfp_stays_inside drfp_writes drfp_read_only drfp_directories drfp_unknown_code loadp_spawn_packet
         dmac_from_debug_sdio dmac_to_debug_sdio perf_monitor_timebase global_timer_counts global_timer_comparators
-        vip_cores vip_mailbox vip_dma_plain vip_dma_columns vip_dma_fill vip_turned_view vip_timer_and_kept vip_interrupt_levels vip_timer_interrupt vip_unit_slots vip_rests
+        vip_cores vip_long_turns vip_mailbox vip_dma_plain vip_dma_columns vip_dma_fill vip_turned_view vip_timer_and_kept vip_interrupt_levels vip_timer_interrupt vip_unit_slots vip_rests
         vip_second_firmware vip_second_firmware_broken vip_second_firmware_fields vip_second_firmware_pairs dmac_driver_ciphers dmac_driver_hashes
         vip_scanner vip_bits_reads vip_bits_parameters vip_bits_slice_header vip_bits_slice_data vip_bits_stops
         ivc2_elements ivc2_flags ivc2_shuffles ivc2_accumulators ivc2_products ivc2_slots ivc2_bundles ivc2_mode_changes

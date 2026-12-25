@@ -10,6 +10,7 @@
 #include "core/cpu.h"
 #include "core/device.h"
 #include "core/diagnostics.h"
+#include "cpu/mep/mep_turns.h"
 
 namespace vitaemu {
 
@@ -20,8 +21,6 @@ struct VeneziaWindows {
     std::array<Addr, 4> public_memory = {};  // at 0xC0000000, 128 MiB each
     std::array<Addr, 4> uncached = {};       // at 0xF0000000, 32 MiB each
 };
-
-class MepCpu;
 
 class Venezia : public Device {
 public:
@@ -51,7 +50,8 @@ public:
     // The result's cycles are the time that takes, in instructions of one core.
     RunResult run(std::uint64_t count);
     bool stays_asleep() const;                                    // all of them, and nothing would wake one
-    std::uint64_t instructions() const { return instructions_; }  // in the same measure
+    std::uint64_t instructions() const { return instructions_ + turns_.passed(); }  // in the same measure
+    void end_turn() { turns_.end_turn(); }  // from inside `run`: another processor has something to do
 
     const char* name() const override { return "venezia's doorbells"; }
     std::uint32_t read(Addr offset, unsigned size) override;
@@ -73,9 +73,9 @@ private:
     std::shared_ptr<Ram> work_;
     std::unique_ptr<Cores> running_;
     std::array<std::uint32_t, kSlots> ring_ = {}, back_ = {};
-    std::uint64_t instructions_ = 0;
-    const MepCpu* turn_of_ = nullptr;  // the core that runs now
-    std::uint64_t turn_began_ = 0;     // the time as its own count of instructions was 0
+    std::uint64_t instructions_ = 0;  // before this turn
+    MepTurns turns_;
+    std::uint64_t turn_began_ = 0;    // the time as the count of the core that runs now was 0
 };
 
 }  // namespace vitaemu

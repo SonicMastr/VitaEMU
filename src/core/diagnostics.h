@@ -58,7 +58,7 @@ public:
     // The first stop is kept; later ones are ignored.
     void stop(std::string kind, std::uint32_t pc, std::string detail);
     // For devices, which do not know where the processor is: the processor says so
-    // with set_pc before each instruction, and this form uses that.
+    // with set_pc before each access at the latest, and this form uses that.
     void set_pc(std::uint32_t pc) { pc_ = pc; }
     std::uint32_t pc() const { return pc_; }
     // In a machine with several processors the detail begins with the name of the one

@@ -368,7 +368,8 @@ to (patch 0016) is the count at that place (`vita_fell_at`). What is due when th
 Measured on the first 7 seconds of a start, side by side on a loaded PC, CPU seconds of the emulator's thread, means of
 three rounds: 46.8 before, 45.3 with 0025, 43.6 with 0026 as well, 41.9 with all three. Each step is small beside the noise
 of one run, but every round had them in this order; memory and picture were the same in all. A second place for displaced
-entries and a table twice as large were tried as well: fewer misses, no less time.
+entries, a table twice as large, and later four places for each address in one line of the host's
+caches were tried as well: fewer misses, no less time.
 
 ## Changing a patch
 

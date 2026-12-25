@@ -33,6 +33,7 @@ public:
 
     std::function<void(unsigned interrupt, bool level)> on_interrupt;
     std::function<std::uint64_t()> clock;
+    std::function<void()> on_due;  // due() is another now
     Units* units = nullptr;  // asked for what is not here
 
     void raise(unsigned interrupt);

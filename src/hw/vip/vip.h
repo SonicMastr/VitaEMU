@@ -13,6 +13,7 @@
 #include "core/cpu.h"
 #include "core/device.h"
 #include "core/diagnostics.h"
+#include "cpu/mep/mep_turns.h"
 
 namespace vitaemu {
 
@@ -47,7 +48,8 @@ public:
     // One turn: both cores run up to `count` instructions, side by side.
     RunResult run(std::uint64_t count);
     bool stays_asleep() const;
-    std::uint64_t instructions() const { return instructions_; }
+    std::uint64_t instructions() const { return instructions_ + turns_.passed(); }
+    void end_turn() { turns_.end_turn(); }  // from inside `run`: another processor has something to do
     std::uint32_t pc(unsigned core) const;
 
     // Eight words, 1000 apart, that one of the ARM and the cores can have: who reads 0 has it, and
@@ -73,7 +75,8 @@ private:
     std::shared_ptr<Device> locks_;
     std::unique_ptr<std::array<std::unique_ptr<Core>, kCores>> running_;
     std::array<std::uint32_t, kCores> from_ = {}, to_ = {};
-    std::uint64_t instructions_ = 0;
+    std::uint64_t instructions_ = 0;  // before this turn
+    MepTurns turns_;
 };
 
 }  // namespace vitaemu

@@ -323,6 +323,7 @@ private:
     std::uint64_t instructions(unsigned processor);
     std::uint64_t slice(unsigned processor) const;
     std::uint64_t close(unsigned processor) const;
+    std::uint64_t turns_alone(unsigned processor) const;
     std::uint64_t until_event(unsigned processor) const;  // in its instructions, at least 1
     void map_timers();
     void map_lowio();
