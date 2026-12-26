@@ -575,13 +575,15 @@ void gpu_transfer_order() {
     queues.on_transfer = [&](GpuMemory& context, const Words& words) {
         CHECK(memory.word(notification) == 0 && memory.word(done_count) == 0);
         GpuView view(p.bus, context.directory());
-        transfer(view, words);
+        const std::uint64_t clocks = transfer(view, words);
         events.push_back("transfer");
+        return clocks;
     };
-    queues.on_geometry = [&](GpuMemory&, const GpuQueues::Geometry&) { events.push_back("geometry"); };
+    queues.on_geometry = [&](GpuMemory&, const GpuQueues::Geometry&) { return events.push_back("geometry"), 0; };
     queues.on_scene = [&](GpuMemory&, const GpuQueues::Geometry&) {
         CHECK(p.get(kDst, 64) == pattern(64) && memory.word(notification) == 7 && memory.word(done_count) == 1);
         events.push_back("scene");
+        return 0;
     };
     const std::uint32_t pointers = p.put(Words(2)), ring = p.put(Words(256)), context = p.put({0, 0, static_cast<std::uint32_t>(kDirectory), ring, pointers});
     const std::uint32_t status = p.put(Words(1)), target = p.put(Words(33)), targets = p.put(Words(4)), lock = p.put({1});
@@ -615,7 +617,8 @@ void gpu_transfer_order() {
 void gpu_transfer_kick() {
     Plane p;
     Diagnostics diag;
-    Sgx gpu(p.bus, diag, [] { return Picoseconds{0}; });
+    Scheduler scheduler;
+    Sgx gpu(p.bus, diag, scheduler, [&] { return scheduler.now(); });
     GpuMemory memory = p.memory();
     const std::uint32_t host = p.put(Words(16)), ring = p.put(Words(2)), commands = p.put(Words(8 * 256));
     const std::uint32_t control = p.put(Words(64)), program = p.put({0, 0, 0, 0, control});
@@ -636,6 +639,8 @@ void gpu_transfer_kick() {
         gpu.write(0x8AC8, 4, 1);
     };
     kick(filling(0x8765'4321, {U8888, kDst, 16}, 4, 4), 0);
+    CHECK(memory.word(notification) == 0 && scheduler.until_next_event() != UINT64_MAX);
+    scheduler.advance(1'000'000'000);
     CHECK(!diag.stopped() && memory.word(notification) == 7 && p.get(kDst, 64) == bytes_of_words(Words(16, 0x8765'4321), 4));
     memory.set_word(notification, 0);
     Words unknown = filling(0, {U8888, kDst, 16}, 4, 4);

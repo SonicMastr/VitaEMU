@@ -107,6 +107,106 @@ void gpu_picture_apart_textures() {
     }
 }
 
+// Small pictures are drawn on a thread of their own and get ahead of large ones, but not of those
+// that they are made from, that are made from them, or that go to the same place.
+void gpu_picture_apart_small() {
+    constexpr unsigned kTargets = 6, kSmallWidth = 64;  // three of each kind; 64 x 48 are four tiles
+    const auto texture = [](std::uint32_t at, unsigned width) { return Words{2u << 6 | 2u << 3, 3u << 29 | 0x0Cu << 24 | (width - 1) << 12 | (Scene::kHeight - 1), at, 0x8000'0000u}; };
+    const auto scenes = [&](bool apart, std::uint32_t seed) {
+        Scene s(2);
+        s.renderer.apart(apart);
+        std::uint32_t targets[kTargets];
+        for (unsigned n = 0; n < kTargets; n++) {
+            Words pixels(Scene::kWidth * Scene::kHeight);
+            for (std::uint32_t p = 0; p < pixels.size(); p++)
+                pixels[p] = 0xFF00'0000 | (n + 1) * (p * 0x0003'0107 & 0x3F'3F3F);
+            targets[n] = s.put(pixels, 4096);
+        }
+        s.put(Words(4, 0), 4096);
+        s.iterator = 0xF100, s.iterate = 0x0700'0002, s.outputs = 8u << 24 | 0x1000, s.coordinates = 7;
+        s.pixels = {kStart, show(0, 0), kEnd};
+        const std::uint32_t free = s.free, code = s.code;
+        std::vector<std::uint32_t> seen;
+        const auto random = [&](std::uint32_t below) { return (seed = seed * 1'103'515'245 + 12'345) / 65'536 % below; };
+        const auto width = [](unsigned target) { return target < kTargets / 2 ? Scene::kWidth : kSmallWidth; };
+        for (unsigned n = 0; n < 80; n++) {
+            const unsigned to = random(kTargets), from = (to + 1 + random(kTargets - 1)) % kTargets, w = width(to);
+            s.free = free + n % 20 * 0x4000, s.code = code + n % 20 * 0x400;
+            s.picture = targets[to];
+            s.stride = w, s.greatest = (w - 1) | (Scene::kHeight - 1) << 12;
+            s.command_words[160] = s.greatest;
+            s.texture = texture(targets[from], width(from));
+            s.background = random(2) ? texture(targets[to], w) : Words{};  // or black
+            for (unsigned layer = 0; layer < (to < kTargets / 2 ? 12u : 1u); layer++) {  // the large ones take long
+                const float edge = static_cast<float>(random(16)) / 8.0f - 1.0f, u = static_cast<float>(random(8)) / 8.0f;
+                s.draw(corners({corner(-1, -1, 0, 1, u, 1, 0, 1), corner(edge, -1, 0, 1, 1, 1, 0, 1), corner(-1, 1, 0, 1, u, 0, 0, 1), corner(edge, 1, 0, 1, 1, 0, 0, 1)}), {0, 1, 2, 3}, 3);
+            }
+            s.render();
+            if (n % 9 == 0)
+                seen.push_back(s.memory().word(targets[random(kTargets)] + 4 * random(kSmallWidth * Scene::kHeight)));
+        }
+        for (unsigned t = 0; t < kTargets; t++)
+            for (std::uint32_t p = 0; p < width(t) * Scene::kHeight; p++)
+                seen.push_back(s.memory().word(targets[t] + 4 * p));
+        s.renderer.finish();
+        return seen;
+    };
+    for (std::uint32_t seed = 1; seed <= 12; seed++)
+        CHECK(scenes(false, seed) == scenes(true, seed));
+    // A texture that a large picture still draws from, as it was, and that a small one needs as it is now
+    Scene s(2);
+    s.renderer.apart(true);
+    const std::uint32_t large = s.put(Words(Scene::kWidth * Scene::kHeight, 0), 4096), shown = s.put(Words(kSmallWidth * Scene::kHeight, 0), 4096), other = s.put(Words(kSmallWidth * Scene::kHeight, 0), 4096);
+    s.put(Words(4, 0), 4096);
+    const auto coloured = s.pixels;
+    const std::uint32_t free = s.free, code = s.code, iterator = s.iterator, iterate = s.iterate, outputs = s.outputs, coordinates = s.coordinates;
+    const auto draw = [&](std::uint32_t to, unsigned w, unsigned layers, std::optional<float> red) {
+        s.picture = to;
+        s.stride = w, s.greatest = (w - 1) | (Scene::kHeight - 1) << 12;
+        s.command_words[160] = s.greatest;
+        if (red) {
+            s.texture.clear();
+            s.iterator = iterator, s.iterate = iterate, s.outputs = outputs, s.coordinates = coordinates, s.pixels = coloured;
+        } else {
+            s.texture = texture(shown, kSmallWidth);
+            s.iterator = 0xF100, s.iterate = 0x0700'0002, s.outputs = 8u << 24 | 0x1000, s.coordinates = 7, s.pixels = {kStart, show(0, 0), kEnd};
+        }
+        for (unsigned layer = 0; layer < layers; layer++)
+            if (red)
+                s.draw(sheet(-1, -1, 1, 1, 0, *red, 1 - *red, 0, 1), {0, 1, 2, 3}, 3);
+            else
+                s.draw(corners({corner(-1, -1, 0, 1, 0, 1, 0, 1), corner(1, -1, 0, 1, 1, 1, 0, 1), corner(-1, 1, 0, 1, 0, 0, 0, 1), corner(1, 1, 0, 1, 1, 0, 0, 1)}), {0, 1, 2, 3}, 3);
+        s.render();
+    };
+    for (unsigned n = 0; n < 12; n++) {
+        const std::uint32_t before = n % 2 ? 0xFF00'FF00 : 0xFF00'00FF, after = before ^ 0x0000'FFFF;
+        s.free = free, s.code = code;
+        draw(shown, kSmallWidth, 1, n % 2 ? 0.0f : 1.0f);
+        draw(other, kSmallWidth, 1, std::nullopt);
+        s.renderer.finish();
+        draw(large, Scene::kWidth, 600, std::nullopt);
+        draw(shown, kSmallWidth, 60, n % 2 ? 1.0f : 0.0f);
+        draw(other, kSmallWidth, 1, std::nullopt);
+        CHECK(s.at(9, 9) == after);
+        s.picture = large;
+        s.stride = Scene::kWidth;
+        for (const auto& [x, y] : {std::pair{3u, 3u}, std::pair{70u, 5u}, std::pair{40u, 40u}, std::pair{79u, 47u}})
+            CHECK(s.at(x, y) == before);
+        s.renderer.finish();
+        // And one that a large picture has not even read when a small one is to draw over it
+        s.free = free, s.code = code;
+        draw(large, Scene::kWidth, 600, 0.5f);
+        draw(shown, kSmallWidth, 60, n % 2 ? 0.0f : 1.0f);
+        draw(large, Scene::kWidth, 1, std::nullopt);
+        draw(shown, kSmallWidth, 1, n % 2 ? 1.0f : 0.0f);
+        CHECK(s.at(9, 9) == after);
+        s.picture = large;
+        s.stride = Scene::kWidth;
+        CHECK(s.at(3, 3) == before && s.at(60, 40) == before);
+        s.renderer.finish();
+    }
+}
+
 // More vertices than one thread takes: 960 squares of 2 x 2 pixels, each with its own colour.
 void gpu_picture_many_vertices() {
     Scene s;
@@ -1092,8 +1192,7 @@ void gpu_picture_unknown() {
     Scene other;
     Renderer::Command c = other.command();
     c[142] = 2;
-    other.renderer.geometry(kDirectory, c, other.bases);
-    CHECK(throws<GpuUnknown>([&] { other.renderer.scene(kDirectory, c, other.bases); }));
+    CHECK(throws<GpuUnknown>([&] { other.renderer.geometry(kDirectory, c, other.bases); }));
     c[19] = 9;
     CHECK(throws<GpuUnknown>([&] { other.renderer.scene(kDirectory, c, other.bases); }));
 }
@@ -1963,6 +2062,7 @@ void register_gpu_draw_tests(std::map<std::string, std::function<void()>>& tests
     tests["gpu_picture_copies"] = gpu_picture_copies;
     tests["gpu_picture_apart"] = gpu_picture_apart;
     tests["gpu_picture_apart_textures"] = gpu_picture_apart_textures;
+    tests["gpu_picture_apart_small"] = gpu_picture_apart_small;
     tests["gpu_picture_many_vertices"] = gpu_picture_many_vertices;
     tests["gpu_picture_vertex_texture"] = gpu_picture_vertex_texture;
     tests["gpu_picture_vertex_registers"] = gpu_picture_vertex_registers;

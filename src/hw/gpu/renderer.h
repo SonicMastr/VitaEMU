@@ -17,6 +17,7 @@
 
 #include "hw/gpu/gpu_memory.h"
 #include "hw/gpu/gpu_queues.h"
+#include "hw/gpu/gpu_time.h"
 #include "hw/gpu/kept_tiles.h"
 #include "hw/gpu/pds.h"
 #include "hw/gpu/programs.h"
@@ -36,12 +37,14 @@ public:
     ~Renderer();
     void reset();
     // Both throw GpuFault for memory that is not there and GpuUnknown for whatever is asked
-    // that is not known.
-    void geometry(Addr directory, const Command& command, const CodeBases& bases);
-    void scene(Addr directory, const Command& command, const CodeBases& bases);
+    // that is not known. How many clocks it takes the GPU, by gpu_time.h.
+    std::uint64_t geometry(Addr directory, const Command& command, const CodeBases& bases);
+    std::uint64_t scene(Addr directory, const Command& command, const CodeBases& bases);
 
-    // Apart: scene() only prepares a picture, and another thread draws it. Until it is drawn,
-    // the memory that it is drawn to is closed (core/ram_gate.h), so that nobody can tell.
+    // Apart: scene() only prepares a picture, and another thread draws it: one the small ones (quick),
+    // which geometry is made from, one all others. A picture waits for those before it that it
+    // has memory or a texture in common with. Until it is drawn, the memory that it is drawn to
+    // is closed (core/ram_gate.h), so that nobody can tell.
     // A picture whose programs read memory, or that goes to memory without gates, is drawn
     // at once.
     void apart(bool on);
@@ -76,6 +79,9 @@ private:
         unsigned ends = 3;                   // of a triangle; 2 of a line, 1 of a point
         bool sprites = false;                // its pixels ask for their place in a point
         std::vector<std::uint32_t> corners;  // so many vertices for each
+        // Of the picture, about: how many of its shapes are in it, their pixels and the tiles that they touch
+        std::uint32_t seen = 0;
+        double pixels = 0, tiles = 0;
     };
     struct Target {
         State state;
@@ -87,21 +93,23 @@ private:
     struct Picture;
     struct Tile;
     struct Job;
+    struct Hand;  // what a thread that draws pictures has for itself
 
     void state_block(GpuView& memory, State& state, std::uint32_t at, unsigned words);
-    void draw(GpuView& memory, const CodeBases& bases, Target& target, const std::array<std::uint32_t, 6>& words);
+    void draw(GpuView& memory, const CodeBases& bases, Target& target, const std::array<std::uint32_t, 6>& words, GeometryTime::Draw& work);
+    void measure(Draw& draw, unsigned width, unsigned height);
     void run_once(GpuView& memory, const CodeBases& bases, std::uint32_t shader, UsseMachine::Uniforms& uniforms);
     std::vector<const Texture*> textures_of(GpuView& memory, const UsseProgram& program, const UsseMachine::Uniforms& uniforms, TextureCache::Later* later);
     // own: the picture that is given this as its background
     Shading shading(GpuView& memory, const CodeBases& bases, const std::array<std::uint32_t, 3>& state, const State* of, TextureCache::Later& later,
                     const Picture* own = nullptr);
     // depth_step: the unit of a depth bias
-    void set_up(const Draw& draw, unsigned number, Picture& picture);
-    void prepare(Job& job);  // its triangles, from the vertices
-    void draw_picture(Job& job);
+    void set_up(const Draw& draw, unsigned number, Picture& picture, Hand& hand);
+    void prepare(Job& job, Hand& hand);  // its triangles, from the vertices
+    void draw_picture(Job& job, Hand& hand);
     void hand_over(std::unique_ptr<Job> job);
     void wait_for(std::uint64_t picture);
-    void draw_jobs();  // what the other thread does
+    void draw_jobs(bool quick);  // what the other threads do
     void number_looks(Job& job);
     void draw_tile(const Picture& picture, unsigned x, unsigned y, Tile& tile, KeptTiles* kept) const;
 
@@ -112,13 +120,10 @@ private:
     // For vertices, on threads of their own: others may be drawing meanwhile. The first is
     // also for what is the same for all of a draw.
     struct Corners;
-    struct Lists;
-    std::unique_ptr<Lists> lists_;  // of draw_picture: room for those of the next picture
     std::unique_ptr<Workers> corner_workers_;
     std::vector<std::unique_ptr<Corners>> corner_machines_;  // one for each worker
-    std::unique_ptr<Workers> workers_;
-    std::vector<std::unique_ptr<Tile>> tiles_;  // one for each worker
     std::vector<std::uint32_t> known_;           // of draw
+    std::vector<std::array<float, 2>> places_;   // of measure
     // Of draw_picture: what was drawn before at each tile of the largest picture there can be, and
     // the numbers of what the tiles of a picture share
     static constexpr unsigned kTilesAcross = 4096 / kTile;
@@ -128,22 +133,19 @@ private:
     ByWords<std::uint64_t> looks_;
     std::uint64_t looks_given_ = 0;
     mutable std::atomic<std::uint64_t> tiles_copied_{0};
-    std::vector<float> corners_;                 // of set_up, for whoever draws: their values, and where those that are left and kept start
-    std::vector<std::size_t> corners_left_, corners_kept_;
-    std::vector<std::uint8_t> sides_of_;         // which sides of the triangle each corner lies on: bit n is the one across from corner n
-    std::vector<float> values_from_;             // of set_up as well: a triangle's corners, when its sides or corners are drawn
 
     // The pictures that are drawn apart, numbered from 1 on.
     bool apart_ = false;
     std::uint64_t handed_ = 0, last_frame_ = 0;
     std::mutex mutex_;  // of all that follows
     std::condition_variable more_, drawn_;
-    std::deque<std::unique_ptr<Job>> jobs_;
+    std::deque<std::unique_ptr<Job>> jobs_;  // in their order, from the first one that is not drawn
     std::vector<std::shared_ptr<const Texture>> released_;  // for this thread to give back
-    std::uint64_t finished_ = 0, failed_ = 0;
+    std::uint64_t finished_ = 0, failed_ = 0;  // up to which all are drawn, and the first that failed
     std::exception_ptr failure_;
     bool stop_ = false;
-    std::thread artist_;
+    std::array<std::unique_ptr<Hand>, 2> hands_;  // the second one for small pictures
+    std::array<std::thread, 2> artists_;
 };
 
 }  // namespace vitaemu

@@ -182,6 +182,8 @@ add_library(vitaemu_ernie STATIC
     src/hw/vip/vip_scanner.cpp
     src/hw/vip/vip_units.cpp
     src/hw/gpu/gpu_memory.cpp
+    src/hw/gpu/gpu_parts.cpp
+    src/hw/gpu/gpu_time.cpp
     src/hw/gpu/gpu_queues.cpp
     src/hw/gpu/kept_tiles.cpp
     src/hw/gpu/pds.cpp
@@ -401,7 +403,7 @@ enable_testing()
 add_executable(vitaemu_tests tests/tests.cpp tests/tests_m2.cpp tests/tests_m3.cpp tests/tests_mep.cpp
     tests/tests_hw.cpp tests/tests_gic.cpp tests/tests_machine.cpp tests/tests_storage_hw.cpp tests/tests_syscon.cpp tests/tests_secure.cpp
     tests/tests_arm.cpp tests/tests_skbl.cpp tests/tests_syscon_update.cpp tests/tests_k0r.cpp tests/k0r_cases.cpp tests/tests_ernie.cpp
-    tests/tests_gpu.cpp
+    tests/tests_gpu.cpp tests/tests_gpu_time.cpp
     tests/tests_gpu_transfer.cpp tests/tests_gpu_textures.cpp tests/tests_usse.cpp tests/tests_gpu_draw.cpp
     tests/tests_board.cpp
     tests/tests_sound.cpp
@@ -569,10 +571,11 @@ foreach(t
         arm_core_number arm_sctlr_fixed_bits arm_mmu_on_unmapped arm_section_outlives_its_table arm_mmu_large_page arm_preload_engine_idle
         gpu_view gpu_half_floats gpu_workers gpu_programs_known gpu_kept_tiles gpu_pds gpu_usse_arithmetic gpu_usse_slopes gpu_usse_pack_and_bits gpu_usse_blend
         gpu_usse_functions gpu_usse_repeats gpu_usse_pairs gpu_usse_branches gpu_usse_memory gpu_usse_textures gpu_usse_texture_forms gpu_usse_fixed_point gpu_usse_fixed_sums gpu_usse_four_bytes gpu_usse_packs_as_measured gpu_usse_shorts gpu_usse_local_memory gpu_usse_byte_tests gpu_usse_unknown
-        gpu_texture_layouts gpu_texture_formats gpu_texture_planes gpu_texture_sampling gpu_texture_levels gpu_texture_eight_agree gpu_texture_changes gpu_usse_lanes_agree gpu_usse_eights_agree gpu_usse_special_values gpu_usse_moved_halves gpu_usse_which_core gpu_usse_settled gpu_usse_powers gpu_shader_floats gpu_corner_reciprocal gpu_lanes gpu_picture gpu_picture_same_every_way gpu_picture_again gpu_kept_tiles_limit gpu_picture_over_itself gpu_picture_only_places gpu_picture_copies gpu_picture_samples gpu_samples_mean gpu_picture_interpolates gpu_picture_coordinates gpu_picture_formats gpu_picture_depth_and_clip gpu_picture_cut gpu_picture_behind_the_eye gpu_picture_unknown gpu_microkernel gpu_queue_order gpu_picture_apart gpu_picture_apart_textures gpu_picture_many_vertices gpu_picture_vertex_texture gpu_picture_vertex_registers gpu_picture_one_colour gpu_picture_unseen_texture gpu_picture_apart_fails ram_gate_waits
+        gpu_texture_layouts gpu_texture_formats gpu_texture_planes gpu_texture_sampling gpu_texture_levels gpu_texture_eight_agree gpu_texture_changes gpu_usse_lanes_agree gpu_usse_eights_agree gpu_usse_special_values gpu_usse_moved_halves gpu_usse_which_core gpu_usse_settled gpu_usse_powers gpu_shader_floats gpu_corner_reciprocal gpu_lanes gpu_picture gpu_picture_same_every_way gpu_picture_again gpu_kept_tiles_limit gpu_picture_over_itself gpu_picture_only_places gpu_picture_copies gpu_picture_samples gpu_samples_mean gpu_picture_interpolates gpu_picture_coordinates gpu_picture_formats gpu_picture_depth_and_clip gpu_picture_cut gpu_picture_behind_the_eye gpu_picture_unknown gpu_microkernel gpu_queue_order gpu_picture_apart gpu_picture_apart_textures gpu_picture_apart_small gpu_picture_many_vertices gpu_picture_vertex_texture gpu_picture_vertex_registers gpu_picture_one_colour gpu_picture_unseen_texture gpu_picture_apart_fails ram_gate_waits
         gpu_texture_failed_later
         gpu_transfer_copy gpu_transfer_formats gpu_transfer_yuv gpu_transfer_layouts gpu_transfer_key gpu_transfer_fill gpu_transfer_halve
         gpu_transfer_unknown gpu_transfer_order gpu_transfer_kick
+        gpu_time_as_measured gpu_time_vertices_fetched gpu_parts_together gpu_time_of_pictures gpu_time_kick
         gpu_texture_numbers gpu_texture_as_they_are gpu_texture_mixing gpu_texture_levels_of_floats gpu_texture_gamma gpu_texture_queries gpu_texture_blocks gpu_texture_pvrt gpu_texture_pvrt_second gpu_yuv_lines gpu_texture_yuv gpu_texture_copies gpu_texture_cubes gpu_texture_borders
         gpu_usse_whole_numbers gpu_usse_selects gpu_usse_kill gpu_usse_whole_mads
         gpu_picture_unknown_words gpu_picture_discard_and_depth_replace gpu_picture_depth_in_memory

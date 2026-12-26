@@ -68,6 +68,8 @@ std::uint32_t next(const GpuMemory& memory, std::uint32_t context) {
 void GpuQueues::reset() {
     contexts_.clear();
     scenes_.clear();
+    busy_ = {};
+    held_ = false;
 }
 
 void GpuQueues::add(const GpuMemory& microkernel, std::uint32_t context, bool transfers) {
@@ -80,25 +82,40 @@ void GpuQueues::geometry(const GpuMemory& microkernel, std::uint32_t context) { 
 void GpuQueues::transfer(const GpuMemory& microkernel, std::uint32_t context) { add(microkernel, context, true); }
 
 void GpuQueues::run() {
-    for (bool again = true; again;) {
+    for (bool again = true; again && !held_;) {
         again = false;
-        for (std::size_t n = 0; n < scenes_.size(); n++)
+        for (std::size_t n = 0; n < scenes_.size() && !again; n++)
             if (run_scene(scenes_[n])) {
-                scenes_.erase(scenes_.begin() + static_cast<std::ptrdiff_t>(n--));
+                scenes_.erase(scenes_.begin() + static_cast<std::ptrdiff_t>(n));
                 again = true;
             }
-        for (Context& context : contexts_)
-            while (context.commands && (context.transfers ? run_transfer(context) : run_geometry(context))) {
-                context.commands--;
+        for (auto context = contexts_.begin(); context != contexts_.end() && !again; ++context)
+            if (context->transfers ? run_transfer(*context) : run_geometry(*context)) {
+                // The others come before its next one.
+                if (--context->commands)
+                    std::rotate(context, context + 1, contexts_.end());
+                else
+                    contexts_.erase(context);
                 again = true;
+                break;
             }
-        std::erase_if(contexts_, [](const Context& c) { return !c.commands; });
     }
 }
 
-bool GpuQueues::run_geometry(Context& context) {
+void GpuQueues::start(GpuPart part, std::uint64_t clocks, std::function<void()> end) {
+    bool& busy = busy_[static_cast<unsigned>(part)];
+    if (!on_start)
+        return end();
+    busy = true;
+    on_start(part, clocks, [&busy, end = std::move(end)] {
+        busy = false;
+        end();
+    });
+}
+
+bool GpuQueues::run_geometry(const Context& context) {
     GpuMemory memory(bus_, context.directory);
-    if (memory.word(context.at) & kSuspended)
+    if (busy(GpuPart::Geometry) || (memory.word(context.at) & kSuspended))
         return false;
     const std::uint32_t at = next(memory, context.at);
     Geometry c{};
@@ -118,27 +135,35 @@ bool GpuQueues::run_geometry(Context& context) {
             return false;  // the last scene of this target has no picture yet
         status &= ~(kComplete | kGeometryDone | kSkip);
     }
-    if (on_geometry)
-        on_geometry(memory, c);
+    const std::uint64_t clocks = on_geometry ? on_geometry(memory, c) : 0;
+    memory.set_word(target + 4 * kStatus, status);
+    start(GpuPart::Geometry, clocks, [this, of = Scene{context.at, context.directory, c}, at] { geometry_done(of, at); });
+    return true;
+}
+
+void GpuQueues::geometry_done(const Scene& of, std::uint32_t at) {
+    GpuMemory memory(bus_, of.directory);
+    const Geometry& c = of.command;
     memory.set_word(at + 4 * kReady, c[kReady] & ~1u);
     for (unsigned n = 0; n < c[kPatches]; n++)
         memory.set_word(memory.word(at + 4 * (kPatch + 2 * n)), memory.word(at + 4 * (kPatch + 2 * n + 1)));
     count(memory, c[kTransferSyncs + 2], c[kTransferSyncs + 3]);
     set_statuses(memory, c, kGeometryStatus, c[kGeometryStatuses]);
     if (c[kFlags] & kLast) {
-        status |= kGeometryDone;
-        scenes_.push_back({context.at, context.directory, c});
+        const std::uint32_t status = c[kTarget] + 4 * kStatus;
+        memory.set_word(status, memory.word(status) | kGeometryDone);
+        scenes_.push_back(of);
     } else {
         memory.set_word(c[kTargets] + 4 * kTargetBusy, memory.word(c[kTargets] + 4 * kTargetBusy) + 1);
     }
-    memory.set_word(target + 4 * kStatus, status);
-    take(memory, context.at, c[0]);
+    take(memory, of.context, c[0]);
     if (on_done)
         on_done();
-    return true;
 }
 
 bool GpuQueues::run_scene(const Scene& scene) {
+    if (busy(GpuPart::Pixels))
+        return false;
     GpuMemory memory(bus_, scene.directory);
     const Geometry& c = scene.command;
     std::array<std::uint32_t, 6> target_syncs{};
@@ -147,8 +172,14 @@ bool GpuQueues::run_scene(const Scene& scene) {
     if ((memory.word(scene.context) & kSuspended) || !all_reached(memory, target_syncs, 2, 2) || !all_reached(memory, c, kTransferSyncs + 4, 2) ||
         !all_reached(memory, c, kSource, 2 * c[kSources]))
         return false;
-    if (on_scene)
-        on_scene(memory, c);
+    const std::uint64_t clocks = on_scene ? on_scene(memory, c) : 0;
+    start(GpuPart::Pixels, clocks, [this, scene, target_syncs] { scene_done(scene, target_syncs); });
+    return true;
+}
+
+void GpuQueues::scene_done(const Scene& scene, const std::array<std::uint32_t, 6>& target_syncs) {
+    GpuMemory memory(bus_, scene.directory);
+    const Geometry& c = scene.command;
     count(memory, target_syncs[4], target_syncs[5]);
     if (c[kControl] & kSignals)
         count(memory, c[kOrder + 2], c[kOrder + 3]);
@@ -166,12 +197,11 @@ bool GpuQueues::run_scene(const Scene& scene) {
         memory.set_word(target_syncs[0], 0);
     if (on_done)
         on_done();
-    return true;
 }
 
-bool GpuQueues::run_transfer(Context& context) {
+bool GpuQueues::run_transfer(const Context& context) {
     GpuMemory memory(bus_, context.directory);
-    if (memory.word(context.at) & kSuspended)
+    if (busy(GpuPart::Transfers) || (memory.word(context.at) & kSuspended))
         return false;
     std::array<std::uint32_t, 58> c{};
     memory.read(next(memory, context.at), c.data(), sizeof c);
@@ -181,16 +211,18 @@ bool GpuQueues::run_transfer(Context& context) {
     check(c[kTransferStatuses] <= kMostTransferStatuses, "a transfer with statuses:", c[kTransferStatuses]);
     if (!all_reached(memory, c, kTransferSource, 2 * sources) || !all_reached(memory, c, kDestination, 6))
         return false;
-    if (on_transfer)
-        on_transfer(memory, {c.begin() + kStream, c.begin() + kStream + c[kWords]});
-    for (unsigned n = 0; n < sources; n++)
-        count(memory, c[kTransferSource + 4 * n], c[kTransferSource + 4 * n + 1]);
-    for (const unsigned at : {kDestination, kForGeometry, kForScene})
-        count(memory, c[at + 2], c[at + 3]);
-    set_statuses(memory, c, kTransferStatus, c[kTransferStatuses]);
-    take(memory, context.at, c[0]);
-    if (on_done)
-        on_done();
+    const std::uint64_t clocks = on_transfer ? on_transfer(memory, {c.begin() + kStream, c.begin() + kStream + c[kWords]}) : 0;
+    start(GpuPart::Transfers, clocks, [this, c, at = context.at, directory = context.directory] {
+        GpuMemory memory(bus_, directory);
+        for (unsigned n = 0; n < c[kTransferSources]; n++)
+            count(memory, c[kTransferSource + 4 * n], c[kTransferSource + 4 * n + 1]);
+        for (const unsigned part : {kDestination, kForGeometry, kForScene})
+            count(memory, c[part + 2], c[part + 3]);
+        set_statuses(memory, c, kTransferStatus, c[kTransferStatuses]);
+        take(memory, at, c[0]);
+        if (on_done)
+            on_done();
+    });
     return true;
 }
 

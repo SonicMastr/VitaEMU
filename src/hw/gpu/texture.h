@@ -34,6 +34,7 @@ struct Texture {
     enum class Outside : std::uint8_t { Repeat, Mirror, Clamp, MirrorOnce, FullBorder, HalfBorder };
 
     unsigned width = 0, height = 0;
+    std::size_t stored = 0;    // bytes that it takes in memory, all of it
     std::uint64_t number = 0;  // which no other texture has, nor this one with other pixels
     Outside u = Outside::Repeat, v = Outside::Repeat;
     bool smooth_small = false, smooth_large = false;  // shown smaller, larger than it is: the four nearest pixels are mixed
@@ -187,6 +188,7 @@ public:
         std::vector<Waiting> waiting;
         std::vector<std::uint8_t*> pages;  // to close, as others see them
         void load();
+        std::vector<const Texture*> loads() const;  // which textures that changes
     };
     // With later, the pixels may come only then; all else about the texture is there at once.
     const Texture& get(GpuView& memory, const TextureWords& words, Later* later = nullptr);

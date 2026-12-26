@@ -1874,12 +1874,19 @@ void pervasive_told() {
     p.on_venezia_reset = [&](bool held) { note("venezia reset", held); };
     p.on_usb_host = [&](unsigned port, bool held) { note("usb host " + std::to_string(port), held); };
     p.on_arm_clock = [&](unsigned hz) { note("arm", hz); };
+    p.on_gpu_clock = [&](unsigned mhz) { note("gpu", mhz); };
     p.on_psp = [&] { told.push_back("psp"); };
     const auto said = [&](std::vector<std::string> what) { return std::exchange(told, {}) == what; };
     p.write(0x1034, 4, 1), p.write(0x1034, 4, 2);
     CHECK(said({"vip reset 1", "vip reset 0"}));
     p.write(0x3030, 4, 6), p.write(0x3030, 4, 0);
     CHECK(said({"vip clock 6", "vip clock 0"}));
+    for (const auto& [level, mhz] : {std::pair{0u, 41}, {1u, 55}, {2u, 83}, {3u, 111}, {5u, 166}, {7u, 222}}) {
+        p.write(0x3010, 4, level * 0x10001);
+        CHECK(said({"gpu " + std::to_string(mhz)}) && p.read(0x3010, 4) == level * 0x10001);
+    }
+    p.write(0x3020, 4, 5);  // Venezia's
+    CHECK(said({}));
     p.write(0x1030, 4, 1), p.write(0x1030, 4, 0xFE);
     CHECK(said({"venezia reset 1", "venezia reset 0"}));
     p.write(0x1090, 4, 1), p.write(0x1094, 4, 2), p.write(0x1098, 4, 3), p.write(0x2098, 4, 1);
@@ -1906,12 +1913,12 @@ void pervasive_told() {
     CHECK(said({"arm 250000000", "arm 31250000"}) && !diag.stopped());
     p.reset();
     CHECK(said({"psp"}));
-    const std::pair<Addr, std::uint32_t> unknown[] = {{0x3000, 0}, {0x3000, 2}, {0x3000, 11}, {0x3000, 16}, {0x3004, 1}, {0x3030, 7}};
+    const std::pair<Addr, std::uint32_t> unknown[] = {{0x3000, 0}, {0x3000, 2}, {0x3000, 11}, {0x3000, 16}, {0x3004, 1}, {0x3030, 7}, {0x3010, 0x40004}, {0x3010, 0x60006}, {0x3010, 0x80008}, {0x3010, 0x30002}};
     for (const auto& [at, value] : unknown) {  // the divider: with no clock chosen
         Diagnostics own;
         Pervasive other(own, {}, 0x42);
         bool heard = false;
-        other.on_arm_clock = other.on_vip_clock = [&](unsigned) { heard = true; };
+        other.on_arm_clock = other.on_vip_clock = other.on_gpu_clock = [&](unsigned) { heard = true; };
         other.write(at, 4, value);
         CHECK(own.stopped() && own.report().kind == "unknown clock setting" && !heard && other.read(at, 4) == 0);
     }

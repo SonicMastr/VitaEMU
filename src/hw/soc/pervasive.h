@@ -40,6 +40,7 @@ public:
     std::shared_ptr<Device> vip, vip_locks;
     std::function<void(bool held)> on_vip_reset;
     std::function<void(unsigned level)> on_vip_clock;
+    std::function<void(unsigned mhz)> on_gpu_clock;
     std::function<void(unsigned hz)> on_arm_clock;
 
     // The USB ports, 0 to 2: a host's 5 V come or go; what the CPU is told of it (a level);

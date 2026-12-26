@@ -777,6 +777,7 @@ int main(int argc, char** argv) {
     register_motion_update_tests(all);
     register_motion_tests(all);
     register_gpu_transfer_tests(all);
+    register_gpu_time_tests(all);
     register_gpu_texture_tests(all);
     register_usse_tests(all);
     register_gpu_draw_tests(all);

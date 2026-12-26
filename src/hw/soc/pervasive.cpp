@@ -80,6 +80,9 @@ constexpr unsigned kUsbPorts = 3;
 constexpr Addr kVeneziaReset = 0x1030, kVeneziaDoorbells = 0x6000;
 constexpr Addr kArmClock = 0x3000, kArmDivider = 0x3004, kVipReset = 0x1034, kVipClock = 0x3030, kLocks = 0x8000, kLocksEnd = 0x10000;
 constexpr unsigned kVipLevels = 6;
+// The GPU's clock: one half for its cores, one for what they share. In MHz; 0: not known.
+constexpr Addr kGpuClock = 0x3010;
+constexpr unsigned kGpuMhz[] = {41, 55, 83, 111, 0, 166, 0, 222};
 // What the ARM's clock register selects, in MHz; 0: not known.
 constexpr unsigned arm_mhz(std::uint32_t selector) {
     switch (selector) {
@@ -262,6 +265,12 @@ void Pervasive::write(Addr offset, unsigned size, std::uint32_t value) {
     }
     if (offset == kVipClock && value > kVipLevels)
         return diag_.stop("unknown clock setting", "the VIP's clock register written with " + hex32(value));
+    if (offset == kGpuClock && on_gpu_clock) {
+        const std::uint32_t cores = value >> 16;
+        if (cores != (value & 0xFFFF) || cores >= std::size(kGpuMhz) || !kGpuMhz[cores])
+            return diag_.stop("unknown clock setting", "the GPU's clock register written with " + hex32(value));
+        on_gpu_clock(kGpuMhz[cores]);
+    }
     regs_[offset] = value;
     if (offset == kVbusMask)
         tell_vbus();

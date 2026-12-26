@@ -69,7 +69,8 @@ the registers are for is psp2's account or not known. Tested by
 | Offset | Behaviour |
 |---|---|
 | `0x003C`, `0x0040`, `0x0048`, `0x00B0`, `0x00B4`, `0x02F8` | storage |
-| `0x3010`, `0x3094`, `0x30C0`, `0x30C4`, `0x10FC0` | storage; the `0x3000` ones are clock settings |
+| `0x3010` | the GPU's clock: upper half its cores, lower half what they share. 0, 1, 2, 3, 5 and 7 are 41, 55, 83, 111, 166 and 222 MHz. Other values, and halves that differ, stop the run. The kernel writes `0x30003` when there is work and 0 at rest |
+| `0x3094`, `0x30C0`, `0x30C4`, `0x10FC0` | storage; the `0x3000` ones are clock settings |
 | `0x1000` + `0x24 0x28 0x40 0x48 0x154 0x158 0x164 0x170 0x174` | resets: storage |
 | `0x2000` + the same | gates: storage. SKBL sets each and reads it back |
 | `0x1050`-`0x1068`, `0x2050`-`0x2068` | resets and gates of the seven DMA controllers, after `0x88`: storage |
@@ -92,7 +93,7 @@ neither side is refused a register only the other is known to use.
 | `0x6000`-`0x6FFF` | Venezia's doorbells; six words of them are the VIP's |
 | `0x10300`-`0x103BC`, `0x10400`, `0x10E08`, `0x10E44` | Venezia's windows on the memory: storage |
 | `0x0140`, `0x0148` | storage: a switch for each DSI head |
-| `0x3020`, `0x3030`, `0x3044`, `0x3060`-`0x3070`, `0x30A4`, `0x30B0`, `0x31D0`-`0x3214` | clocks of the GPU, Venezia, the USB ports, the memory stick controller and sound: storage |
+| `0x3020`, `0x3044`, `0x3060`-`0x3070`, `0x30A4`, `0x30B0`, `0x31D0`-`0x3214` | clocks of Venezia (`0x3020`), the USB ports, the memory stick controller and sound: storage |
 | `0x0188` | the motion sensors' SPI, off or on: storage. The kernel reads it as its motion driver starts; with a battery to report that is before the logo |
 | `0x3100`-`0x31C8` | the pixel clocks: storage |
 | `0x10F30` | a bit for each USB port that is ready: once its gate (`0x2090 + 4n`) is open |

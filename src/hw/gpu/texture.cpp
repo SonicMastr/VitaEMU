@@ -1323,8 +1323,12 @@ const Texture& TextureCache::get(GpuView& memory, const TextureWords& words, Lat
         kept->conversion = conversion;
     }
     try {
-        if (!known)
+        const auto fresh = [&] {
             begin(words, s, *kept->texture);
+            kept->texture->stored = parts.size;
+        };
+        if (!known)
+            fresh();
         if (left) {
             leave(stored, closed, *later);
             leave(palette, palette_closed, *later);
@@ -1333,7 +1337,7 @@ const Texture& TextureCache::get(GpuView& memory, const TextureWords& words, Lat
         } else if (!stored.same(kept->stored) || !palette.same(kept->palette)) {
             if (kept->texture.use_count() > 1) {  // a picture that is still being drawn has the old one
                 kept->texture = std::make_shared<Texture>();
-                begin(words, s, *kept->texture);
+                fresh();
             }
             update(*kept, stored, palette);
         }
@@ -1361,11 +1365,18 @@ void TextureCache::leave(Pieces& pieces, const std::vector<bool>& closed, Later&
 }
 
 void TextureCache::Later::load() {
-    // Nobody reads the pixels meanwhile: the pictures before this one are drawn, and those
-    // after it wait for their turn.
+    // Nobody reads the pixels meanwhile: the pictures before this one that have the texture are
+    // drawn, and those after it wait for their turn.
     for (const Waiting& w : waiting)
         if (!w.stored.same(w.kept->stored) || !w.palette.same(w.kept->palette))
             update(*w.kept, w.stored, w.palette);
+}
+
+std::vector<const Texture*> TextureCache::Later::loads() const {
+    std::vector<const Texture*> out;
+    for (const Waiting& w : waiting)
+        out.push_back(w.kept->texture.get());
+    return out;
 }
 
 // What changed is taken apart again in the memory it has: pictures that the GPU draws and

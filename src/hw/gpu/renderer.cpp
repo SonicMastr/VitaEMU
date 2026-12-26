@@ -71,6 +71,12 @@ std::string hex(std::uint32_t v) {
     return text;
 }
 
+unsigned samples_of(std::uint32_t word) {
+    if (word && word != kTwoSamples && word != kFourSamples)
+        throw GpuUnknown("a picture with " + hex(word) + " for its samples");
+    return !word ? 1 : word == kTwoSamples ? 2 : 4;
+}
+
 // Which of the counters of visible samples a primitive has
 std::uint32_t counter_of(std::uint32_t front, std::uint32_t bias) { return (front >> 12 & 3) << 12 | (bias & 0xFFF); }
 }  // namespace
@@ -108,6 +114,22 @@ struct Renderer::Shading {
     UsseMachine::Uniforms uniforms{};
     std::vector<const Texture*> textures;
     std::vector<Input> inputs;
+
+    PictureTime::Draw time(const Draw& draw, bool opaque) const {
+        PictureTime::Draw out{.pixels = draw.pixels, .shapes = draw.seen, .instructions = static_cast<std::uint32_t>(program->instructions.size()), .asked = !textures.empty(), .late = late, .opaque = opaque};
+        const auto reads = [&](const Texture* from) {
+            const double all = double{1} * from->width * from->height;
+            out.textures++;
+            if (all > 0)
+                out.texels += std::min(draw.pixels, all) * static_cast<double>(from->stored) / all;
+        };
+        for (const Texture* texture : textures)
+            reads(texture);
+        for (const Input& input : inputs)
+            if (input.texture)
+                reads(input.texture);
+        return out;
+    }
 };
 
 struct Renderer::Triangle {
@@ -180,7 +202,31 @@ struct Renderer::Job {
     std::vector<Shaded> shaded;  // for each draw
     TextureCache::Later later;
     std::vector<std::shared_ptr<const Texture>> textures;
-    std::vector<std::uint8_t*> closed;  // pages, while it is drawn apart
+
+    // While it is drawn apart
+    std::uint64_t number = 0;
+    bool quick = false, begun = false, done = false;
+    std::vector<std::uint8_t*> places, closed;  // pages that it changes, and with those that it reads
+    std::vector<const Texture*> loads;          // textures that it changes
+    std::vector<std::uint64_t> after;           // the pictures that have to be drawn first
+
+    bool follows(const Job& other) const {
+        const auto share = [](const std::vector<std::uint8_t*>& a, const std::vector<std::uint8_t*>& b) {
+            for (auto x = a.begin(), y = b.begin(); x != a.end() && y != b.end();)
+                if (*x == *y)
+                    return true;
+                else
+                    ++(*x < *y ? x : y);
+            return false;
+        };
+        const auto changes = [](const Job& one, const Job& of) {
+            return std::any_of(one.loads.begin(), one.loads.end(), [&](const Texture* t) {
+                return std::any_of(of.textures.begin(), of.textures.end(), [&](const auto& has) { return has.get() == t; });
+            });
+        };
+        // Whoever has a texture that one before it still has to load has to load it too (TextureCache::get).
+        return share(places, other.closed) || share(closed, other.places) || changes(*this, other);
+    }
 };
 
 struct Renderer::Tile {
@@ -262,10 +308,24 @@ unsigned coordinate_values(unsigned kind) {
     }
 }
 
-struct Renderer::Lists {
+struct Renderer::Hand {
+    explicit Hand(unsigned count) : workers(count) {
+        for (unsigned n = 0; n < workers.count(); n++)
+            tiles.push_back(std::make_unique<Tile>());
+    }
+    Workers workers;
+    std::vector<std::unique_ptr<Tile>> tiles;  // one for each worker
+    // Room for the lists of the next picture
     std::vector<Triangle> triangles;
     std::vector<float> values;
     std::vector<std::uint32_t> binned, starts;
+    // Of set_up: the values of corners, and where those that are left and kept start; which sides
+    // of the triangle each corner lies on (bit n is the one across from corner n); and a
+    // triangle's corners, when its sides or corners are drawn.
+    std::vector<float> corners;
+    std::vector<std::size_t> corners_left, corners_kept;
+    std::vector<std::uint8_t> sides_of;
+    std::vector<float> values_from;
 };
 
 struct Renderer::Corners {
@@ -275,13 +335,10 @@ struct Renderer::Corners {
 
 Renderer::Renderer(Bus& bus, unsigned workers) : bus_(bus) {
     constexpr unsigned kMost = 24;
-    workers_ = std::make_unique<Workers>(workers ? workers : std::clamp(std::thread::hardware_concurrency() * 3 / 4, 1u, kMost));
-    for (unsigned n = 0; n < workers_->count(); n++)
-        tiles_.push_back(std::make_unique<Tile>());
+    hands_ = {std::make_unique<Hand>(workers ? workers : std::clamp(std::thread::hardware_concurrency() * 3 / 4, 1u, kMost)), std::make_unique<Hand>(1)};
     corner_workers_ = std::make_unique<Workers>(workers ? workers : std::clamp(std::thread::hardware_concurrency() / 4, 1u, 8u));
     for (unsigned n = 0; n < corner_workers_->count(); n++)
         corner_machines_.push_back(std::make_unique<Corners>());
-    lists_ = std::make_unique<Lists>();
     textures_.wait = [this](std::uint64_t picture) { wait_for(std::min(picture, handed_)); };
 }
 Renderer::~Renderer() {
@@ -289,9 +346,10 @@ Renderer::~Renderer() {
         const std::lock_guard lock(mutex_);
         stop_ = true;
     }
-    more_.notify_one();
-    if (artist_.joinable())
-        artist_.join();  // once it has drawn all
+    more_.notify_all();
+    for (std::thread& artist : artists_)
+        if (artist.joinable())
+            artist.join();  // once all is drawn
 }
 
 void Renderer::reset() {
@@ -369,7 +427,7 @@ std::vector<const Texture*> Renderer::textures_of(GpuView& memory, const UssePro
     return out;
 }
 
-void Renderer::geometry(Addr directory, const Command& command, const CodeBases& bases) {
+std::uint64_t Renderer::geometry(Addr directory, const Command& command, const CodeBases& bases) {
     Target& target = targets_[command[kTarget]];
     if (command[kFlags] & kFirst)
         target = {};
@@ -383,11 +441,14 @@ void Renderer::geometry(Addr directory, const Command& command, const CodeBases&
     for (const auto& corners : corner_machines_)
         corners->view.reset();
     std::uint32_t at = command[kStream];
+    const unsigned width = (command[kScreen] & 0xFFF) + 1, height = (command[kScreen] >> 12 & 0xFFF) + 1;
+    GeometryTime time;
+    bool changed = false;
     constexpr unsigned kLongest = 1'000'000;
     for (unsigned n = 0; n < kLongest; n++) {
         const std::uint32_t word = memory.word(at);
         if (word == 0xC000'0000)
-            return;
+            return time.clocks(width, height, samples_of(command[kSamples]));
         switch (word >> 28) {
         case 0x0:
         case 0x1:
@@ -410,16 +471,22 @@ void Renderer::geometry(Addr directory, const Command& command, const CodeBases&
             } else {
                 throw GpuUnknown("a state command " + hex(how));
             }
+            changed = true;
             at += 8;
             break;
         }
         case 0x8:
         case 0x9:
         case 0xA:
-        case 0xB:
-            draw(memory, bases, target, memory.words<6>(at));
+        case 0xB: {
+            GeometryTime::Draw work{.changed = std::exchange(changed, false)};
+            draw(memory, bases, target, memory.words<6>(at), work);
+            measure(target.draws.back(), width, height);
+            work.tiles = target.draws.back().tiles;
+            time.draw(work);
             at += 24;
             break;
+        }
         default:
             throw GpuUnknown("a geometry command " + hex(word));
         }
@@ -427,7 +494,7 @@ void Renderer::geometry(Addr directory, const Command& command, const CodeBases&
     throw GpuUnknown("a geometry stream without an end");
 }
 
-void Renderer::draw(GpuView& memory, const CodeBases& bases, Target& target, const std::array<std::uint32_t, 6>& words) {
+void Renderer::draw(GpuView& memory, const CodeBases& bases, Target& target, const std::array<std::uint32_t, 6>& words, GeometryTime::Draw& work) {
     enum Shape { Triangles = 0, Lines = 1, Points = 2, Strip = 3, Fan = 4 };
     const unsigned shape = words[0] >> 26 & 15, count = words[0] & 0x3F'FFFF;
     const State& state = target.state;
@@ -560,6 +627,70 @@ void Renderer::draw(GpuView& memory, const CodeBases& bases, Target& target, con
                 draw.corners.push_back(order[first + n + 2]);
             }
         }
+    work.shapes = static_cast<std::uint32_t>(draw.corners.size() / draw.ends);
+    work.vertices = vertices_fetched(order);
+    work.instructions = static_cast<std::uint32_t>(program.instructions.size());
+}
+
+// Without cutting anything: a triangle has as much of its area in the picture as the box round it,
+// and one that is partly behind the eye covers half of the picture.
+void Renderer::measure(Draw& draw, unsigned width, unsigned height) {
+    const State& state = draw.state;
+    const bool placed = state.cull & kNoViewport;
+    const std::uint32_t culled = placed ? 0 : state.cull & 3, front = state.front;
+    const float w = static_cast<float>(width), h = static_cast<float>(height), wide = static_cast<float>((front >> kWidthAt) + 1);
+    constexpr float kBehind = -1e9f, kFar = 1e6f;
+    places_.clear();
+    for (std::size_t n = 0; n < draw.vertices.size(); n += draw.stride) {
+        const float* const v = &draw.vertices[n];
+        std::array<float, 2>& to = places_.emplace_back(std::array{kBehind, kBehind});
+        if (!(v[3] > 1e-6f))
+            continue;
+        const std::array<float, 2> at = placed ? std::array{v[0], v[1]} : std::array{v[0] / v[3] * state.viewport[1] + state.viewport[0], v[1] / v[3] * state.viewport[3] + state.viewport[2]};
+        if (std::isfinite(at[0]) && std::isfinite(at[1]))
+            to = {std::clamp(at[0], -kFar, kFar), std::clamp(at[1], -kFar, kFar)};
+    }
+    const auto tiles = [](float from, float to) { return std::ceil(to / kTile) - std::floor(from / kTile); };
+    for (std::size_t n = 0; n + draw.ends <= draw.corners.size(); n += draw.ends) {
+        std::array<std::array<float, 2>, 3> c;
+        unsigned behind = 0;
+        for (unsigned k = 0; k < 3; k++) {
+            c[k] = places_[draw.corners[n + std::min(k, draw.ends - 1)]];
+            behind += c[k][0] == kBehind;
+        }
+        if (behind) {
+            if (behind < 3) {
+                draw.seen++;
+                draw.pixels += 0.5 * w * h;
+                draw.tiles += 0.5 * tiles(0, w) * tiles(0, h);
+            }
+            continue;
+        }
+        const double area = (double{c[1][0]} - c[0][0]) * (double{c[2][1]} - c[0][1]) - (double{c[2][0]} - c[0][0]) * (double{c[1][1]} - c[0][1]);
+        if (draw.ends == 3 && (area == 0 || (culled == 1 && area > 0) || (culled == 2 && area < 0)))
+            continue;
+        float left = std::min(std::min(c[0][0], c[1][0]), c[2][0]), right = std::max(std::max(c[0][0], c[1][0]), c[2][0]);
+        float top = std::min(std::min(c[0][1], c[1][1]), c[2][1]), bottom = std::max(std::max(c[0][1], c[1][1]), c[2][1]);
+        double pixels = std::abs(area) / 2;
+        if (draw.ends == 2) {
+            pixels = double{std::max(right - left, bottom - top)} * wide;
+        } else if (draw.ends == 1) {
+            const float given = draw.vertices[std::size_t{draw.corners[n]} * draw.stride + draw.size_at];
+            const float size = given > 1.0f ? std::min(given, kMostPoint) : 1.0f;
+            left -= size / 2, right += size / 2, top -= size / 2, bottom += size / 2;
+            pixels = double{size} * size;
+        } else if (front & kLines) {
+            pixels = double{(right - left) + (bottom - top)} * 1.5 * wide;
+        }
+        if (right <= 0 || left >= w || bottom <= 0 || top >= h)
+            continue;
+        const float in_left = std::max(left, 0.0f), in_right = std::min(right, w), in_top = std::max(top, 0.0f), in_bottom = std::min(bottom, h);
+        const double box = (double{right} - left) * (double{bottom} - top), inside = (double{in_right} - in_left) * (double{in_bottom} - in_top);
+        draw.seen++;
+        draw.pixels += box > 0 ? pixels * inside / box : pixels;
+        const double across = std::max(tiles(in_left, in_right), 1.0f), down = std::max(tiles(in_top, in_bottom), 1.0f);
+        draw.tiles += across == 1 || down == 1 ? across * down : (across * down + across + down) / 2;
+    }
 }
 
 Renderer::Shading Renderer::shading(GpuView& memory, const CodeBases& bases, const std::array<std::uint32_t, 3>& words, const State* of,
@@ -696,13 +827,13 @@ Renderer::Shading Renderer::shading(GpuView& memory, const CodeBases& bases, con
     return out;
 }
 
-void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
+void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture, Hand& hand) {
     // What lies behind the eye or far outside is cut off before the corners get their places.
     const State& state = draw.state;
     const unsigned stride = draw.stride;
     const auto& vp = state.viewport;
-    std::vector<float>& places = corners_;  // where all the corners are that there have been
-    std::vector<std::size_t>& corners = corners_left_;
+    std::vector<float>& places = hand.corners;  // where all the corners are that there have been
+    std::vector<std::size_t>& corners = hand.corners_left;
     places.resize(std::size_t{stride} * draw.ends);
     const bool placed = state.cull & kNoViewport;
     for (unsigned n = 0; n < draw.ends; n++) {
@@ -721,7 +852,7 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
     const auto cut_if = [&](auto&& inside) {
         if (std::none_of(corners.begin(), corners.end(), [&](std::size_t c) { return inside(&places[c]) < 0; }))
             return;
-        std::vector<std::size_t>& left = corners_kept_;
+        std::vector<std::size_t>& left = hand.corners_kept;
         left.clear();
         for (std::size_t n = 0; n < corners.size(); n++) {
             const std::size_t a = corners[n], b = corners[(n + 1) % corners.size()];
@@ -732,8 +863,8 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
                 const std::size_t c = places.size();
                 left.push_back(c);
                 places.resize(c + stride);
-                const std::uint8_t side = sides_of_[a / stride] & sides_of_[b / stride];
-                sides_of_.push_back(side);
+                const std::uint8_t side = hand.sides_of[a / stride] & hand.sides_of[b / stride];
+                hand.sides_of.push_back(side);
                 std::size_t from = a, to = b;
                 double df = da, dt = db;
                 if (std::has_single_bit(side)) {
@@ -766,7 +897,7 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
             auto best = corners.end();
             float least_way = 0;
             for (auto at = corners.begin(); at != corners.end(); ++at) {
-                if (sides_of_[*at / stride] != 1u << across)
+                if (hand.sides_of[*at / stride] != 1u << across)
                     continue;
                 float way = 0;
                 for (unsigned k = 0; k < 4; k++)
@@ -790,8 +921,8 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
         if (placed)  // without the viewport nothing is clipped
             return;
         places.resize(std::size_t{stride} * draw.ends);
-        sides_of_.assign({6, 5, 3});
-        sides_of_.resize(draw.ends);
+        hand.sides_of.assign({6, 5, 3});
+        hand.sides_of.resize(draw.ends);
         cut_if([&](const float* c) { return c[3] - c[2]; });
         cut_if([&](const float* c) { return c[3] + c[2]; });
         cut_if([&](const float* c) { return c[3] - least; });
@@ -980,7 +1111,7 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
             const auto same = [&](unsigned m, unsigned n) { return x[m] == x[n] && y[m] == y[n]; };
             if (same(0, 1) || same(1, 2) || same(2, 0))
                 continue;
-            std::vector<float>& held = values_from_;
+            std::vector<float>& held = hand.values_from;
             held.assign(a.at, a.at + stride);
             held.insert(held.end(), b.at, b.at + stride);
             held.insert(held.end(), c.at, c.at + stride);
@@ -1004,7 +1135,7 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
     }
 }
 
-void Renderer::scene(Addr directory, const Command& command, const CodeBases& bases) {
+std::uint64_t Renderer::scene(Addr directory, const Command& command, const CodeBases& bases) {
     const auto found = targets_.find(command[kTarget]);
     if (found == targets_.end())
         throw GpuUnknown("a picture without any geometry");
@@ -1036,9 +1167,7 @@ void Renderer::scene(Addr directory, const Command& command, const CodeBases& ba
     picture.stencil = details[kStencilStart] & 0xFF;
     picture.mask = details[kStencilStart] & kMaskStart;
     picture.directory = directory;
-    if (command[kSamples] && command[kSamples] != kTwoSamples && command[kSamples] != kFourSamples)
-        throw GpuUnknown("a picture with " + hex(command[kSamples]) + " for its samples");
-    picture.samples = !command[kSamples] ? 1 : command[kSamples] == kTwoSamples ? 2 : 4;
+    picture.samples = samples_of(command[kSamples]);
     if (picture.samples == 1 && command[kPlaces] != kMiddle)
         throw GpuUnknown("a sample at " + hex(command[kPlaces]));
     for (unsigned n = 0; n < picture.samples; n++) {
@@ -1087,6 +1216,7 @@ void Renderer::scene(Addr directory, const Command& command, const CodeBases& ba
     job->draws = std::move(target.draws);
     job->shaded.resize(job->draws.size());
     picture.shadings.reserve(job->draws.size());
+    PictureTime time;
     job->none.shades = false;
     for (std::size_t n = 0; n < job->draws.size(); n++) {
         const Draw& draw = job->draws[n];
@@ -1112,6 +1242,7 @@ void Renderer::scene(Addr directory, const Command& command, const CodeBases& ba
             continue;
         try {
             job->shaded[n].shading = &picture.shadings.emplace_back(shading(memory, bases, state.shader, &state, job->later));
+            time.draw(job->shaded[n].shading->time(draw, (state.front >> 25 & 7) == 0));
             picture.reads_memory |= job->shaded[n].shading->reads_memory;
             job->draws[n].sprites = job->shaded[n].shading->sprites;
             const auto points = [&](std::uint32_t mode) { return draw.ends == 1 || (draw.ends == 3 && (mode & kLines) == kCornersAsPoints); };
@@ -1131,10 +1262,12 @@ void Renderer::scene(Addr directory, const Command& command, const CodeBases& ba
             }
         }
     targets_.erase(found);
+    const std::uint64_t clocks = time.clocks({picture.width, picture.height, picture.samples, picture.words > 1, picture.surface.loads(), picture.surface.stores()});
     hand_over(std::move(job));
+    return clocks;
 }
 
-void Renderer::prepare(Job& job) {
+void Renderer::prepare(Job& job, Hand& hand) {
     Picture& picture = job.picture;
     const unsigned across = (picture.width + kTile - 1) / kTile, down = (picture.height + kTile - 1) / kTile;
     for (std::size_t d = 0; d < job.draws.size(); d++) {
@@ -1147,7 +1280,7 @@ void Renderer::prepare(Job& job) {
             continue;  // to nothing
         for (unsigned n = 0; n < draw.corners.size() / draw.ends; n++) {
             const std::size_t first = picture.triangles.size();
-            set_up(draw, n, picture);
+            set_up(draw, n, picture, hand);
             for (std::size_t k = first; k < picture.triangles.size(); k++) {
                 Triangle& t = picture.triangles[k];
                 const std::uint32_t pass = t.front >> 25 & 7;
@@ -1228,19 +1361,19 @@ void Renderer::number_looks(Job& job) {
     }
 }
 
-void Renderer::draw_picture(Job& job) {
+void Renderer::draw_picture(Job& job, Hand& hand) {
     job.later.load();
     // The lists have the room that the pictures before needed.
     const auto swap_lists = [&] {
-        job.picture.triangles.swap(lists_->triangles);
-        job.picture.values.swap(lists_->values);
-        job.picture.binned.swap(lists_->binned);
-        job.picture.starts.swap(lists_->starts);
+        job.picture.triangles.swap(hand.triangles);
+        job.picture.values.swap(hand.values);
+        job.picture.binned.swap(hand.binned);
+        job.picture.starts.swap(hand.starts);
     };
     swap_lists();
     job.picture.triangles.clear();
     job.picture.values.clear();
-    prepare(job);
+    prepare(job, hand);
     const auto looks_around = [](Shading& s) {
         using Operation = UsseInstruction::Operation;
         for (const UsseInstruction& op : s.program->instructions)
@@ -1253,19 +1386,21 @@ void Renderer::draw_picture(Job& job) {
     looks_around(job.picture.background);
     for (Shading& s : job.picture.shadings)
         looks_around(s);
-    number_looks(job);
-    if (kept_bytes() > keep_at_most_) {
-        kept_tiles_.clear();
-        kept_words_ = 0;
+    if (!job.quick) {  // for those it is not worth it
+        number_looks(job);
+        if (kept_bytes() > keep_at_most_) {
+            kept_tiles_.clear();
+            kept_words_ = 0;
+        }
     }
     const Picture& picture = job.picture;
     const unsigned across = (picture.width + kTile - 1) / kTile;
     const auto kept_at = [&](unsigned x, unsigned y) { return std::size_t{y} * kTilesAcross + x; };
     if (const std::size_t all = kept_at(0, (picture.height + kTile - 1) / kTile); picture.repeats && kept_tiles_.size() < all)
         kept_tiles_.resize(all);
-    workers_->run(picture.starts.size() - 1, [&](unsigned worker, std::size_t n) {
+    hand.workers.run(picture.starts.size() - 1, [&](unsigned worker, std::size_t n) {
         const auto x = static_cast<unsigned>(n % across), y = static_cast<unsigned>(n / across);
-        draw_tile(picture, x, y, *tiles_[worker], picture.repeats ? &kept_tiles_[kept_at(x, y)] : nullptr);
+        draw_tile(picture, x, y, *hand.tiles[worker], picture.repeats ? &kept_tiles_[kept_at(x, y)] : nullptr);
     });
     for (std::size_t n = 0; n < job.counts.size(); n++)
         if (const std::uint32_t seen = job.counts[n].load()) {
@@ -1297,56 +1432,82 @@ void Renderer::hand_over(std::unique_ptr<Job> job) {
         for_places([&](std::uint8_t*& at) { gated = gated && ram_gate::inside(at); });
     if (!gated) {
         finish();
-        return draw_picture(*job);
+        return draw_picture(*job, *hands_[0]);
     }
     for_places([&](std::uint8_t*& at) {
-        job->closed.push_back(reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(at) & ~std::uintptr_t{ram_gate::kPage - 1}));
+        job->places.push_back(reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(at) & ~std::uintptr_t{ram_gate::kPage - 1}));
         at = ram_gate::inside(at);
     });
+    const auto in_order = [](std::vector<std::uint8_t*>& pages) {
+        std::sort(pages.begin(), pages.end());
+        pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+    };
+    in_order(job->places);
+    job->closed = job->places;
     job->closed.insert(job->closed.end(), job->later.pages.begin(), job->later.pages.end());
-    std::sort(job->closed.begin(), job->closed.end());
-    job->closed.erase(std::unique(job->closed.begin(), job->closed.end()), job->closed.end());
+    in_order(job->closed);
     job->textures = textures_.used();
+    job->loads = job->later.loads();
+    constexpr unsigned kSmall = 4;  // tiles
+    job->quick = ((picture.width + kTile - 1) / kTile) * ((picture.height + kTile - 1) / kTile) <= kSmall;
     constexpr std::uint64_t kWaiting = 16;  // pictures, each with its triangles
     if (handed_ >= kWaiting)
         wait_for(handed_ + 1 - kWaiting);
     ram_gate::close(job->closed);
-    handed_++;
+    job->number = ++handed_;
     std::vector<std::shared_ptr<const Texture>> released;
     {
         const std::lock_guard lock(mutex_);
+        for (const std::unique_ptr<Job>& other : jobs_)
+            if (!other->done && job->follows(*other))
+                job->after.push_back(other->number);
         jobs_.push_back(std::move(job));
         released.swap(released_);
     }
-    more_.notify_one();
+    more_.notify_all();
 }
 
-void Renderer::draw_jobs() {
+void Renderer::draw_jobs(bool quick) {
     std::unique_lock lock(mutex_);
     while (true) {
-        more_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
-        if (jobs_.empty())
-            return;
-        std::unique_ptr<Job> job = std::move(jobs_.front());
-        jobs_.pop_front();
+        const auto next = std::find_if(jobs_.begin(), jobs_.end(), [&](const auto& one) { return one->quick == quick && !one->begun && one->after.empty(); });
+        if (next == jobs_.end()) {
+            if (stop_ && jobs_.empty())
+                return;
+            more_.wait(lock);
+            continue;
+        }
+        Job* const job = next->get();
+        job->begun = true;
         lock.unlock();
         std::exception_ptr failure;
         try {
-            draw_picture(*job);
+            draw_picture(*job, *hands_[quick]);
         } catch (...) {
             failure = std::current_exception();
         }
         ram_gate::open(job->closed);
-        std::vector<std::shared_ptr<const Texture>> textures = std::move(job->textures);
-        job.reset();
         lock.lock();
-        std::move(textures.begin(), textures.end(), std::back_inserter(released_));
-        finished_++;
-        if (failure && !failure_) {
+        job->done = true;
+        if (failure && (!failure_ || job->number < failed_)) {
             failure_ = failure;
-            failed_ = finished_;
+            failed_ = job->number;
         }
+        for (const std::unique_ptr<Job>& other : jobs_)
+            std::erase(other->after, job->number);
+        std::vector<std::unique_ptr<Job>> past;
+        while (!jobs_.empty() && jobs_.front()->done) {
+            past.push_back(std::move(jobs_.front()));
+            jobs_.pop_front();
+            std::vector<std::shared_ptr<const Texture>>& textures = past.back()->textures;
+            std::move(textures.begin(), textures.end(), std::back_inserter(released_));
+            finished_++;
+        }
+        more_.notify_all();
         drawn_.notify_all();
+        lock.unlock();
+        past.clear();
+        lock.lock();
     }
 }
 
@@ -1375,8 +1536,9 @@ void Renderer::finish() {
 void Renderer::apart(bool on) {
     finish();
     apart_ = on;
-    if (on && !artist_.joinable())
-        artist_ = std::thread([this] { draw_jobs(); });
+    for (const bool quick : {false, true})
+        if (on && !artists_[quick].joinable())
+            artists_[quick] = std::thread([this, quick] { draw_jobs(quick); });
 }
 
 bool Renderer::Tile::same_in_all(unsigned line) const {

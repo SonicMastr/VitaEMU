@@ -90,6 +90,7 @@ void register_motion_sensors_tests(std::map<std::string, std::function<void()>>&
 void register_motion_update_tests(std::map<std::string, std::function<void()>>& tests);
 void register_motion_tests(std::map<std::string, std::function<void()>>& tests);
 void register_gpu_tests(std::map<std::string, std::function<void()>>& tests);
+void register_gpu_time_tests(std::map<std::string, std::function<void()>>& tests);
 void register_gpu_transfer_tests(std::map<std::string, std::function<void()>>& tests);
 void register_gpu_texture_tests(std::map<std::string, std::function<void()>>& tests);
 void register_usse_tests(std::map<std::string, std::function<void()>>& tests);

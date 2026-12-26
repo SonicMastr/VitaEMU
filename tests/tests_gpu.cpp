@@ -507,7 +507,8 @@ void gpu_microkernel() {
     World w;
     Diagnostics diag;
     Picoseconds now = 0;
-    Sgx gpu(w.bus, diag, [&] { return now; });
+    Scheduler scheduler;
+    Sgx gpu(w.bus, diag, scheduler, [&] { return now; });
     bool line = false;
     gpu.on_interrupt = [&](bool level) { line = level; };
     GpuMemory memory = w.memory();
@@ -561,8 +562,8 @@ void gpu_queue_order() {
     GpuMemory memory = w.memory();
     GpuQueues queues(w.bus);
     std::vector<std::string> done;
-    queues.on_geometry = [&](GpuMemory&, const GpuQueues::Geometry& c) { done.push_back("geometry " + std::to_string(c[148])); };
-    queues.on_scene = [&](GpuMemory&, const GpuQueues::Geometry& c) { done.push_back("scene " + std::to_string(c[148])); };
+    queues.on_geometry = [&](GpuMemory&, const GpuQueues::Geometry& c) { return done.push_back("geometry " + std::to_string(c[148])), 0; };
+    queues.on_scene = [&](GpuMemory&, const GpuQueues::Geometry& c) { return done.push_back("scene " + std::to_string(c[148])), 0; };
     const std::uint32_t pointers = w.put(Words(2)), ring = w.put(Words(2 * 256)), context = w.put({0, 0, static_cast<std::uint32_t>(kDirectory), ring, pointers});
     const std::uint32_t source = w.put(Words(2)), status = w.put(Words(1)), target = w.put(Words(33)), targets = w.put(Words(4)), lock = w.put({1});
     Words details(66);

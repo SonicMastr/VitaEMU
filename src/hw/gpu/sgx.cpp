@@ -20,6 +20,7 @@ constexpr Addr kSharedClocks = 0x4008, kSharedClocks2 = 0x4024;
 // The control block, and what it points at.
 constexpr Addr kHost = 0x04, kRing = 0x08, kCommands = 0xB4;
 constexpr Addr kInitStatus = 0x00, kPowerStatus = 0x04, kCleanupStatus = 0x08;
+constexpr std::uint32_t kPower = 0x08A, kHold = 0x0A1, kForget = 0x113;  // commands
 constexpr std::uint32_t kOff = 0x2C, kIdle = 0x04;  // of the power status: idle is done; off is done as well, and there is no work
 
 std::string hex(std::uint32_t v) {
@@ -38,13 +39,25 @@ constexpr Addr kShared[] = {0x4000, 0x4004, 0x4020, 0x4080, 0x4144, 0x414C, 0x48
 constexpr Addr kEachCore[] = {0x090, 0x094, 0x098, 0x09C, 0xA58, 0xA68, 0xA6C, 0xA70, 0xBA0};
 }  // namespace
 
-Sgx::Sgx(Bus& bus, Diagnostics& diag, std::function<Picoseconds()> now) : bus_(bus), diag_(diag), now_(std::move(now)), queues_(bus), renderer_(bus) {
+Sgx::Sgx(Bus& bus, Diagnostics& diag, Scheduler& scheduler, std::function<Picoseconds()> now)
+    : bus_(bus), diag_(diag), now_(now), parts_(scheduler, std::move(now)), queues_(bus), renderer_(bus) {
     queues_.on_done = [this] { tell_host(); };
-    queues_.on_geometry = [this](GpuMemory& memory, const GpuQueues::Geometry& command) { renderer_.geometry(memory.directory(), command, code_bases()); };
-    queues_.on_scene = [this](GpuMemory& memory, const GpuQueues::Geometry& command) { renderer_.scene(memory.directory(), command, code_bases()); };
+    queues_.on_start = [this](GpuPart part, std::uint64_t clocks, std::function<void()> end) {
+        parts_.begin(part, clocks, [this, end = std::move(end)] {
+            attempt([&] {
+                end();
+                if (waiting_)
+                    commands();
+                queues_.run();
+            });
+            update();
+        });
+    };
+    queues_.on_geometry = [this](GpuMemory& memory, const GpuQueues::Geometry& command) { return renderer_.geometry(memory.directory(), command, code_bases()); };
+    queues_.on_scene = [this](GpuMemory& memory, const GpuQueues::Geometry& command) { return renderer_.scene(memory.directory(), command, code_bases()); };
     queues_.on_transfer = [this](GpuMemory& memory, const std::vector<std::uint32_t>& words) {
         GpuView view(bus_, memory.directory());
-        transfer(view, words);
+        return transfer(view, words);
     };
     reset();
 }
@@ -59,9 +72,10 @@ void Sgx::reset() {
         for (const Addr at : kEachCore)
             regs_[core * kBankSize + at] = 0;
     regs_[kStatus] = regs_[kStatus2] = 0;
+    parts_.reset();
     queues_.reset();
     renderer_.reset();
-    running_ = false;
+    running_ = waiting_ = false;
     control_ = 0;
 }
 
@@ -76,7 +90,7 @@ std::uint32_t Sgx::read(Addr offset, unsigned size) {
     if (size != 4)
         throw UnmappedOffset(name(), offset);
     const Addr bank = offset / kBankSize;
-    // No clock is on while nothing is being done, and nothing takes any time here.
+    // No clock is on while nothing is being done, and the driver does not ask at another time.
     if (offset == kSharedClocks || offset == kSharedClocks2 || (bank >= kFirstCore && bank < kFirstCore + 4 && (offset % kBankSize == kClockStatus || offset % kBankSize == kClocks)))
         return 0;
     // What the microkernel last did, which the driver watches to tell that it is alive: it
@@ -165,27 +179,42 @@ void Sgx::finish() {
     }
 }
 
+template <typename Work>
+void Sgx::attempt(Work&& work) {
+    try {
+        work();
+    } catch (const GpuUnknown& unknown) {
+        diag_.stop("gpu", unknown.what());
+    } catch (const GpuFault& fault) {
+        diag_.stop("gpu", fault.what());
+    }
+}
+
 void Sgx::kick() {
     if (!running_) {
         diag_.stop("gpu", "a command, and its microkernel has not started");
         return;
     }
-    try {
-        GpuMemory memory = microkernel_memory();
-        const std::uint32_t ring = memory.word(control_ + kRing), commands = memory.word(control_ + kCommands);
-        for (std::uint32_t next = memory.word(ring + 4) & 0xFF; next != (memory.word(ring) & 0xFF); next = (next + 1) & 0xFF) {
-            std::array<std::uint32_t, 8> words{};
-            for (unsigned n = 0; n < words.size(); n++)
-                words[n] = memory.word(commands + 32 * next + 4 * n);
-            command(words[0], words);
-            if (diag_.stopped())
-                return;
-            memory.set_word(ring + 4, (next + 1) & 0xFF);
-        }
-    } catch (const GpuUnknown& unknown) {
-        diag_.stop("gpu", unknown.what());
-    } catch (const GpuFault& fault) {
-        diag_.stop("gpu", fault.what());
+    attempt([this] { commands(); });
+}
+
+void Sgx::commands() {
+    GpuMemory memory = microkernel_memory();
+    const std::uint32_t ring = memory.word(control_ + kRing), list = memory.word(control_ + kCommands);
+    for (std::uint32_t next = memory.word(ring + 4) & 0xFF; next != (memory.word(ring) & 0xFF); next = (next + 1) & 0xFF) {
+        std::array<std::uint32_t, 8> words{};
+        for (unsigned n = 0; n < words.size(); n++)
+            words[n] = memory.word(list + 32 * next + 4 * n);
+        // Power, a context's hold and what is forgotten: what has begun ends first, and nothing
+        // else begins.
+        waiting_ = (words[0] == kPower || words[0] == kHold || words[0] == kForget) && queues_.busy();
+        queues_.hold(waiting_);
+        if (waiting_)
+            return;
+        command(words[0], words);
+        if (diag_.stopped())
+            return;
+        memory.set_word(ring + 4, (next + 1) & 0xFF);
     }
 }
 
@@ -194,18 +223,18 @@ void Sgx::command(std::uint32_t function, const std::array<std::uint32_t, 8>& wo
     GpuMemory memory = microkernel_memory();
     const std::uint32_t host = memory.word(control_ + kHost);
     switch (function) {
-    case 0x08A:  // power: off, idle or on again
+    case kPower:  // power: off, idle or on again
         if (words[3] == 1)
             running_ = false;
         if (words[3] != 3)
             memory.set_word(host + kPowerStatus, memory.word(host + kPowerStatus) | (words[3] == 1 ? kOff : kIdle));
         break;
-    case 0x0A1: {  // a context may not go on, or may again
+    case kHold: {  // a context may not go on, or may again
         const std::uint32_t flags = memory.word(words[2]);
         memory.set_word(words[2], words[3] == 2 ? flags & ~0x10u : flags | 0x10u);
         break;
     }
-    case 0x113:  // forget a context or a render target: none is ever kept
+    case kForget:  // forget a context or a render target: none is ever kept
         memory.set_word(host + kCleanupStatus, memory.word(host + kCleanupStatus) | 1);
         break;
     case 0x130:  // look at the queues again

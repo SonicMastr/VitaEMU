@@ -11,7 +11,7 @@
 namespace vitaemu {
 
 // Throws GpuUnknown for whatever the library's three calls do not make, GpuFault for memory
-// that is not there.
-void transfer(GpuView& memory, const std::vector<std::uint32_t>& words);
+// that is not there. How many clocks it takes the engine.
+std::uint64_t transfer(GpuView& memory, const std::vector<std::uint32_t>& words);
 
 }  // namespace vitaemu

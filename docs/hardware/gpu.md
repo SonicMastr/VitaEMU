@@ -50,7 +50,8 @@ for it is:
 
 A command in a ring waits until the counters it names have the values it names. When it is done
 they are counted up, its status words are written, and the driver gets an interrupt. The last
-piece of geometry of a scene is followed by the picture.
+piece of geometry of a scene is followed by the picture. All that takes time: see "What takes how
+long". Power, hold and forget wait until nothing is being done (assumed).
 
 The copies, fills and halvings of `0x0C1` are done by `transfer.cpp`: see Transfers.
 
@@ -496,13 +497,19 @@ Tested by the `gpu_*` tests in `tests/tests_gpu.cpp`, `tests/tests_gpu_draw.cpp`
 
 ## Which thread does what
 
-A scene is complete, for the console, in the instruction that asks for it. On the host it is
-drawn while the console goes on (`src/hw/gpu/renderer.cpp`), and nobody can tell:
+For the console a scene takes the time that the chip would need ("What takes how long"), however
+long the host does. Its geometry is read when that part begins, its picture is in memory from the
+moment that part begins, and both are told when they end. On the host it is drawn while the console
+goes on (`src/hw/gpu/renderer.cpp`), and nobody can tell:
 
 - The thread that runs the console reads the commands, runs the vertex programs (large draws
   in groups of 64 on up to 8 threads) and looks up what the pixels need.
-- One other thread sets up the triangles and shares the tiles out among up to 24 workers. It
-  takes the pictures in the order in which they were asked for.
+- Another thread sets up the triangles and shares the tiles out among up to 24 workers. A third one
+  does that alone for pictures of up to four tiles, so that they need not wait for a large one: the
+  home screen makes shapes from what a picture of 64 x 64 holds. Each takes its pictures in the order
+  in which they were asked for, but a picture waits for every earlier one that writes what it reads
+  or writes, that reads what it writes, or that has a texture which it changes
+  (`gpu_picture_apart_small`).
 - The pages that a picture is drawn to are closed until it is drawn (`src/core/ram_gate.h`):
   whoever touches one, emulated processor or device, waits.
 - A texture with closed pages, because it is still being drawn, is left to the drawing thread,
@@ -571,6 +578,46 @@ some 38 million results of a dev kit are the same to the bit.
 - A division, a square root, a sine are programs of the compiler's, made of these.
 
 `gpu_shader_floats` holds hashes of what the dev kit gave.
+
+## What takes how long
+
+Three more programs of our own on the dev kit had the GPU draw some 240 different scenes and do 40
+transfers, and took the time until each was reported done: the geometry of a scene, its picture, and
+the transfer. The formulas of `gpu_time.cpp` were fitted to that. They are off by 4 to 5 % in the mean.
+All was measured with one setting: GPU 111 MHz, what its cores share 111, bus 222, ARM 333. In
+clocks of the GPU:
+
+| | |
+|---|---|
+| Geometry, whatever is drawn | 30,000, and 25.5 for each tile that the picture would have with its sides rounded up to powers of two, less 1,800. With samples 20.5 for each, of the picture in samples |
+| Each tile that a shape touches | 11.5 |
+| A draw | the largest of 95, 6.9 a shape, and 2.9 a shape + the vertices x a quarter of the program's instructions (at least 7). 75 more if its state is not that of the draw before |
+| A picture, whatever is drawn | 37,700, and 29 for each tile and sample |
+| A pixel that a program runs for | a fifteenth of its instructions, 1.6 more if it works out where it reads, 1.7 if it decides which pixels stay or how deep they are, 0.2 if what is behind shows; at least 1.45, and 1.8 for each texture |
+| Bytes of textures | 1/36 each |
+| A shape in the picture | 3 |
+| A pixel of the background | 0.096 |
+| Each pixel of the picture | 0.21 if its depth goes to memory, 0.165 if it comes from there, 0.105 for colours of 64 bits |
+| A transfer | 8,000, and for each pixel 0.0625 a byte to fill, 0.03 + 0.063 a byte to copy, 0.5 for each one read to halve |
+
+- The four cores share the vertices in portions of 1,024 shapes, across draws; the busiest one counts.
+  A draw of fewer than 32 shapes does not count for a portion.
+- A vertex that is among the last twelve that were fetched is not fetched again.
+- What opaque shapes cover is worked out once, in whatever order they come: together they never count
+  for more than the picture has pixels.
+- Geometry, pixels and transfers go on at the same time (`gpu_parts.cpp`). Beside a picture the
+  geometry of the next scene gets 55,000 clocks far and then stands still until the picture is done;
+  a transfer takes twice its time.
+
+Not exact: a thousand and more draws of one triangle with a long program take 50 to 65 % longer here
+than on the chip, sixteen opaque layers 41 % less. Which pixels a shape covers is estimated from its
+corners and not counted, for the console must not wait for the host's drawing. Assumed: that all of it
+goes with the GPU's clock at every setting, memory too; no other one was measured. The clock is
+the register `0x3010` of the [pervasive block](pervasive.md). The home screen's own library lowers
+it to 41 MHz between a finished picture and the next refresh.
+
+Tested by `gpu_time_as_measured` (against numbers from the kit), `gpu_time_vertices_fetched`,
+`gpu_parts_together`, `gpu_time_of_pictures` and `gpu_time_kick`.
 
 ## What was measured
 

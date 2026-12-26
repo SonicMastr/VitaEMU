@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "hw/gpu/gpu_time.h"
+
 namespace vitaemu {
 
 namespace {
@@ -314,7 +316,7 @@ void fill(GpuView& memory, const Side& to, std::uint32_t colour) {
 // The three forms, after a key's three words if there is one:
 //   copy and halving  source, address, position, size; destination, address; control, position, size
 //   fill              source, address; destination, address; control, colour, position, size
-void transfer(GpuView& memory, const std::vector<std::uint32_t>& words) {
+std::uint64_t transfer(GpuView& memory, const std::vector<std::uint32_t>& words) {
     const bool keyed = !words.empty() && words[0] == kColourKey;
     const std::size_t first = keyed ? 3 : 0;
     if (words.size() < first + 8)
@@ -329,7 +331,8 @@ void transfer(GpuView& memory, const std::vector<std::uint32_t>& words) {
         Side to = side(w[2], kDestination, w[3]);
         place(to, w[6], w[7]);
         check(to);
-        return fill(memory, to, w[5]);
+        fill(memory, to, w[5]);
+        return transfer_clocks(std::uint64_t{to.w} * to.h, to.f.bytes / to.f.pixels, true, false);
     }
     if (words.size() != first + 9 || w[2] >> 26 != kSourcePosition >> 2)  // x goes up to bit 25
         refuse("of a form that is not known, in words:", static_cast<std::uint32_t>(words.size()));
@@ -342,12 +345,15 @@ void transfer(GpuView& memory, const std::vector<std::uint32_t>& words) {
     place(to, w[7], w[8]);
     check(from);
     check(to);
-    if (halves)
-        return halve(memory, from, to);
+    if (halves) {
+        halve(memory, from, to);
+        return transfer_clocks(std::uint64_t{from.w} * from.h, 0, false, true);
+    }
     if (from.w != to.w || from.h != to.h)
         refuse("that changes the size");
     const Key key{keyed ? words[1] : 0, keyed ? words[2] : 0, (control & kKeyPass) != 0};
     copy(memory, from, to, keyed ? &key : nullptr);
+    return transfer_clocks(std::uint64_t{to.w} * to.h, to.f.bytes / to.f.pixels, false, false);
 }
 
 }  // namespace vitaemu
