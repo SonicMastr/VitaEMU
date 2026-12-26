@@ -9,6 +9,7 @@
 #include <numeric>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include "core/ram_gate.h"
@@ -715,6 +716,8 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
                 return;
     }
     const float least = state.cull & 0x8000 && state.least_w > 0 ? state.least_w : 1e-6f;
+    // A new corner is worked out from the two of the triangle's own that its side runs between, also if
+    // that was cut before, and rounded once: so two triangles have the same one on a side they share.
     const auto cut_if = [&](auto&& inside) {
         if (std::none_of(corners.begin(), corners.end(), [&](std::size_t c) { return inside(&places[c]) < 0; }))
             return;
@@ -729,12 +732,55 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
                 const std::size_t c = places.size();
                 left.push_back(c);
                 places.resize(c + stride);
-                const float t = da / (da - db);
+                const std::uint8_t side = sides_of_[a / stride] & sides_of_[b / stride];
+                sides_of_.push_back(side);
+                std::size_t from = a, to = b;
+                double df = da, dt = db;
+                if (std::has_single_bit(side)) {
+                    const unsigned across = std::countr_zero(side);
+                    const std::size_t p = (across + 1) % 3 * stride, q = (across + 2) % 3 * stride;
+                    const float dp = inside(&places[p]), dq = inside(&places[q]);
+                    if ((dp >= 0) != (dq >= 0))
+                        from = p, to = q, df = dp, dt = dq;
+                }
                 for (unsigned k = 0; k < stride; k++)
-                    places[c + k] = places[a + k] + (places[b + k] - places[a + k]) * t;
+                    places[c + k] = static_cast<float>((places[to + k] * df - places[from + k] * dt) / (df - dt));
             }
         }
         corners.swap(left);
+    };
+    // What is left of a triangle is drawn as a fan round one of its corners: with its vertices in
+    // their order that is where the side from the first to the last was cut, nearest the first; or if
+    // it was not, where the one from the first to the second was, nearest the second. The order is
+    // that of y by size, before the division by w; of two alike the one above 0 is first, then the
+    // one with the lesser x by size.
+    const auto turn_fan = [&] {
+        std::array<std::size_t, 3> by_y{0, 1, 2};
+        const auto key = [&](std::size_t n) {
+            const float x = places[n * stride], y = places[n * stride + 1];
+            return std::tuple(std::abs(y), y < 0, std::abs(x), x < 0);
+        };
+        std::stable_sort(by_y.begin(), by_y.end(), [&](std::size_t a, std::size_t b) { return key(a) < key(b); });
+        const auto turned = [&](std::size_t across, std::size_t nearest) {
+            const float* const from = &places[nearest * stride];
+            auto best = corners.end();
+            float least_way = 0;
+            for (auto at = corners.begin(); at != corners.end(); ++at) {
+                if (sides_of_[*at / stride] != 1u << across)
+                    continue;
+                float way = 0;
+                for (unsigned k = 0; k < 4; k++)
+                    way += std::abs(places[*at + k] - from[k]);
+                if (best == corners.end() || way < least_way)
+                    best = at, least_way = way;
+            }
+            if (best == corners.end())
+                return false;
+            std::rotate(corners.begin(), best, corners.end());
+            return true;
+        };
+        if (!turned(by_y[1], by_y[0]))
+            turned(by_y[2], by_y[1]);
     };
     // What is left of the shape between these of the vertices
     const auto cut = [&](std::initializer_list<unsigned> vertices) {
@@ -743,9 +789,14 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture) {
             corners.push_back(std::size_t{n} * stride);
         if (placed)  // without the viewport nothing is clipped
             return;
-        cut_if([&](const float* c) { return c[3] - least; });
+        places.resize(std::size_t{stride} * draw.ends);
+        sides_of_.assign({6, 5, 3});
+        sides_of_.resize(draw.ends);
         cut_if([&](const float* c) { return c[3] - c[2]; });
         cut_if([&](const float* c) { return c[3] + c[2]; });
+        cut_if([&](const float* c) { return c[3] - least; });
+        if (corners.size() > 3)
+            turn_fan();
         for (unsigned axis = 0; axis < 2; axis++)
             for (const float edge : {kGuard, -kGuard})
                 cut_if([&](const float* c) { return std::copysign(1.0f, edge) * (c[axis] * vp[2 * axis + 1] + c[3] * vp[2 * axis]) + kGuard * c[3]; });

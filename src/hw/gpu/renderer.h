@@ -130,6 +130,7 @@ private:
     mutable std::atomic<std::uint64_t> tiles_copied_{0};
     std::vector<float> corners_;                 // of set_up, for whoever draws: their values, and where those that are left and kept start
     std::vector<std::size_t> corners_left_, corners_kept_;
+    std::vector<std::uint8_t> sides_of_;         // which sides of the triangle each corner lies on: bit n is the one across from corner n
     std::vector<float> values_from_;             // of set_up as well: a triangle's corners, when its sides or corners are drawn
 
     // The pictures that are drawn apart, numbered from 1 on.

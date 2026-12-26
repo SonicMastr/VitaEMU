@@ -939,6 +939,113 @@ void gpu_picture_depth_and_clip() {
     CHECK(s.at(70, 40) == 0xFFFF'FFFF && s.at(39, 0) == 0xFFFF'0000 && s.at(40, 0) == 0xFF00'00FF && s.at(63, 10) == 0xFF00'00FF);
 }
 
+// What is left of a triangle that is cut at the far or the near plane is a fan round one of its
+// corners, and the values are those of the fan's triangles. Pixels of a dev kit's, each of which is
+// another one with any other fan. Which corners are lost, by the size of y before it is divided:
+void gpu_picture_cut() {
+    struct Pixel {
+        unsigned x, y;
+        std::uint32_t value;
+    };
+    struct Cut {
+        std::array<float, 4> viewport;
+        std::array<std::array<std::uint32_t, 5>, 3> corners;  // x, y, z, w, value
+        std::array<Pixel, 4> pixels;
+    };
+    const Cut kit[] = {
+        // least far
+        {{-224, 256, -64, 256}, {{{0x3FBF'7DA0, 0x3F27'0DA0, 0x3FEA'7280, 0x3FC3'8000, 0x3F99'8000},
+                   {0x4000'370C, 0x3F83'E848, 0xBF8A'C000, 0x400A'C000, 0xBF00'0000},
+                   {0x404C'9498, 0x3F6F'7300, 0x3F29'6800, 0x4050'8000, 0x3E50'0000}}},
+         {{{25, 23, 0x3F02'7E00}, {21, 33, 0x3E13'DB00}, {24, 39, 0x3F57'3300}, {18, 45, 0x3DC5'A800}}}},
+        // greatest far
+        {{-64, 256, -64, 256}, {{{0x3F39'9790, 0x3F1E'1AB0, 0xBFC5'C100, 0x3FCA'8000, 0xBF7A'0000},
+                   {0x3EE5'4460, 0x3EAC'0B60, 0xBE96'9600, 0x3F80'8000, 0xBE96'0000},
+                   {0x3F91'3838, 0x3F80'6400, 0x40A4'0E00, 0x4064'4000, 0x3FB8'0000}}},
+         {{{34, 15, 0x3D53'7A00}, {39, 20, 0xBE4D'8A00}, {49, 23, 0xBEB3'7800}, {48, 28, 0xBF12'FF00}}}},
+        // greatest near
+        {{-224, 256, -32, 256}, {{{0x3F59'2540, 0x3E09'6100, 0xBEB5'B000, 0x3F64'0000, 0xBECC'0000},
+                   {0x4007'05C8, 0x3EAB'B3A0, 0x3F1E'0C00, 0x4014'C000, 0x3E88'0000},
+                   {0x407E'3794, 0x3F2E'B660, 0xC0E5'9B60, 0x4087'2000, 0xBFD9'8000}}},
+         {{{11, 6, 0xBE48'EA00}, {15, 6, 0xBEAE'3300}, {13, 7, 0xBF10'B800}, {17, 7, 0xBF06'C200}}}},
+        // middle far
+        {{256, 256, 224, 256}, {{{0xBF5E'B500, 0xBF4C'EC80, 0xBF17'0000, 0x3F80'0000, 0xBF17'0000},
+                   {0xBF63'28C0, 0xBF51'8400, 0x3FA0'8000, 0x3F80'0000, 0x3FA0'8000},
+                   {0xBF45'4E00, 0xBF57'49C0, 0xBEA0'0000, 0x3F80'0000, 0xBEA0'0000}}},
+         {{{46, 11, 0x3E48'9F00}, {38, 13, 0x3EF7'E300}, {42, 14, 0xBE80'9400}, {37, 16, 0xBE95'D900}}}},
+        // middle far
+        {{0, 256, -160, 256}, {{{0x3F22'C67C, 0x3FEE'5119, 0x4086'8B80, 0x403D'4000, 0x3FB6'0000},
+                   {0x3D3A'AFB0, 0x3FA7'4690, 0xBF7C'0400, 0x3FFE'0000, 0xBEFE'0000},
+                   {0x3F5D'8695, 0x4019'B1EF, 0x3FF8'1C00, 0x406D'0000, 0x3F06'0000}}},
+         {{{56, 3, 0x3F81'CF00}, {28, 5, 0x3E14'FD00}, {56, 5, 0x3F12'5A00}, {14, 7, 0xBE96'7D00}}}},
+        // least far, greatest near
+        {{192, 256, 64, 256}, {{{0xBF2E'1000, 0xBE3D'C000, 0xBFE4'8000, 0x3F80'0000, 0xBFE4'8000},
+                   {0xBF09'9000, 0xBE2D'8000, 0x3FDE'8000, 0x3F80'0000, 0x3FDE'8000},
+                   {0xBF32'4000, 0xBE3B'C000, 0x3F32'0000, 0x3F80'0000, 0x3F32'0000}}},
+         {{{20, 17, 0x3ED0'3E00}, {22, 17, 0xBDB2'D800}, {31, 18, 0x3F57'8000}, {33, 18, 0x3EB2'0600}}}},
+        // middle near, greatest far
+        {{-192, 256, 64, 256}, {{{0x3F65'4000, 0xBE15'8000, 0xBFBC'0000, 0x3F80'0000, 0xBFBC'0000},
+                   {0x3F46'2000, 0xBCBC'0000, 0xBF6E'0000, 0x3F80'0000, 0xBF6E'0000},
+                   {0x3F54'0000, 0xBE4D'C000, 0x3FDB'8000, 0x3F80'0000, 0x3FDB'8000}}},
+         {{{26, 27, 0xBEBC'7F00}, {19, 33, 0xBE16'F200}, {20, 37, 0xBF1F'AC00}, {15, 43, 0xBF1F'7E00}}}},
+        // least far, middle near, greatest far
+        {{32, 256, 192, 256}, {{{0xBD7C'0000, 0xBF31'7000, 0x3F97'0000, 0x3F80'0000, 0x3F97'0000},
+                   {0xBD77'0000, 0xBF2A'E000, 0xBF89'8000, 0x3F80'0000, 0xBF89'8000},
+                   {0xBDCC'0000, 0xBF24'6000, 0x3FBC'0000, 0x3F80'0000, 0x3FBC'0000}}},
+         {{{15, 18, 0x3E7C'A400}, {14, 20, 0x3D8D'3100}, {15, 21, 0xBF36'9900}, {12, 23, 0x3D08'BA00}}}},
+        // least near, middle far, greatest near
+        {{128, 256, -192, 256}, {{{0xBF48'DD32, 0x4012'1ADE, 0x4051'1980, 0x4031'4000, 0x3F97'0000},
+                   {0xBFBA'592E, 0x403F'03FE, 0xC094'E3E0, 0x405E'4000, 0xBFAB'8000},
+                   {0xBE92'2D77, 0x3F69'4F34, 0xBF92'A800, 0x3F77'0000, 0xBF98'0000}}},
+         {{{46, 24, 0x3DF9'8600}, {42, 28, 0xBED8'0F00}, {48, 32, 0xBF13'8900}, {51, 38, 0xBF54'3600}}}},
+        // And with corners of the same y but for its sign
+        // least two, unlike signs
+        {{32, 30, 32, 30}, {{{0x3F18'E02A, 0xBF1C'7BBD, 0x3F9E'E4D0, 0x3F80'0000, 0xBF82'787A},
+                             {0x3F52'3B2B, 0x3F6A'B6A9, 0xBF4A'E9A6, 0x3F80'0000, 0xBF78'2394},
+                             {0xBEDF'6DBA, 0x3F1C'7BBD, 0xBEE3'65DD, 0x3F80'0000, 0x3F5D'AD3D}}},
+         {{{42, 31, 0xBEFB'0000}, {41, 43, 0xBEAC'C500}, {33, 37, 0x3C90'E200}, {36, 42, 0xBDBC'A400}}}},
+        // least two, x decides
+        {{32, 30, 32, 30}, {{{0x3FCD'69B9, 0x3F8C'4D23, 0xC0CC'6A26, 0x4032'DF15, 0x3F6F'740A},
+                             {0x4028'C7F4, 0xC010'AE6F, 0xBF9B'1F54, 0x4033'8C06, 0xBF8C'6FEC},
+                             {0x3EEA'AAE9, 0x3F8C'4D23, 0x3FB5'180B, 0x403C'E3E1, 0x3FE1'9223}}},
+         {{{54, 22, 0xBE46'0F00}, {40, 37, 0x3FA4'2000}, {55, 19, 0xBEBC'EB00}, {51, 26, 0x3E12'2200}}}},
+        // greatest two, unlike signs
+        {{32, 30, 32, 30}, {{{0x3F70'54CC, 0xBF92'6FBA, 0x3F67'0798, 0x3FB9'D7EE, 0x3FE7'6906},
+                             {0x4015'B13A, 0x3F92'6FBA, 0xBF86'136A, 0x406D'19BD, 0xBE75'5E99},
+                             {0xBFFA'BFD9, 0x3EF1'FE2F, 0xC0F1'B7CE, 0x402B'60CF, 0xBF99'DCE9}}},
+         {{{44, 21, 0x3F98'EB00}, {41, 33, 0x3E9E'2700}, {48, 25, 0x3F8E'8600}, {47, 33, 0x3F07'3F00}}}},
+        // greatest two, x decides
+        {{32, 30, 32, 30}, {{{0xBE7C'C70B, 0x3DC7'9383, 0x40B8'1D46, 0x3FF9'CAD1, 0xBF30'61EB},
+                             {0x4037'011D, 0xBF52'7A6A, 0xBF85'3712, 0x4058'130D, 0xBFBE'765B},
+                             {0x3ECF'17EA, 0xBF52'7A6A, 0xBFB8'2F99, 0x4014'CB2F, 0x3F16'D200}}},
+         {{{37, 24, 0x3DAE'8600}, {38, 26, 0xBE90'3500}, {36, 25, 0xBC87'9300}, {33, 26, 0xBC38'F600}}}},
+        // all three
+        {{32, 30, 32, 30}, {{{0x3DBC'C2F8, 0xBF24'A138, 0x3F22'C357, 0x3F80'0000, 0x3F74'FF33},
+                             {0x3E96'32ED, 0x3F24'A138, 0x3ED4'71DF, 0x3F80'0000, 0x3F90'8EC8},
+                             {0xBF2B'F44D, 0x3F24'A138, 0xBFA6'D54E, 0x3F80'0000, 0xBFAB'0D9A}}},
+         {{{31, 30, 0x3F05'B700}, {23, 43, 0xBE8C'0900}, {25, 33, 0xBC6E'B200}, {31, 35, 0x3EF4'AF00}}}},
+        // both planes
+        {{32, 30, 32, 30}, {{{0xBD5E'11D9, 0x3F52'82B7, 0x3FD4'1305, 0x3F80'0000, 0xBF9C'F99B},
+                             {0xBEF3'DFB1, 0xBF11'3B58, 0xBFD3'7BA1, 0x3F80'0000, 0x3F7D'E2F4},
+                             {0x3E19'6DC4, 0xBF11'3B58, 0xBE9D'A0D4, 0x3F80'0000, 0xBF32'23A4}}},
+         {{{33, 21, 0xBF18'4800}, {31, 34, 0xBF40'6B00}, {26, 23, 0xBC9B'5000}, {26, 29, 0xBE32'6A00}}}},
+    };
+    for (const Cut& c : kit) {
+        Scene s;
+        s.outputs = 8u << 24 | 0x1000, s.coordinates = 7, s.iterator = 0x0E40'000F, s.iterate = 0x0700'0012, s.pixels = {kStart, show(0, 0), kEnd};
+        s.viewport = {c.viewport[0], c.viewport[1], c.viewport[2], c.viewport[3], 0, 1};
+        Words vertices;
+        for (const auto& corner : c.corners) {
+            vertices.insert(vertices.end(), corner.begin(), corner.end());
+            vertices.insert(vertices.end(), 3, 0u);
+        }
+        s.draw(vertices, {0, 1, 2});
+        s.render();
+        for (const Pixel& p : c.pixels)
+            CHECK(s.at(p.x, p.y) == p.value);
+    }
+}
+
 void gpu_picture_behind_the_eye() {
     // One corner is behind the eye: from the two others the triangle widens downwards without end.
     Scene s;
@@ -1871,6 +1978,7 @@ void register_gpu_draw_tests(std::map<std::string, std::function<void()>>& tests
     tests["gpu_picture_coordinates"] = gpu_picture_coordinates;
     tests["gpu_picture_formats"] = gpu_picture_formats;
     tests["gpu_picture_depth_and_clip"] = gpu_picture_depth_and_clip;
+    tests["gpu_picture_cut"] = gpu_picture_cut;
     tests["gpu_picture_behind_the_eye"] = gpu_picture_behind_the_eye;
     tests["gpu_picture_unknown"] = gpu_picture_unknown;
     tests["gpu_picture_unknown_words"] = gpu_picture_unknown_words;

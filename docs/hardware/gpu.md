@@ -363,9 +363,27 @@ that and with the viewport are not rounded in between. Places are then rounded t
 faces are those that run **with** the clock on the screen; cull mode 1 leaves those out, 2 the others.
 A sample right on a left or an upper side belongs to the triangle, one right on another side does not.
 
-A triangle that has lost one corner has four. The chip draws it as two triangles, each with its own
-values, for the new corners are rounded to 1/16 of a pixel as well. The line that parts the two never
-runs from the uppermost corner to the lowest one. Which one it is otherwise is not known.
+A triangle that is cut may have four corners or five. The chip draws what is left as a fan of
+triangles round one corner, each with its own values, for the new corners are rounded to 1/16 of a
+pixel as well. It first cuts at both planes and then looks for the middle of the fan (`turn_fan` in
+`src/hw/gpu/renderer.cpp`). Say the triangle's own corners are A, B and C in their order, see below:
+
+- If the side from A to C was cut, the middle is the new corner on it, the one nearest A if there are
+  two.
+- Otherwise it is the new corner on the side from A to B, the one nearest B.
+
+The order is that of y by size, before the division by w, to the last bit. Of two alike the one above
+0 comes first, and of two that have the same y the one with the lesser x by size. In which order they
+were drawn is of no effect. (With x alike as well but for its sign, the one above 0 is first here;
+that was not measured.)
+
+A new corner is worked out from the two of the triangle's own that its side runs between, also if the
+side was cut at the other plane before, and is rounded once.
+
+A program on a dev kit drew 1,024 cut triangles: 704 with corners of the same y but for its sign, 128
+where they are nearly the same, and 192 with a w near 0 or below it. All of them have the kit's pixels
+here, none more and none less, and for every one of them the values are nearer to the kit's with this
+fan than with any other.
 
 The 1 / w of a corner is a table's, but not the one the shaders have: 128 parabolas over the way from
 1 to 2 (`one_over_w` in `src/hw/gpu/planes.cpp`). With `t` the 16 bits below the first 7, less 2^15:
@@ -556,7 +574,7 @@ some 38 million results of a dev kit are the same to the bit.
 
 ## What was measured
 
-In December 2026 fifteen programs of our own ran on a dev kit with modified firmware and wrote down
+In December 2026 sixteen programs of our own ran on a dev kit with modified firmware and wrote down
 what its GPU gives: textures, transfers, the arithmetic of the shaders,
 triangles, lines and points at odd places, two and four samples, depth with a bias, and the formats
 of colour surfaces. The same was then done here and compared. What this file says of mixing,
@@ -569,8 +587,10 @@ differs:
   16 bits is off at about 1 of 1,000.
 - The 1 / w of a corner: 109 of 643,000 are a step off, all of them where what the square of `t` loses
   is just below a whole step.
-- Where a triangle is cut at the near or the far plane, the parting line is often the other one. The
-  values there are then up to a sixteenth of a pixel's worth off.
+- Of a triangle that is cut at the near or the far plane, the values are the same at 90 to 94 of 100
+  pixels, as wherever w changes. In nine that reach far out of the picture 7 to 87 of 100 are off, by
+  0.0003 at most for values from 0 to 2. Two of those lack two or three pixels at an edge, and two have
+  one too many.
 - The place of a line's moved end is one sixteenth of a pixel off for a few slanted lines: 2 or 3
   pixels of 1,090.
 - The level of a texture is a step of 1/64 off at 12 of 14,644 pixels of cube maps.
