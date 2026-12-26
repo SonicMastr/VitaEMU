@@ -149,9 +149,10 @@ void venezia_counters() {
     CHECK(m.venezia.run(4000).reason == StopReason::Sleep && !m.diag.stopped());
     const auto got = [&](unsigned n) { return m.word(4 * n); };
     CHECK(got(0) == 0 && got(1) == 0 && got(2) == 1 && got(3) == 0);
-    CHECK(got(4) >= 100 && got(4) < 115 && got(5) == got(4) && got(6) <= 16 && got(7) == got(4));
-    CHECK(got(8) >= got(4) + 100 && got(8) < got(4) + 115);
-    CHECK(got(9) >= 100 && got(9) < 115 && got(10) == 0);
+    // A hundred instructions and a few more, at 21/16 clocks each.
+    CHECK(got(4) >= 131 && got(4) < 151 && got(5) == got(4) && got(6) <= 21 && got(7) == got(4));
+    CHECK(got(8) >= got(4) + 131 && got(8) < got(4) + 151);
+    CHECK(got(9) >= 131 && got(9) < 151 && got(10) == 0);
 }
 
 // How long the turns are changes nothing, as long as they are whole ones and end where another

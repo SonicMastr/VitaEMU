@@ -119,7 +119,7 @@ private:
 
     // The clock, or what core `n` has run of it.
     std::uint64_t now(unsigned n) const {
-        return n == kCores ? owner_.turn_began_ + owner_.turns_.core()->instructions() : owner_.running_->cpu[n]->instructions();
+        return (n == kCores ? owner_.turn_began_ + owner_.turns_.core()->instructions() : owner_.running_->cpu[n]->instructions()) * kClocksOf16 / 16;
     }
     std::uint64_t counted(unsigned n) const { return kept_[n] + (counting_ && (chosen_ >> n & 1) ? now(n) - since_[n] : 0); }
     void settle() {

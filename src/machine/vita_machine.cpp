@@ -102,7 +102,6 @@ constexpr unsigned kUsbPort = 2;
 constexpr unsigned kPspInterrupt = 64;             // of line 0 from the PSP
 constexpr unsigned kPspArmLines = 16;              // from 80 the numbers are Venezia's
 constexpr Picoseconds kSecond = 1'000'000'000'000ull;
-constexpr Picoseconds kVeneziaInstruction = kSecond / Venezia::kClockHz;
 constexpr Picoseconds kVipClock = kSecond / Vip::kClockHz;
 constexpr std::uint64_t kVipMhz[] = {0, 41, 55, 83, 111, 166, 222};
 constexpr Picoseconds kIdleSyscon = kSecond / 1000;    // how far it may be behind while no frame is open
@@ -260,7 +259,7 @@ void VitaMachine::map_lowio() {
                                          cmep.diag, kVenezia0);
     venezia_->on_interrupt = [this](unsigned slot, bool level) { gic_->set_line(80 + slot, level); };
     venezia_->on_work = [this] { wake_ends_slice(); };
-    venezia_->clock = [this] { return static_cast<std::uint64_t>(now() / kVeneziaInstruction); };
+    venezia_->clock = [this] { return venezia_count(now()); };
     venezia_->windows = [this] {
         const auto word = [this](Addr offset) { return cmep.pervasive().peek(0x10000 + offset); };
         VeneziaWindows w;
@@ -411,6 +410,12 @@ void VitaMachine::map_vip() {
         arm_instruction_ = kArmClocks * arm_clock_;
         for (const auto& core : cores_)
             core->set_cost(kArmClocks, static_cast<unsigned>(kDeviceRead / arm_instruction_));
+    };
+    p.on_venezia_clock = [this](unsigned mhz) {
+        const Picoseconds at = std::max(time_[kVenezia], now());
+        venezia_count_ = venezia_count(at);
+        venezia_since_ = time_[kVenezia] = at;
+        venezia_instruction_ = mhz ? kSecond * Venezia::kClocksOf16 / (std::uint64_t{mhz} * 16'000'000) : 0;
     };
     p.on_vip_clock = [this](unsigned level) {
         vip_instruction_ = level ? kSecond / (kVipMhz[level] * 1'000'000) : 0;
@@ -963,7 +968,7 @@ std::uint64_t VitaMachine::until_event(unsigned processor) const {
     if (at <= time_[processor])
         return 1;
     const Picoseconds each = processor == kCmep      ? kSecond / std::max<std::uint64_t>(cmep.cpu.clock_hz(), 1)
-                             : processor == kVenezia ? kVeneziaInstruction
+                             : processor == kVenezia ? std::max<Picoseconds>(venezia_instruction_, 1)
                              : processor == kVip     ? std::max<Picoseconds>(vip_instruction_, 1)
                              : processor == kPsp     ? kermit_->cycle_time()
                                                      : arm_instruction_;
@@ -986,7 +991,7 @@ std::uint64_t VitaMachine::turns_alone(unsigned processor) const {
         until = std::min(until, motion_->now() + kIdleSyscon - ernie_start_);
     if (until <= time_[processor])
         return kVeneziaSlice;
-    const Picoseconds turn = kVeneziaSlice * (processor == kVip ? kVipClock : kVeneziaInstruction);
+    const Picoseconds turn = kVeneziaSlice * (processor == kVip ? kVipClock : venezia_instruction_);
     return (until - time_[processor] + turn - 1) / turn * kVeneziaSlice;
 }
 
@@ -1083,7 +1088,7 @@ void VitaMachine::on_arm_post() {
 // guest changes the Cmep's clock is counted at the new rate throughout.
 Picoseconds VitaMachine::elapsed(unsigned processor, std::uint64_t count, std::uint64_t& cmep_remainder) const {
     if (processor == kVenezia)
-        return count * kVeneziaInstruction;
+        return count * venezia_instruction_;
     if (processor == kVip)
         return count * vip_instruction_;
     if (processor != kCmep)

@@ -69,7 +69,8 @@ processor, runs its own firmware on eight MeP cores with their vector unit
 ([venezia.md](docs/hardware/venezia.md)): JPEG pictures, MP3, AAC, ATRAC9, CELP
 and SILK sound, MPEG-4 and H.264 decoding, H.264 encoding, the synthesizer NGS and the echo canceller work
 on it, and the tests check them with that firmware. The sound of MP3, AAC, ATRAC9 and CELP, the pictures of JPEG and MPEG-4 and the streams of the
-H.264 encoder are a dev kit's byte for byte, as is the converter that turns them into colours for the screen ([display.md](docs/hardware/display.md#what-the-converter-does)). An H.264 recording with CABAC that gets larger than its
+H.264 encoder are a dev kit's byte for byte, as is the converter that turns them into colours for the screen ([display.md](docs/hardware/display.md#what-the-converter-does)). The time that
+sound and JPEG calls take is within about 13 % of that kit's ([venezia.md](docs/hardware/venezia.md#time)). An H.264 recording with CABAC that gets larger than its
 level allows stops the run. The VIP, the second video chip, runs its own firmware
 too and decodes H.264 pictures exactly ([vip.md](docs/hardware/vip.md)), interlaced ones too.
 A development kit's communication processor is a model ([debug-sdio.md](docs/hardware/debug-sdio.md)); its network plug is

@@ -25,7 +25,9 @@ struct VeneziaWindows {
 class Venezia : public Device {
 public:
     static constexpr unsigned kCores = 8, kSlots = 16;
-    static constexpr std::uint64_t kClockHz = 266'700'000;
+    // The clocks that 16 instructions or bundles take on average, with what waits for the caches and for
+    // results: measured on a dev kit (docs/hardware/venezia.md, "Time").
+    static constexpr std::uint64_t kClocksOf16 = 21;
     struct Memory {
         Addr base = 0;
         std::shared_ptr<Ram> ram;
@@ -40,7 +42,7 @@ public:
     std::function<void(unsigned slot, bool level)> on_interrupt;  // to the ARM
     std::function<void()> on_work;                                // the ARM gave the cores something to do
 
-    std::function<std::uint64_t()> clock;                         // the time in clocks of the cores, as a turn begins
+    std::function<std::uint64_t()> clock;                         // the time as a turn begins, in instructions of a core
 
     // Held in reset, they do nothing; let go, all begin at the start of the image.
     void hold(bool held);

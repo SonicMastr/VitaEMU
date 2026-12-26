@@ -228,7 +228,7 @@ void counters() {
     const Sound sound = voice(8000, 160 * 10);
     Coder encoder(c, 280, 281, 282, 283, {28, 8000, 8000, 12000, 0, 2, 0}), decoder(c, 272, 273, 274, 275, {8, 8000});
     there_and_back(c, "SILK", encoder, decoder, sound, 160, 0.9, 100, 500);
-    const std::uint64_t passed = c.venezia.instructions() - began;
+    const std::uint64_t passed = (c.venezia.instructions() - began) * Venezia::kClocksOf16 / 16;
     CHECK(c.call(3, {sums, 41}, 8) == 0);
     std::uint64_t awake = 0;
     for (unsigned n = 0; n < 7; n++) {

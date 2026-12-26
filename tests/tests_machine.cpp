@@ -2008,9 +2008,59 @@ void vita_machine_vip() {
     CHECK(m.cmep.diag.stopped());
 }
 
-// ---- the eMMC from the ARM
-
 std::uint32_t word_at(VitaMachine& m, Addr at);
+
+// Venezia's instructions take 21/16 clocks of the frequency that the ARM chose, also when it chooses
+// another one in between, and none of them pass without a frequency. The timer counts the clocks.
+void vita_machine_venezia_clock() {
+    constexpr Addr kImage = armmap::dram + 0x80000, kResult = armmap::dram + 0x100;
+    constexpr std::uint64_t kInstructions = 40'000, kClocks = kInstructions * 21 / 16;
+    struct Took {
+        Picoseconds time;
+        std::uint32_t clocks;
+    };
+    const auto timed = [&](std::uint32_t level, std::uint32_t later) {
+        VitaMachine m(small());
+        const auto put = [&](Addr at, std::uint32_t value) { CHECK(m.arm_bus.write(at, 4, value)); };
+        Asm a(0x0080'0000);
+        a.ldc(r1, c_id); a.srli(r1, 16); a.and3(r1, r1, 7); a.bnei(r1, 0, "rest");
+        a.li(r2, 0x004F'D080); a.li(r4, kResult);
+        a.lw(r3, r2); a.sw(r3, r4);
+        a.li(r6, kInstructions / 4); a.label("wait"); a.addi(r6, -1); a.nop(); a.nop(); a.bnei(r6, 0, "wait");
+        a.lw(r3, r2); a.addi(r4, 4); a.sw(r3, r4);
+        a.label("rest"); a.sleep(); a.bra("rest");
+        CHECK(m.arm_bus.write_block(kImage, a.bytes()));
+        arm::Prog p = arm::park_other_cores();
+        p.op(arm::kWfi);
+        load_arm(m, p);
+        start_releasing_cmep(m);
+        put(armmap::pervasive + 0x10380, kImage);
+        put(armmap::pervasive + 0x3020, level);
+        put(armmap::pervasive + 0x1030, 1);
+        put(armmap::pervasive + 0x1030, 0);
+        if (later != level) {  // half way
+            if (level)
+                CHECK(m.run(kInstructions / 2) == VitaMachine::End::Budget);
+            else
+                CHECK(m.run(1'000'000) == VitaMachine::End::Asleep && m.scheduler.now() < 10'000'000);
+            put(armmap::pervasive + 0x3020, later);
+        }
+        CHECK(m.run(1'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+        return Took{m.scheduler.now(), word_at(m, kResult + 4) - word_at(m, kResult)};
+    };
+    const auto alike = [](std::uint64_t got, std::uint64_t wanted) { return got > wanted * 99 / 100 && got < wanted * 102 / 100; };
+    const auto time = [](std::uint64_t clocks, std::uint64_t mhz) { return clocks * 1'000'000 / mhz; };
+    for (const auto& [level, mhz] : {std::pair{1u, 41}, {5u, 166}, {7u, 333}}) {
+        const Took t = timed(level, level);
+        CHECK(alike(t.time, time(kClocks, mhz)) && alike(t.clocks, kClocks));
+    }
+    const Took down = timed(5, 1), up = timed(1, 5), late = timed(0, 5);
+    CHECK(alike(down.time, time(kClocks / 2, 166) + time(kClocks / 2, 41)) && alike(down.clocks, kClocks));
+    CHECK(alike(up.time, down.time) && alike(up.clocks, kClocks));
+    CHECK(alike(late.time, time(kClocks, 166)) && alike(late.clocks, kClocks));
+}
+
+// ---- the eMMC from the ARM
 
 // One command to the SD controller at r0, as a loader gives it; the status it leaves is
 // taken into r2 (normal) and r3 (error) and cleared. r1 is used.
@@ -5230,6 +5280,7 @@ void register_machine_tests(std::map<std::string, std::function<void()>>& tests)
     tests["vita_machine_video_ram"] = vita_machine_video_ram;
     tests["vita_machine_usb_hosts"] = vita_machine_usb_hosts;
     tests["vita_machine_vip"] = vita_machine_vip;
+    tests["vita_machine_venezia_clock"] = vita_machine_venezia_clock;
     tests["vita_machine_arm_reads_emmc"] = vita_machine_arm_reads_emmc;
     tests["vita_machine_whole_dram"] = vita_machine_whole_dram;
     tests["vita_machine_set_up_blocks"] = vita_machine_set_up_blocks;

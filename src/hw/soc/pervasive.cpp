@@ -80,6 +80,8 @@ constexpr unsigned kUsbPorts = 3;
 constexpr Addr kVeneziaReset = 0x1030, kVeneziaDoorbells = 0x6000;
 constexpr Addr kArmClock = 0x3000, kArmDivider = 0x3004, kVipReset = 0x1034, kVipClock = 0x3030, kLocks = 0x8000, kLocksEnd = 0x10000;
 constexpr unsigned kVipLevels = 6;
+constexpr Addr kVeneziaClock = 0x3020;
+constexpr unsigned kVeneziaMhz[] = {0, 41, 55, 83, 111, 166, 222, 333};
 // The GPU's clock: one half for its cores, one for what they share. In MHz; 0: not known.
 constexpr Addr kGpuClock = 0x3010;
 constexpr unsigned kGpuMhz[] = {41, 55, 83, 111, 0, 166, 0, 222};
@@ -271,6 +273,8 @@ void Pervasive::write(Addr offset, unsigned size, std::uint32_t value) {
             return diag_.stop("unknown clock setting", "the GPU's clock register written with " + hex32(value));
         on_gpu_clock(kGpuMhz[cores]);
     }
+    if (offset == kVeneziaClock && value >= std::size(kVeneziaMhz))
+        return diag_.stop("unknown clock setting", "Venezia's clock register written with " + hex32(value));
     regs_[offset] = value;
     if (offset == kVbusMask)
         tell_vbus();
@@ -281,6 +285,8 @@ void Pervasive::write(Addr offset, unsigned size, std::uint32_t value) {
         on_vip_reset(value & 1);
     if (offset == kVipClock && on_vip_clock)
         on_vip_clock(value);
+    if (offset == kVeneziaClock && on_venezia_clock)
+        on_venezia_clock(kVeneziaMhz[value]);
     if (offset == kMsifReset && on_msif_reset)
         on_msif_reset(value & 1);
     if (offset == kVeneziaReset && on_venezia_reset)

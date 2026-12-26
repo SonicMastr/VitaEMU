@@ -27,7 +27,7 @@ that firmware (`src/hw/venezia/venezia.{h,cpp}`). Everything here was seen in wh
 | `0x004B0080` | the level 2 cache, one line of 256 bytes: write only |
 | `0x004E0000` | RAM the cores share; code of theirs is copied into it |
 | `0x004FD000`-`0x004FD03C` | 16 locks. Reading one takes it: 0 is read by the core that gets it, 1 by others until 0 is written. The firmware keeps its cores apart with these alone |
-| `0x004FD080` | a timer that never stops; here it counts the clock of the cores (`STANDINS.md`, 102) |
+| `0x004FD080` | a timer that never stops; here it counts the clock of the cores (`STANDINS.md`, 102). The firmware reads it once as a coder is set up |
 | `0x004FD540` | which counters count: a bit for each core, and bit 8 for the clock |
 | `0x004FD548`, `0x004FD580 + 8n` | the clocks that have passed, and those of them that core *n* did not sleep (`STANDINS.md`, 288) |
 | `0x004FD568` | their switch: 0 off, 1 on, 3 cleared and on. The firmware reads it before a core sleeps and writes it back; its slot 8 has functions that start, stop, clear and read them |
@@ -52,8 +52,31 @@ The caches keep nothing from memory in VitaEMU: all of it is seen at once by eve
 
 ## Time
 
-The eight run side by side, 16 instructions each in turn, one instruction or bundle a clock of
-266.7 MHz. A core that sleeps costs nothing, and all of them sleep unless the ARM wants something.
+The ARM chooses the clock with `0xE3103020`: 1 to 7 are 41, 55, 83, 111, 166, 222 and 333 MHz. The kernel
+writes 5 when it gives the cores something to do and 1 when they are done; with 0, which it never writes, they
+stand still here. An instruction or bundle takes **21/16 clocks** (`Venezia::kClocksOf16`), whatever it is.
+The eight run side by side, 16 instructions each in turn. A core that sleeps costs nothing, and all of them
+sleep unless the ARM wants something. Tested by `vita_machine_venezia_clock` and `pervasive_told`.
+
+The 21/16 is from a dev kit, where a program of our own timed the calls of the sound and JPEG libraries, with the
+streams that the tests make. What the firmware runs for the same streams was counted here. "Of the ARM" is
+what fits best as the part of a call that the library and the kernel need, one number for sound and one for JPEG:
+
+| Call | Instructions | On the kit | Of the ARM | Clocks an instruction, at 166 MHz |
+|---|---|---|---|---|
+| ATRAC9, a frame: three kinds | 14,600 to 28,400 | 210 to 358 us | 123 us | 1.0 to 1.5 |
+| CELP, decoding a frame | 43,700, 51,900 | 449, 512 us | 123 us | 1.24 |
+| CELP, encoding a frame | 667,000, 1,102,000 | 5.1, 8.3 ms | 123 us | 1.24 |
+| MP3, a frame | 282,000 | 2.5 ms | 123 us | 1.42 |
+| AAC, a frame | 348,000 | 3.2 ms | 123 us | 1.48 |
+| JPEG, 100x60: baseline, progressive | 164,000, 495,000 | 1.6, 4.2 ms | 220 us | 1.38, 1.32 |
+| JPEG, encoding | 314,000 | 2.5 ms | 220 us | 1.22 |
+
+With 21/16 for all of them a call takes between 11 % less and 13 % more than on the kit. Only the product is
+measured: that the clock is 166 MHz is what the driver asks for, and the frequencies are from the wiki. What makes
+the difference between the calls are mostly the caches: with one of 8 KiB for data (two ways, lines of 64 bytes)
+and about 55 clocks for a miss, the largest error is 10 %, and with one for code as well 7 %. That
+would cost the host time at every access, so it is not modelled. Video has not been timed on the kit.
 
 ## What the firmware can do
 

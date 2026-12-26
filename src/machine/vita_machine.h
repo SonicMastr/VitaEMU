@@ -301,7 +301,7 @@ private:
     bool runnable(unsigned processor) const {
         switch (processor) {
         case kCmep: return cmep_state_ == CmepState::Running;
-        case kVenezia: return !venezia_->held();
+        case kVenezia: return !venezia_->held() && venezia_instruction_ != 0;
         case kVip: return !vip_->held() && vip_instruction_ != 0;
         case kPsp: return psp_started_ && kermit_->running();
         default: return released_;
@@ -309,7 +309,7 @@ private:
     }
     std::uint32_t runnable_ones() const {  // a bit for each, for the loops that ask for all at every turn
         return (cmep_state_ == CmepState::Running ? 1u << kCmep : 0) | (released_ ? 15u << kArm0 : 0) |
-               (venezia_->held() ? 0 : 1u << kVenezia) | (vip_->held() || !vip_instruction_ ? 0 : 1u << kVip) |
+               (venezia_->held() || !venezia_instruction_ ? 0 : 1u << kVenezia) | (vip_->held() || !vip_instruction_ ? 0 : 1u << kVip) |
                (psp_started_ && kermit_->running() ? 1u << kPsp : 0);
     }
     bool stays_asleep(unsigned processor) const;  // one that is asleep: nothing can have woken it
@@ -386,6 +386,9 @@ private:
     std::shared_ptr<Venezia> venezia_;
     std::shared_ptr<Vip> vip_;
     Picoseconds vip_instruction_ = 0;     // 0: it has no clock
+    Picoseconds venezia_instruction_ = 0, venezia_since_ = 0;  // the same; since when
+    std::uint64_t venezia_count_ = 0;     // how many of them had passed by then
+    std::uint64_t venezia_count(Picoseconds at) const { return venezia_count_ + (venezia_instruction_ && at > venezia_since_ ? (at - venezia_since_) / venezia_instruction_ : 0); }
     Picoseconds close_until_ = 0;         // the ARM cores stay close to each other until then
     Picoseconds arm_clock_, arm_instruction_;  // these change with the clock the guest selects
     std::unique_ptr<Kermit> kermit_;
