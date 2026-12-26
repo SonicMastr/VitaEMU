@@ -63,6 +63,9 @@ them is in the plan of milestone 5, stage 3. What it does with them:
   triangle, circle, cross, square; P5.0 to P5.3 select, L, R, start; P11.2 and P11.3 volume;
   P11.5 the PS button. Commands `0x0100`, `0x0101` and `0x0104` carry them to the SoC,
   asked at every picture.
+- **The headphones' socket** is P14.2, low with a plug in it. The same commands carry it, turned over: bit 3 of
+  their fourth byte is set while headphones are in. Command `0x0899` switches the supply for a remote in the cable (bit 11
+  of the power controller's register `0xA2`).
 - **The sticks** sit turned in the case: left x is ANI14 and left y ANI15, right x ANI12 and right y ANI13, and the
   voltage of ANI14 and ANI13 falls as the stick goes right or down. The chip's program turns them back: its answer is
   left x and y, right x and y, 0 left or up. It converts them only after command `0x0180` with a mode, and says `0x80`

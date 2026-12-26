@@ -325,6 +325,83 @@ void audio_codec_records() {
     CHECK(codec.read() == 0x10 && codec.read() == 0x00);
 }
 
+// What the driver asks of the socket: does a microphone take its supply, or is its contact tied to ground, as a
+// plug with three contacts ties it? And the headset's microphone, which has the right half.
+void audio_codec_hears_headset() {
+    AudioCodec codec;
+    const auto set = [&](unsigned at, unsigned value) {
+        codec.start(false);
+        for (const unsigned b : {at >> 8, at, value >> 8, value})
+            codec.write(static_cast<std::uint8_t>(b));
+    };
+    const auto get = [&](unsigned at) {
+        codec.start(false), codec.write(static_cast<std::uint8_t>(at >> 8)), codec.write(static_cast<std::uint8_t>(at)), codec.start(true);
+        const unsigned high = codec.read();
+        return high << 8 | codec.read();
+    };
+    const unsigned watch = 0xD227;  // as the driver leaves it
+    set(0x30, watch);
+    const auto grounded = [&](Jack jack) {
+        codec.plug(jack);
+        CHECK((get(0x30) & ~0x80u) == watch);
+        return (get(0x30) & 0x80) != 0;
+    };
+    CHECK(!grounded(Jack::headphones));  // no supply, no current
+    set(0x19, 0xC2);
+    CHECK(grounded(Jack::headphones) && !grounded(Jack::headset) && !grounded(Jack::empty) && grounded(Jack::headphones));
+    set(0x30, watch & ~0x200u);  // it does not look
+    CHECK((get(0x30) & 0x80) == 0);
+    set(0x30, watch | 0x80);     // and that bit is not for writing
+    codec.plug(Jack::headset);
+    CHECK(get(0x30) == watch);
+
+    const std::vector<std::int16_t> heard{1000, -1000, 32767};
+    using Pair = std::pair<int, int>;
+    const auto sent = [&](std::size_t frame = 0) {
+        const std::vector<SoundFrame> out = codec.record(heard);
+        return Pair(out.at(frame)[0], out.at(frame)[1]);
+    };
+    const auto headset = [&] {
+        for (const auto& [at, value] : {std::pair{0x5Au, 0x92u}, {0x19u, 0xD6u}, {0x01u, 0x127u}, {0x21u, 0x20u}, {0x26u, 0x18u}, {0x25u, 0u}, {0x22u, 1u}})
+            set(at, value);
+    };
+    headset();
+    CHECK(sent() == Pair(0, 1000) && sent(1) == Pair(0, -1000) && sent(2) == Pair(0, 32767));
+    for (const Jack jack : {Jack::empty, Jack::headphones}) {
+        codec.plug(jack);
+        CHECK(sent() == Pair(0, 0));
+    }
+    codec.plug(Jack::headset);
+    CHECK(sent() == Pair(0, 1000));
+    // Each switch on the way, open and closed again; the first is the microphone's supply
+    for (const auto& [at, value] : {std::pair{0x19u, 0xD4u}, {0x19u, 0xC6u}, {0x19u, 0xD2u}, {0x26u, 0x08u}, {0x26u, 0x11u}, {0x22u, 0x08u}, {0x1Fu, 0x02u},
+                                    {0x1Fu, 0x05u}, {0x01u, 0x1A7u}, {0x16u, 0x100u}}) {
+        set(at, value);
+        CHECK(sent() == Pair(0, 0));
+        set(0x16, 0x1C0);
+        headset();
+        CHECK(sent() == Pair(0, 1000));
+    }
+    set(0x01, 0x11F);
+    CHECK(sent() == Pair(0, 501));
+    set(0x21, 0x10);
+    CHECK(sent() == Pair(0, 224));
+    set(0x16, 0x1D0);
+    CHECK(sent() == Pair(0, 447));
+    headset();
+    set(0x16, 0x1C0);
+    set(0x05, 0x40);
+    CHECK(sent() == Pair(0, -1000));
+    set(0x07, 0x100);
+    CHECK(sent() == Pair(-1000, 0));
+    CHECK(get(0x01) == 0x1000);  // still the revision
+    // The console's own beside it, if it is let in too
+    set(0x07, 0), set(0x05, 0);
+    for (const auto& [at, value] : {std::pair{0x19u, 0xFEu}, {0x00u, 0x127u}, {0x20u, 0x20u}, {0x25u, 0x18u}, {0x22u, 9u}})
+        set(at, value);
+    CHECK(sent() == Pair(1000, 1000));
+}
+
 struct Dma {
     Diagnostics diag;
     Bus bus;
@@ -1134,6 +1211,7 @@ void register_board_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["touch_panel_registers"] = touch_panel_registers;
     tests["audio_codec_registers"] = audio_codec_registers;
     tests["audio_codec_records"] = audio_codec_records;
+    tests["audio_codec_hears_headset"] = audio_codec_hears_headset;
     tests["microphone_plays_file"] = microphone_plays_file;
     tests["dmac_copies_and_fills"] = dmac_copies_and_fills;
     tests["dmac_ciphers_and_hashes"] = dmac_ciphers_and_hashes;

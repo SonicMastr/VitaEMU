@@ -164,6 +164,8 @@ public:
     void attach_hdmi();
     // The cable, which set_controls moves too. std::logic_error if it goes in without attach_hdmi.
     void set_hdmi_cable(bool in);
+    // The codec's side of the headphones' socket; set_controls does both sides.
+    void set_jack(Jack jack);
     // What the monitor shows: see keep_pictures_from. False: nothing.
     bool hdmi_picture(Picture& out);
     const char* hdmi_dark() const;  // why nothing, as far as it is the cable's or the transmitter's doing; or null
@@ -375,6 +377,7 @@ private:
     Random random_;                       // DMA controller 5's
     std::array<std::shared_ptr<I2c>, 2> i2c_;
     std::shared_ptr<OledPanel> oled_;
+    std::shared_ptr<AudioCodec> codec_;
     std::unique_ptr<HdmiTransmitter> hdmi_;
     std::shared_ptr<Msif> msif_;
     void slot_is_free() const;  // std::logic_error if it is not

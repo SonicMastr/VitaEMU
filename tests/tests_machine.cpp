@@ -4585,6 +4585,26 @@ void input_script_reads() {
     }
 }
 
+// Headphones or a headset: there is one socket for both.
+void input_script_headphones() {
+    const auto steps = parse_input_script("1000 headphones in\n2000 headphones out\n3000 headset in\n4000 headphones in\n5000 headset in\n6000 headset out\n7000 lift\n");
+    const Jack wanted[] = {Jack::headphones, Jack::empty, Jack::headset, Jack::headphones, Jack::headset, Jack::empty, Jack::empty};
+    CHECK(steps.size() == std::size(wanted));
+    for (std::size_t n = 0; n < steps.size(); n++)
+        CHECK(steps[n].controls.jack == wanted[n]);
+    for (const char* bad : {"1 headphones", "1 headphones up", "1 headset", "1 headset off", "1 headphone in"})
+        CHECK(throws<std::invalid_argument>([&] { (void)parse_input_script(bad); }));
+    // The key takes out what is in, and else puts headphones in.
+    Plugs plugs(false, false);
+    Controls keys, now;
+    const auto press = [&] { keys.jack = keys.jack == Jack::empty ? Jack::headphones : Jack::empty; return plugs.press(keys, now); };
+    CHECK(plugs.press(keys, now).empty() && now.jack == Jack::empty);
+    CHECK(press().empty() && now.jack == Jack::headphones && plugs.press(keys, now).empty() && now.jack == Jack::headphones);
+    CHECK(press().empty() && now.jack == Jack::empty);
+    now.jack = Jack::headset;  // a script put it in
+    CHECK(press().empty() && now.jack == Jack::empty && press().empty() && now.jack == Jack::headphones);
+}
+
 // Several fingers, on the front and on the back; without a number it is the first on the front.
 void input_script_fingers() {
     using Finger = Controls::Finger;
@@ -5391,6 +5411,7 @@ void register_machine_tests(std::map<std::string, std::function<void()>>& tests)
     tests["run_command_arm_fresh"] = run_command_arm_fresh;
     tests["input_script_reads"] = input_script_reads;
     tests["input_script_fingers"] = input_script_fingers;
+    tests["input_script_headphones"] = input_script_headphones;
     tests["mouse_is_fingers"] = mouse_is_fingers;
     tests["gamepad_joins_keys"] = gamepad_joins_keys;
     tests["gamepad_xbox"] = gamepad_xbox;

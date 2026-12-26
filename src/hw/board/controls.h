@@ -13,6 +13,13 @@ inline constexpr std::uint32_t select = 1, start = 8, up = 0x10, right = 0x20, d
                                volume_up = 0x10'0000, volume_down = 0x20'0000, power = 0x4000'0000;
 }
 
+// What is in the headphones' socket.
+enum class Jack : std::uint8_t {
+    empty,
+    headphones,
+    headset,  // which has a microphone too
+};
+
 struct Controls {
     struct Finger {
         bool down = false;
@@ -47,6 +54,7 @@ struct Controls {
     Charge battery{};
     bool hdmi_cable = false;       // to a monitor; it has a socket of its own
     bool memory_stick = false;     // in the memory card slot
+    Jack jack = Jack::empty;
     Motion motion{};
     bool operator==(const Controls&) const = default;
 };

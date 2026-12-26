@@ -279,7 +279,7 @@ void VitaMachine::map_lowio() {
         time_[kVenezia] = now();
     };
     map_vip();
-    const auto codec = std::make_shared<AudioCodec>();
+    const auto codec = codec_ = std::make_shared<AudioCodec>();
     const auto clocks = audio_clocks(), speakers = speaker_port();
     i2c_[0]->attach(AudioCodec::kAddress, codec);
     arm_bus.map_device(0xE04DC000, 0x1000, clocks);
@@ -909,7 +909,10 @@ void VitaMachine::set_controls(const Controls& controls) {
     set_network_adapter(controls.network_adapter);
     set_hdmi_cable(controls.hdmi_cable);
     set_memory_stick(controls.memory_stick);
+    set_jack(controls.jack);
 }
+
+void VitaMachine::set_jack(Jack jack) { codec_->plug(jack); }
 
 void VitaMachine::on_syscon_request(bool level) {
     run_syscon(now());

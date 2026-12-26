@@ -14,7 +14,8 @@ The firmware's own shell, drawn by the emulated GPU. [More pictures](#pictures) 
 
 The firmware boots from the first loader to the home screen, which answers to touch and buttons.
 Its own applications start from there: Settings, Browser, Trophies, Videos, Music, Photos with the
-cameras, Email, Calendar, Content Manager, near. No game has been tried yet, and the
+cameras, Email, Calendar, Content Manager, near, Friends, Messages, Party, PS4 Link, Parental Controls and the kit's
+Package Installer. Those that live on PlayStation Network ask you to sign up, and go no further. No game has been tried yet, and the
 firmware refuses homebrew, as on any kit that is not activated.
 Sony's consumer firmware for kits ("Which firmware" below) goes through its first setup to its home screen, too;
 Settings, Photos, Music and Trophies were started there.
@@ -79,7 +80,7 @@ A development kit's communication processor is a model ([debug-sdio.md](docs/har
 a port of this PC, where `vitaemu-kit` shows what the kernel and programs print.
 Sound goes the way it does in the console, through its two mixers to the codec, so the volume keys and mute work.
 Two parts of that are simplified: the mixers' program is recognised and only its volumes are applied, and the
-codec's own sound processor is left out.
+codec's own sound processor is left out. Headphones can be plugged in and take the sound over; a headset's microphone is heard too.
 The cameras see a test card, or a made-up room round the console (`--scene room`), where Panoramic Camera takes and saves a full
 round. Films they take are recorded and played back, with the sound of a file you choose (`--microphone`).
 The battery can empty and charge (`--battery`), and the kit's HDMI socket shows its picture on a monitor made of a file (`--hdmi`), at 720p.
@@ -254,7 +255,8 @@ reported as information ("stopped beyond what this build models"). Anything else
   `W` `A` `S` `D` and `I` `J` `K` `L` the sticks. The mouse is a finger on the front,
   or on the pad on the back with Shift. With Ctrl there is a second finger on the opposite side of the middle: drag to zoom in
   the Browser and in Photos.
-  Hold `P`, `H` and `E` from the start for Safe Mode. `U` plugs the USB cable in and out.
+  Hold `P`, `H` and `E` from the start for Safe Mode. `U` plugs the USB cable in and out, `O` headphones: the sound then goes
+  to them, at their own volume.
   How the console is held: drag with the right button to tilt it (right lowers the right edge,
   up raises the top one; 0.25 degree a picture point), the wheel turns it (5 degrees a step), `R`
   lays it flat again, `T` stands it upright and back, `G` held shakes it.
@@ -267,7 +269,7 @@ reported as information ("stopped beyond what this build models"). Anything else
   (a tenth of a second) and a button's name; `touch` or `tap` and a place in the 960 x 544
   picture; `lift`; these three with `finger 2` (to 6) behind for another finger, or with `back` for the pad on the back (four
   fingers, behind lines 54 to 444); `stick left` or `stick right` and two numbers from 0 to 255; `cable in`
-  or `cable out`; `hdmi in|out`; `charger in|out`; `battery` and a percentage; `tilt` and pitch (-90 to 90) and roll,
+  or `cable out`; `hdmi in|out`; `headphones in|out`, or `headset in|out` for those with a microphone; `charger in|out`; `battery` and a percentage; `tilt` and pitch (-90 to 90) and roll,
   or `turn` and yaw (both -180 to 180), in whole degrees, and slowly with a time behind: `turn -40 in 4000`; or `shake`
   and `still`. `#` begins a comment. Example: `12000 push cross`.
 - `--usb <folder>` puts a PC at the other end of the USB cable, for Content Manager. It offers what is
@@ -288,7 +290,7 @@ reported as information ("stopped beyond what this build models"). Anything else
 - `--sound <file>` writes what the machine plays to a WAV file, each sound at its place on the
   machine's own clock. With `--window` it is heard: each sound once it is over, so that it has its
   right speed where the machine is slower than that.
-- `--microphone <file>` is what the console's microphone hears: a WAV file of 16 bits, from the start of the run, and
+- `--microphone <file>` is what the console's microphone hears, and that of a headset: a WAV file of 16 bits, from the start of the run, and
   silence after it. Without it the console hears silence. The microphone of your PC is never used.
 - `--battery <percent>` starts with a battery that is so full, from 1 to 100; without it the charge stays at 80 %. The
   battery then empties, and charges with the USB cable or the charger. The console sleeps by itself at about 11 %.

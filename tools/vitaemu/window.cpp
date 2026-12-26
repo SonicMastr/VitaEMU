@@ -160,6 +160,8 @@ struct Window::State {
             controls.usb_cable = !controls.usb_cable;
         if (code == 'N' && down && !again)
             controls.network_adapter = !controls.network_adapter;
+        if (code == 'O' && down && !again)
+            controls.jack = controls.jack == vitaemu::Jack::empty ? vitaemu::Jack::headphones : vitaemu::Jack::empty;
         if (code == VK_CONTROL)  // a second finger comes or goes where the first one is
             mouse.move(controls, mouse_x, mouse_y, down);
         if (code == 'R' && down)
@@ -275,11 +277,13 @@ struct Window::State {
         const std::lock_guard hold(lock);
         if (everything) {
             const bool cable = controls.usb_cable, adapter = controls.network_adapter;  // they stay in
+            const vitaemu::Jack jack = controls.jack;
             auto motion = controls.motion;          // and it stays as it is held
             motion.shake = false;
             controls = {};
             controls.usb_cable = cable;
             controls.network_adapter = adapter;
+            controls.jack = jack;
             controls.motion = motion;
             dragged.reset();
             xbox.reset();

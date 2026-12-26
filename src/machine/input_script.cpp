@@ -137,6 +137,13 @@ void parse_line(const std::string& line, std::vector<Change>& out) {
         if (where != "in" && where != "out")
             throw std::invalid_argument("the network's adapter goes in or out");
         out.push_back({at, [in = where == "in"](Controls& c) { c.network_adapter = in; }});
+    } else if (what == "headphones" || what == "headset") {
+        std::string where;
+        in >> where;
+        if (where != "in" && where != "out")
+            throw std::invalid_argument("the " + what + " goes in or out");
+        const Jack jack = where == "out" ? Jack::empty : what == "headset" ? Jack::headset : Jack::headphones;
+        out.push_back({at, [jack](Controls& c) { c.jack = jack; }});
     } else if (what == "charger") {
         std::string where;
         in >> where;

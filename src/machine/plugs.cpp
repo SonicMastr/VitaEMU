@@ -43,6 +43,10 @@ std::string Plugs::press(const Controls& keys, Controls& now) {
         else
             now.network_adapter = true;
     }
+    if (keys.jack != jack_key_) {
+        jack_key_ = keys.jack;
+        now.jack = now.jack == Jack::empty ? Jack::headphones : Jack::empty;
+    }
     return why;
 }
 

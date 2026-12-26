@@ -2082,6 +2082,39 @@ void ernie_real_touch() {
     CHECK(none(look({}), 1, 0));
 }
 
+// The headphones' socket, as the SoC's drivers ask for it, and the supply of the remote in their cable.
+void ernie_real_headphones() {
+    Soc soc(real(make_nvs_journal(ramp(0xB60, 7)), true));
+    soc.long_frames();
+    soc.handshake(real_keys().keyset(0xB), 0xB);
+    must_run(soc.rig, soc.rig.board.now() + 50 * kMs);
+    const Bytes empty = soc.good(0x0100);
+    CHECK(empty.size() == 4 && !(empty[3] & 8));
+    for (const Jack jack : {Jack::headphones, Jack::headset, Jack::headphones}) {
+        soc.rig.board.set_controls({.jack = jack});
+        must_run(soc.rig, soc.rig.board.now() + 20 * kMs);
+        Bytes in = soc.good(0x0100);
+        CHECK(in[3] & 8);
+        in[3] &= ~8;
+        CHECK(in == empty);  // and nothing else changes
+        if (jack == Jack::headset)
+            continue;  // one goes out as the other goes in
+        soc.rig.board.set_controls({});
+        must_run(soc.rig, soc.rig.board.now() + 20 * kMs);
+        CHECK(soc.good(0x0100) == empty);
+    }
+    // The driver has the remote's supply switched on, and is told once it is.
+    const auto told = [&] {
+        must_run(soc.rig, soc.rig.board.now() + 20 * kMs);
+        return (soc.good(0x0003).at(0) & 2) != 0;
+    };
+    CHECK(!told());
+    soc.good(0x0899, Bytes{1});
+    CHECK(told());
+    soc.good(0x0899, Bytes{0});
+    CHECK(!told());
+}
+
 // What is in the multi connector, as the kernel's USB driver asks for it: with none of the bits
 // 0xFB00 set, it makes port 2 a host's. A network adapter goes in, out, and in again.
 void ernie_real_connector() {
@@ -2197,6 +2230,7 @@ void register_ernie_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["ernie_real_commands"] = ernie_real_commands;
     tests["ernie_real_controls"] = ernie_real_controls;
     tests["ernie_real_touch"] = ernie_real_touch;
+    tests["ernie_real_headphones"] = ernie_real_headphones;
     tests["ernie_real_sticks"] = ernie_real_sticks;
     tests["ernie_machine_sleep"] = ernie_machine_sleep;
     tests["ernie_real_restart"] = ernie_real_restart;

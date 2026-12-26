@@ -46,6 +46,8 @@ constexpr struct {
 // The multi connector: a level that says what is in it, and a pin that a network adapter ties
 // to ground. docs/STANDINS.md 218.
 constexpr unsigned kConnectorPort = 2, kConnectorBit = 0, kConnector = 11, kNothingIn = 0x3FF, kAdapterIn = 0;
+// The headphones' socket ties its pin to ground when there is a plug in it.
+constexpr unsigned kJackPort = 14, kJackBit = 2;
 // The battery that empties: the gauge measures once a second, and the console takes this many mA.
 constexpr Picoseconds kGaugeSecond = 1'000'000'000'000;
 constexpr unsigned kLoadOn = 250, kLoadAsleep = 5, kLoadOff = 1;
@@ -348,6 +350,8 @@ struct ErnieBoard::Parts {
             pins[kConnectorPort] ^= 1u << kConnectorBit;
             adc.set_level(kConnector, next.network_adapter ? kAdapterIn : kNothingIn);
         }
+        if ((next.jack == Jack::empty) != (controls.jack == Jack::empty))
+            pins[kJackPort] ^= 1u << kJackBit;
         const bool charged = next.battery.turn != controls.battery.turn;
         if (!cell && (charged || next.charger != controls.charger))
             use_cell(charged ? next.battery.percent : config.battery.percent);

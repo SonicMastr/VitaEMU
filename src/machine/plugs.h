@@ -22,13 +22,14 @@ public:
     bool stick_at_first() const { return stick_; }
     // std::invalid_argument for a script that puts in what there is not, or both at once.
     void check(const std::vector<InputStep>& steps) const;
-    // In `keys` each of the two changes over when its key is pressed; `now` is what is in, and is
+    // In `keys` each of these two and the headphones change over when their key is pressed; `now` is what is in, and is
     // changed. The answer is why a plug does not go in, or empty.
     std::string press(const Controls& keys, Controls& now);
 
 private:
     bool pc_, network_, monitor_, stick_;
     bool cable_key_ = false, adapter_key_ = false;  // as last seen
+    Jack jack_key_ = Jack::empty;
 };
 
 }  // namespace vitaemu

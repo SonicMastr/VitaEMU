@@ -9,6 +9,7 @@
 #include <functional>
 #include <vector>
 
+#include "hw/board/controls.h"
 #include "hw/soc/i2c.h"
 #include "hw/soc/sound_line.h"
 
@@ -27,21 +28,25 @@ public:
     std::function<void()> before_change;  // what has been played until now is still as it was
     // What comes out for these: of the speakers if they are on, else of the headphones.
     std::vector<SoundFrame> play(const std::vector<SoundFrame>& frames) const;
-    // What it sends for what the console's own microphone hears.
+    // What it sends for what the console's own microphone hears, and that of a headset in the socket.
     std::vector<SoundFrame> record(const std::vector<std::int16_t>& heard) const;
+    void plug(Jack jack);  // into the headphones' socket
 
 private:
     void next();
     void set(std::uint16_t value);
+    std::uint16_t value() const;  // of the register at_, as it reads
     void defaults();
     std::int32_t gain(unsigned side) const;
 
     std::array<std::uint16_t, kRegisters> registers_{};
     std::array<std::uint16_t, 10> volumes_{};  // as they are in use: a write says when both sides change
+    std::uint16_t right_amplifier_ = 0;        // the one register that reads as something else
     std::uint16_t at_ = 0;
     unsigned written_ = 0;  // bytes since the address
     bool low_ = false;      // the next byte is a register's low one
     std::uint8_t high_ = 0;
+    Jack jack_ = Jack::empty;
 };
 
 }  // namespace vitaemu

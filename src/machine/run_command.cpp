@@ -312,6 +312,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             next.battery = was.battery;
             next.hdmi_cable = was.hdmi_cable;
             next.memory_stick = was.memory_stick;
+            next.jack = was.jack;
             if (const std::string why = plugs.press(keys, next); !why.empty())
                 say(why);
         }
@@ -325,6 +326,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             say(next.charger ? "charger: it is in" : "charger: it is out");
         if (next.hdmi_cable != user.hdmi_cable)
             say(next.hdmi_cable ? "hdmi: the cable is in" : "hdmi: the cable is out");
+        if (next.jack != user.jack)
+            say(next.jack == Jack::empty ? "headphones: they are out" : next.jack == Jack::headset ? "headphones: a headset is in" : "headphones: they are in");
         if (next.memory_stick != user.memory_stick)
             say(std::string(request.sd_adapter ? "sd adapter" : request.sd_card ? "sd card" : "memory stick") + (next.memory_stick ? ": it is in" : ": it is out"));
         if (next != user)
@@ -388,6 +391,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             on->attach_usb(request.usb(on->scheduler, say, std::int64_t{cp_clock.seconds} + cp_ahead), say);
             on->set_usb_cable(user.usb_cable);  // it stays in over a restart
         }
+        on->set_jack(user.jack);  // and so do the headphones
         if (request.gpu_model)
             on->model_gpu_microkernel();
         if (request.hdmi_file) {

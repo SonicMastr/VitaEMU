@@ -72,6 +72,22 @@ Its registers are those of the public WM8962 as far as the driver writes them:
 The volume keys write both pairs. Near the middle one press is 1 dB on the speakers and 2 dB on the
 headphones. What is heard is the speakers while they are on, else the headphones.
 
+## The headphones' socket
+
+A plug ties a pin of the syscon to ground (`ernie.md`). The driver hears of it with the buttons, waits until four
+pictures in a row say the same, and moves the sound: speakers off, headphones on with their own volume, and back when the
+plug is out. Then it asks whether there is a microphone in the cable. It has the syscon switch the cable's supply on (command
+`0x0899`; bit 1 of the reasons that command `0x0003` tells says that it is), feeds the microphone (`0x19` bit 1) and reads
+register `0x30` 4 ms later. The driver sets bit 9 there, to watch the feed's current:
+
+| `0x30` bit 7 | What is in |
+|---|---|
+| 0 | a headset: recording changes to its microphone, and the feed stays on |
+| 1 | plain headphones; asked again after 2 to 3 seconds, then the feed goes off |
+
+Seen with a film and firmware 3.65: 10 dB less on the headphones than on the speakers at the volume the console starts with,
+and the film goes on as they go in and out. A film that Photos records with a headset in has the sound of the headset's microphone.
+
 Seen with firmware 3.65: the sound of the unlocked screen is 11 dB below what memory holds at the volume
 the console starts with, 13 dB after two presses of "volume down", and silent at volume 0.
 
@@ -96,8 +112,8 @@ On the way of the left half:
 | `0x05`, `0x07` | bit 5 turns the left half over; bit 8 swaps the halves |
 
 The driver knows three sources: the console's own microphone (left, first input), a headset
-(right, first input) and one more (left, fourth input). Only the first hears something:
-the file of `--microphone`, 16 bits PCM, on the machine's clock from the start of
+(right, first input) and one more (left, fourth input). The first hears the file of `--microphone`, and so does
+a headset while it is in and fed: 16 bits PCM, on the machine's clock from the start of
 the run, and silence after its end. The PC's microphone is never used: it would be the
 owner's room in a file, and no run would come out twice.
 
@@ -111,5 +127,5 @@ at its right speed; the file has every sound at its place on the machine's clock
 
 Tested by `audio_codec_registers`, `audio_codec_volumes`, `audio_mixer_gains`, `audio_mixer_unknown`,
 `sound_line_is_a_fifo`, `sound_line_changes_the_rate`, `sound_goes_its_way`, `sound_rates`, `sound_records`, `vita_machine_sound`,
-`audio_codec_records`, `microphone_plays_file`, `vita_machine_records`,
+`audio_codec_records`, `audio_codec_hears_headset`, `microphone_plays_file`, `vita_machine_records`,
 `dmac_paces_sound`, `sound_track_places_and_mixes` and `sound_file_is_wav`.
