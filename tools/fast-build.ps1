@@ -20,10 +20,11 @@ The directory to build in.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [int] $Seconds = 16,
-    [string] $Build = (Join-Path (Split-Path $PSScriptRoot) 'build-fast'),
+    [string] $Build,  # build-fast, beside this folder
     [Parameter(ValueFromRemainingArguments)] [string[]] $Run
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Build) { $Build = Join-Path (Split-Path $PSScriptRoot) 'build-fast' }  # Windows PowerShell with -File does not know $PSScriptRoot any earlier
 $PSNativeCommandUseErrorActionPreference = $false  # exit statuses are looked at here
 
 if ($Run -notcontains '--console') { throw 'Name a console, as for "vitaemu run": --console <dir> --image <file>' }
