@@ -154,10 +154,13 @@ namespace {
 #include "cpu/mep/mep_insn.inc"
 #undef MEP_INSN
 
-#define MEP_INSN(name, p0, p1, ...)                                             \
+#define MEP_ROW(name, p0, p1, touches)                                          \
     MepInsn{pattern_value(p0, true) | pattern_value(p1, true) << 16,            \
             pattern_value(p0, false) | pattern_value(p1, false) << 16,          \
-            static_cast<std::uint8_t>(pattern_bits(p1) ? 4 : 2), #name, &MepOps::op_##name},
+            static_cast<std::uint8_t>(pattern_bits(p1) ? 4 : 2), touches, #name, &MepOps::op_##name},
+#define MEP_INSN(name, p0, p1, ...) MEP_ROW(name, p0, p1, MepTouches::Anything)
+#define MEP_ON(name, p0, p1, ...) MEP_ROW(name, p0, p1, MepTouches::Memory)
+#define MEP_PLAIN(name, p0, p1, ...) MEP_ROW(name, p0, p1, MepTouches::Registers)
 const MepInsn kTable[] = {
 #include "cpu/mep/mep_insn.inc"
 };

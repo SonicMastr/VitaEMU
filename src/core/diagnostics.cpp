@@ -144,9 +144,16 @@ const Diagnostics::Window* Diagnostics::busy_other() {
 
 void Diagnostics::note(const MmioRecord& record) {
     const bool apart = windows_[selected_].apart;
-    MmioRecord r = record;
+    // Member by member: it has just been written so, and the host waits when it then reads all of it at once.
+    MmioRecord& r = (apart ? windows_[selected_].recent : recent_).next();
+    r.pc = record.pc;
+    r.addr = record.addr;
+    r.size = record.size;
+    r.write = record.write;
+    r.value = record.value;
+    r.masked = record.masked;
+    r.control_bus = record.control_bus;
     r.processor = static_cast<std::uint8_t>(selected_);
-    (apart ? windows_[selected_].recent : recent_).add(r);
     if (!apart && wants(Channel::Mmio))
         sink_(describe(r));
 }

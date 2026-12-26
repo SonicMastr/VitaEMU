@@ -750,6 +750,7 @@ int main(int argc, char** argv) {
     register_console_backup_tests(all);
     register_m3_tests(all);
     register_mep_tests(all);
+    register_mep_run_tests(all);
     register_allegrex_tests(all);
     register_vfpu_tests(all);
     register_psp_tests(all);

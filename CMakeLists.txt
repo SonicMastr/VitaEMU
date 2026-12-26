@@ -409,7 +409,7 @@ add_executable(vitaemu_tests tests/tests.cpp tests/tests_m2.cpp tests/tests_m3.c
     tests/tests_hdmi.cpp
     tests/tests_msif.cpp
     tests/tests_sd_adapter.cpp
-    tests/tests_venezia.cpp tests/tests_ivc2.cpp tests/tests_video.cpp tests/tests_m4v.cpp tests/tests_avcenc.cpp tests/tests_vip.cpp tests/tests_vip_bits.cpp tests/tests_vip_firmware.cpp tests/tests_dmac_driver.cpp tests/tests_devkit.cpp tests/tests_kit.cpp
+    tests/tests_venezia.cpp tests/tests_mep_runs.cpp tests/tests_ivc2.cpp tests/tests_video.cpp tests/tests_m4v.cpp tests/tests_avcenc.cpp tests/tests_vip.cpp tests/tests_vip_bits.cpp tests/tests_vip_firmware.cpp tests/tests_dmac_driver.cpp tests/tests_devkit.cpp tests/tests_kit.cpp
     tests/tests_venezia_sound.cpp tests/tests_venezia_jpeg.cpp tests/tests_venezia_video.cpp tests/tests_venezia_voice.cpp tests/tests_venezia_synthesis.cpp
     tests/tests_allegrex.cpp
     tests/tests_vfpu.cpp
@@ -549,7 +549,7 @@ foreach(t
         machine_stage0_reload_refusals secure_kernel_handover_state
         run_command_arm_fresh input_script_reads pace_follows_the_clock run_command_tells_its_time connector_takes_one_plug run_command_ends_in_time sleeping_console_file run_command_counts_core_0 secure_kernel_refuses_wrong_state secure_kernel_refuses_wrong_flags
         second_loader_fails_on_other_console second_loader_rejects_unsealed_console second_loader_sd_mode_is_one_bit syscon_keyset_matches_image stage3_traces_masked
-        mep_moves_arith mep_load_store mep_branches mep_optional_groups mep_ctrl_regs mep_unknown_stops mep_fetch_fault mep_code_at_hand mep_decode_total
+        mep_moves_arith mep_load_store mep_branches mep_optional_groups mep_ctrl_regs mep_unknown_stops mep_fetch_fault mep_code_at_hand mep_runs_core mep_runs_bundles mep_runs_swapped_lanes mep_runs_from_zero mep_decode_total
         mep_stuck_wait mep_trace_masked mep_exception_ri mep_exception_zdiv mep_swi mep_irq_basic mep_irq_priority mep_irq_active_number
         k0r_table_counts k0r_table_rows k0r_reset k0r_transfers k0r_arithmetic k0r_bits k0r_flow k0r_skips k0r_every_opcode_has_a_case k0r_interrupt_entry k0r_interrupt_levels k0r_interrupt_holds k0r_halt k0r_brk_and_ff k0r_same_in_slices k0r_real_start k0r_register_devices k0r_addresses k0r_stops k0r_rom_call
         nvs_journal_layout nvs_journal_reads_back kept_ram_layout k0r_register_table k0r_interrupt_registers k0r_pin_edges

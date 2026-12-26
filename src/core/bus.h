@@ -76,7 +76,7 @@ public:
     struct Window {
         Addr base = 0;
         std::uint64_t size = 0;
-        const std::uint8_t* bytes = nullptr;
+        std::uint8_t* bytes = nullptr;
         bool has(Addr addr, unsigned length) const { return addr >= base && std::uint64_t{addr} - base + length <= size; }
     };
     Window window(Addr addr) const;

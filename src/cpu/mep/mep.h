@@ -2,6 +2,8 @@
 // What is implemented, and where each rule comes from: docs/hardware/mep.md.
 #pragma once
 
+#include <bit>
+#include <cstring>
 #include <algorithm>
 #include <cstdint>
 #include <span>
@@ -19,12 +21,16 @@ namespace vitaemu {
 
 class MepCpu;
 
+// What an instruction can change beside general registers: see mep_insn.inc.
+enum class MepTouches : std::uint8_t { Registers, Memory, Anything };
+
 // One row of the instruction table (mep_insn.inc). The first halfword of an
 // instruction is the low 16 bits of mask and match, the second the high 16.
 struct MepInsn {
     std::uint32_t mask;
     std::uint32_t match;
     std::uint8_t length;  // bytes: 2 or 4
+    MepTouches touches;
     const char* name;
     void (*exec)(MepCpu& cpu, std::uint32_t op, std::uint32_t ext);
 };
@@ -117,6 +123,11 @@ private:
 
     std::uint32_t load(std::uint32_t addr, unsigned size);
     void store(std::uint32_t addr, unsigned size, std::uint32_t value);
+    std::uint32_t load_slowly(Addr at, unsigned size);
+    void store_slowly(Addr at, unsigned size, std::uint32_t value);
+    bool at_hand(const Bus::Window& window, Addr at, unsigned size) const { return window.has(at, size) && mappings_ == bus_.mappings(); }
+    void look_at(Bus::Window& window, Addr at);
+    std::uint8_t* memory(Addr at, unsigned size);  // at hand, or nullptr
     void fault(BusFault f);
     Addr lane(std::uint32_t addr, unsigned size) const { return swapped_lanes ? addr ^ (8 - size) : addr; }
     bool of_the_chip(std::uint32_t reg) const { return control_registers && (reg == 1 || reg == 3 || reg >= 0x800); }
@@ -125,11 +136,11 @@ private:
     // A jump whose target carries in bit 0 whether the mode changes.
     void branch_or_change_mode(std::uint32_t target);
     void call_in_other_mode(std::uint32_t target);
-    template <typename T>
-    bool fetch(std::uint32_t addr, T& value);
-    bool fetch_slowly(Addr at, unsigned size, std::uint32_t& value);
+    bool fetch(std::uint32_t addr, unsigned size, std::uint32_t& value);
     bool run_instruction();
-    bool run_bundle();
+    struct Run;
+    const Run* run_here();
+    bool run_some(std::uint64_t most, std::uint32_t& at, std::uint64_t& before);
     bool interrupted() const;  // take_pending_interrupt has something to take
     // At every access to memory or the control bus: where the core is, for whoever sees it.
     void show_pc() { bus_.set_pc(pc_); diag_.set_pc(pc_); }
@@ -144,27 +155,40 @@ private:
 
     Bus& bus_;
     Diagnostics& diag_;
-    const std::int16_t* const rows_ = mep_first_word_rows();
-    const MepInsn* const table_ = mep_table().data();
-    // Bundles, and instructions known only by their second halfword, as they were decoded, found
-    // by their bits: what they are depends on nothing else.
-    struct Bundle {
-        std::uint64_t bits = 0;
-        bool decoded = false, known = false;    // known: the first slots, as far as the core's part goes
+    // One instruction as it was decoded, or the core's part of a bundle.
+    struct Step {
+        void (*exec)(MepCpu& cpu, std::uint32_t op, std::uint32_t ext) = nullptr;
+        std::uint16_t op = 0, ext = 0;
+        std::uint8_t offset = 0, length = 0;  // from where the run begins
+        MepTouches touches = MepTouches::Registers;
+        bool vector = false;                  // the vector unit has a part too
+    };
+    struct VectorPart {
         Ivc2::Slot slot = Ivc2::Slot::P0Short;  // of `first`
-        const MepInsn* insn = nullptr;          // of the core, if it has one
-        std::uint32_t first = 0, second = 0;    // of the vector unit
+        std::uint32_t first = 0, second = 0;    // 0: it has nothing to do
     };
-    struct TwoWords {
-        std::uint32_t bits = 0;
-        const MepInsn* insn = nullptr;
+    static bool decode(std::uint64_t bundle, Step& step, VectorPart& part);
+    void run_bundle(const Step& step, const VectorPart& part);
+    // Those that follow each other in memory: found by the first one's address, and good while the
+    // memory still has the same bytes. All but the last touch no more than memory (MepTouches), so
+    // what run() looks at between instructions stays as it is, unless one of them says otherwise
+    // (elsewhere_, branched_).
+    struct Run {
+        static constexpr unsigned kMost = 16, kGroups = 8;
+        static constexpr std::uint32_t kNone = 3;
+        std::uint32_t at = kNone;         // bit 0: of bundles, which lie at multiples of 8
+        std::uint8_t count = 0, groups = 0, length = 0;
+        std::uint64_t code[kGroups];      // from at & ~7 on
+        Step steps[kMost];
+        VectorPart parts[kGroups];        // of bundles
     };
-    static constexpr unsigned kBundleBits = 9, kTwoWordsBits = 8;
-    static void decode(Bundle& bundle, std::uint64_t code);
-    std::vector<Bundle> bundles_;  // none before the first
-    TwoWords two_words_[1u << kTwoWordsBits];
-    Bus::Window code_;               // where the last instruction came from
-    std::size_t code_mappings_ = 0;  // the bus's when that was asked
+    static constexpr unsigned kRunBits = 11;
+    std::vector<Run> runs_;               // none before the first
+    const std::uint8_t* run_code_ = nullptr;  // of the run that is going on, in the host's memory
+    std::size_t run_bytes_ = 0;
+    bool elsewhere_ = false;  // something else than plain memory was reached, or the code of this run changed
+    Bus::Window code_, data_[2];  // where the last instruction came from, and what was last loaded or stored
+    std::size_t mappings_ = 0;    // the bus's when that was asked
     MepControlBus cbus_;
     std::uint32_t pc_ = 0;       // the instruction being executed
     std::uint32_t next_pc_ = 0;  // where execution goes after it
@@ -180,5 +204,38 @@ private:
     std::uint64_t budget_ = 0;  // of the run that is going on
     std::uint64_t clock_hz_ = 56'000'000;
 };
+
+inline std::uint8_t* MepCpu::memory(Addr at, unsigned size) {
+    if (mappings_ == bus_.mappings())
+        for (const Bus::Window& window : data_)
+            if (window.has(at, size))
+                return window.bytes + (at - window.base);
+    return nullptr;
+}
+
+// The lowest bits of an address that is not a multiple of the size do not count.
+inline std::uint32_t MepCpu::load(std::uint32_t addr, unsigned size) {
+    const Addr at = lane(addr & ~(size - 1), size);
+    show_pc();
+    const std::uint8_t* const from = memory(at, size);
+    if (!from) [[unlikely]]
+        return load_slowly(at, size);
+    std::uint32_t value = 0;
+    size == 4 ? std::memcpy(&value, from, 4) : size == 2 ? std::memcpy(&value, from, 2) : std::memcpy(&value, from, 1);
+    return value;
+}
+
+inline void MepCpu::store(std::uint32_t addr, unsigned size, std::uint32_t value) {
+    if (faulted_) [[unlikely]]
+        return;  // the load half of a read-modify-write already failed
+    const Addr at = lane(addr & ~(size - 1), size);
+    show_pc();
+    std::uint8_t* const to = memory(at, size);
+    if (!to) [[unlikely]]
+        return store_slowly(at, size, value);
+    size == 4 ? std::memcpy(to, &value, 4) : size == 2 ? std::memcpy(to, &value, 2) : std::memcpy(to, &value, 1);
+    if (reinterpret_cast<std::uintptr_t>(to) - reinterpret_cast<std::uintptr_t>(run_code_) < run_bytes_) [[unlikely]]
+        elsewhere_ = true;
+}
 
 }  // namespace vitaemu

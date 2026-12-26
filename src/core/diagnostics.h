@@ -133,7 +133,7 @@ private:
     struct Recent {
         std::array<MmioRecord, 16> records;
         std::uint64_t count = 0;  // ever; the next one goes to count % 16
-        void add(const MmioRecord& record) { records[count++ % records.size()] = record; }
+        MmioRecord& next() { return records[count++ % records.size()]; }
         std::vector<MmioRecord> list() const;  // oldest first
     };
     Recent recent_;
