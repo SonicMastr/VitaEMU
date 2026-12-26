@@ -33,12 +33,10 @@ struct Speaker::State {
         sound.resize(sound.size() - quiet);
         quiet = 0;
         for (auto p = playing.begin(); p != playing.end();)
-            if (p->header.dwFlags & WHDR_DONE) {
-                waveOutUnprepareHeader(out, &p->header, sizeof p->header);
+            if (p->header.dwFlags & WHDR_DONE && !waveOutUnprepareHeader(out, &p->header, sizeof p->header))
                 p = playing.erase(p);
-            } else {
-                ++p;
-            }
+            else
+                ++p;  // also while the device still has it, whatever the flag says
         Piece& piece = playing.emplace_back();
         piece.samples.swap(sound);
         piece.header.lpData = reinterpret_cast<char*>(piece.samples.data());

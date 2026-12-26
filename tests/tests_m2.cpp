@@ -6,9 +6,13 @@
 #include <fstream>
 #include <memory>
 #include <thread>
+#ifdef _WIN32
+#include <excpt.h>
+#endif
 
 #include "boot/install.h"
 #include "boot/loader_image.h"
+#include "common/crash_report.h"
 #include "common/held_file.h"
 #include "common/io.h"
 #include "console/console.h"
@@ -424,6 +428,39 @@ void blockdev_file() {
     }
     CHECK(FileBlockDevice::open(dir / "image.bin", true)->sector_count() == 64);
     fs::remove_all(dir);
+}
+
+#ifdef _WIN32
+// Its name is looked for in the report.
+__declspec(noinline) int reads_from_nowhere(const volatile int* where) { return *where + 1; }
+
+int note(std::string* to, void* exception) {
+    *to = crash_report(exception);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+__declspec(noinline) int report_of_a_fault(std::string* to) {
+    __try {
+        return reads_from_nowhere(reinterpret_cast<const int*>(std::uintptr_t{0x1238}));
+    } __except (note(to, GetExceptionInformation())) {
+        return -1;
+    }
+}
+#endif
+
+void crash_report_names_the_place() {
+#ifdef _WIN32
+    std::string report;
+    CHECK(report_of_a_fault(&report) == -1);
+    std::fputs(report.c_str(), stderr);
+    const auto has = [&](const char* what) { return report.find(what) != std::string::npos; };
+    CHECK(has("exception c0000005") && has("reading 0000000000001238"));
+    // The function that failed, then who called it
+    const std::size_t first = report.find("reads_from_nowhere (tests_m2.cpp:"), second = report.find("report_of_a_fault (tests_m2.cpp:");
+    CHECK(first != std::string::npos && second != std::string::npos && first < second);
+    CHECK(report.find("crash_report_names_the_place", second) != std::string::npos);
+    CHECK(has("  rax ") && has("r15 ") && has("the memory there: free") && has("the code there: "));
+#endif
 }
 
 void held_file() {
@@ -1827,6 +1864,7 @@ void register_m2_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["blockdev_memory"] = blockdev_memory;
     tests["blockdev_file"] = blockdev_file;
     tests["held_file"] = held_file;
+    tests["crash_report_names_the_place"] = crash_report_names_the_place;
     tests["blockdev_overlay"] = blockdev_overlay;
     tests["mbr_roundtrip"] = mbr_roundtrip;
     tests["mbr_rejects"] = mbr_rejects;

@@ -182,7 +182,7 @@ public:
     struct Later {
         std::uint64_t picture = 0, drawn = 0;  // this one's number, and up to which they are drawn
         struct Waiting {
-            Kept* kept;
+            std::shared_ptr<Kept> kept;  // which the cache may have forgotten by then
             Pieces stored, palette;
         };
         std::vector<Waiting> waiting;
@@ -210,7 +210,7 @@ private:
     };
     static void leave(Pieces& pieces, const std::vector<bool>& closed, Later& later);
     static void update(Kept& kept, const Pieces& stored, const Pieces& palette);
-    std::list<Kept> kept_;
+    std::list<std::shared_ptr<Kept>> kept_;
 };
 
 }  // namespace vitaemu

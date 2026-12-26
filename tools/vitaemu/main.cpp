@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "boot/install.h"
+#include "common/crash_report.h"
 #include "common/held_file.h"
 #include "common/io.h"
 #include "console/console.h"
@@ -610,6 +611,7 @@ int main(int argc, char** argv) {
         _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
     }
 #endif
+    vitaemu::report_crashes();
     std::vector<std::string> positional;
     Options options;
     for (int i = 1; i < argc; i++) {

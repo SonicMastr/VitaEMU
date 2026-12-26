@@ -1,0 +1,44 @@
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index 61940730..124e0228 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -932,11 +932,9 @@ static LONG __fastcall code_gen_buffer_handler(PEXCEPTION_POINTERS ptr, struct u
+         uint8_t* right = left + uc->tcg_ctx->initial_buffer_size;
+         if (left && base >= left && base < right) {
+             // It's our region
+-            uint8_t* base_end = base + COMMIT_COUNT * 4096;
+-            uint32_t size = COMMIT_COUNT * 4096;
+-            if (base_end >= right) {
+-                size = base_end - base;
+-                // whoops, we are almost run out of memory! Commit all instead
++            size_t size = COMMIT_COUNT * 4096;
++            if (size > (size_t)(right - base)) {
++                size = right - base; /* VitaEMU: what is left, and nothing behind it */
+             }
+             if (VirtualAlloc(base, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE)) {
+                 return EXCEPTION_CONTINUE_EXECUTION;
+@@ -986,9 +984,9 @@ static inline void *alloc_code_gen_buffer(struct uc_struct *uc)
+     // ; rax = &data
+     // mov [rax], rdx ; save rdx
+     // mov rdx, [rax+0x8] ; move uc pointer to 2nd arg
+-    // sub rsp, 0x10; reserve 2 slots as ms fastcall requires
++    // sub rsp, 0x28; reserve 4 slots as ms fastcall requires, on a multiple of 16
+     // call [rax + 0x10] ; go to handler
+-    const char tramp[] = "\x48\x89\x10\x48\x8b\x50\x08\x48\x83\xec\x10\xff\x50\x10";
++    const char tramp[] = "\x48\x89\x10\x48\x8b\x50\x08\x48\x83\xec\x28\xff\x50\x10";
+     memcpy(ptr, (void*)tramp, sizeof(tramp) - 1); // Note last zero!
+     ptr += sizeof(tramp) - 1;
+     *ptr = 0x48; // REX.w
+@@ -998,10 +996,10 @@ static inline void *alloc_code_gen_buffer(struct uc_struct *uc)
+     memcpy(ptr, &data, 8); // mov rdx, &data
+     ptr += 8;
+     // ; rdx = &data
+-    // add rsp, 0x10 ; clean stack
++    // add rsp, 0x28 ; clean stack
+     // mov rdx, [rdx] ; restore rdx
+     // ret
+-    const char tramp2[] = "\x48\x83\xc4\x10\x48\x8b\x12\xc3";
++    const char tramp2[] = "\x48\x83\xc4\x28\x48\x8b\x12\xc3";
+     memcpy(ptr, (void*)tramp2, sizeof(tramp2) - 1);
+ 
+     memcpy(data + 0x8,  (void*)&uc, 8);

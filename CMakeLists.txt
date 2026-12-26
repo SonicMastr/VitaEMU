@@ -50,6 +50,13 @@ FetchContent_Declare(unicorn
     PATCH_COMMAND ${CMAKE_COMMAND} -DPATCHES=${unicorn_patches_hash}
                   -P ${CMAKE_SOURCE_DIR}/third_party/unicorn/apply.cmake)
 
+# The Release build keeps its functions' names and lines too, in a .pdb file beside each program: a crash report
+# names them (src/common/crash_report.h). The code stays the same.
+if(MSVC)
+    add_compile_options($<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/Z7>)
+    add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+endif()
+
 # Other people's code is optimised in the Debug build too: the tests that boot the real
 # firmware spend much of their time in it. Ours is not, and keeps its run-time checks.
 if(MSVC)
@@ -71,10 +78,12 @@ else()
 endif()
 
 add_library(vitaemu_common STATIC
+    src/common/crash_report.cpp
     src/common/held_file.cpp
     src/common/io.cpp
     src/common/png.cpp)
 target_include_directories(vitaemu_common PUBLIC src)
+target_link_libraries(vitaemu_common PRIVATE $<$<PLATFORM_ID:Windows>:dbghelp>)
 
 add_library(vitaemu_crypto STATIC
     src/crypto/crypto.cpp)
@@ -518,7 +527,7 @@ foreach(t
         aes_ecb hmac_sha256 random_seeded rsa_roundtrip
         sha1_vectors keys_page_parse keys_page_syscon_update keys_page_errors keys_page_real
         syscon_update_decrypts syscon_update_wrong_key syscon_update_bad_layout syscon_flash_image_built syscon_update_real unpack_syscon_updates
-        blockdev_memory blockdev_file held_file blockdev_overlay
+        blockdev_memory blockdev_file held_file crash_report_names_the_place blockdev_overlay
         mbr_roundtrip mbr_rejects layout_basic
         idstorage_table smi_roundtrip idstorage_defaults
         console_create console_save_load console_dip_switches console_cp_words console_memory_card console_install_version
@@ -566,7 +575,7 @@ foreach(t
         arm_runs_counted arm_clocks arm_thumb_it_block_counts arm_counts_at_any_length arm_long_chains arm_shorter_forms_apart arm_ram_then_device arm_code_on_two_pages arm_turns_end_at_branches arm_address_spaces_kept arm_it_block_return_to_arm arm_shares_ram arm_bus_device_access arm_end_run arm_unmapped_stops
         arm_reset_state arm_exceptions_to_guest arm_trustzone arm_lines_and_sleep arm_thumb2_vfp_neon
         arm_mmu_short_descriptors arm_ldrex_strex arm_strex_same_register arm_impdef_registers arm_domain_register_aliases arm_cache_ops_accepted arm_exception_storm_ends
-        arm_unmodelled_sysreg_stops arm_kernel_registers_are_there arm_performance_monitor arm_performance_monitor_alone arm_performance_events arm_performance_refusals arm_debug_events arm_debug_refusals arm_shared_code arm_shared_cold_start arm_shared_breakpoint
+        arm_unmodelled_sysreg_stops arm_kernel_registers_are_there arm_performance_monitor arm_performance_monitor_alone arm_performance_events arm_performance_refusals arm_debug_events arm_debug_refusals arm_shared_code arm_shared_cold_start arm_shared_breakpoint arm_code_memory_is_full
         arm_wfe_event_register arm_sev_reported arm_wfe_encodings arm_events_in_it_block arm_wfe_interrupts
         arm_code_dropped_on_invalidate arm_code_dropped_across_pages arm_code_of_each_memory arm_code_dropped_through_alias arm_code_dropped_in_own_block arm_code_dropped_when_mixed arm_code_of_remapped_page arm_stores_to_code
         arm_shared_maintenance_reported arm_fresh_mode
@@ -576,7 +585,7 @@ foreach(t
         gpu_view gpu_half_floats gpu_workers gpu_programs_known gpu_kept_tiles gpu_pds gpu_usse_arithmetic gpu_usse_slopes gpu_usse_pack_and_bits gpu_usse_blend
         gpu_usse_functions gpu_usse_repeats gpu_usse_pairs gpu_usse_branches gpu_usse_memory gpu_usse_textures gpu_usse_texture_forms gpu_usse_fixed_point gpu_usse_fixed_sums gpu_usse_four_bytes gpu_usse_packs_as_measured gpu_usse_shorts gpu_usse_local_memory gpu_usse_byte_tests gpu_usse_unknown
         gpu_texture_layouts gpu_texture_formats gpu_texture_planes gpu_texture_sampling gpu_texture_levels gpu_texture_eight_agree gpu_texture_changes gpu_usse_lanes_agree gpu_usse_eights_agree gpu_usse_special_values gpu_usse_moved_halves gpu_usse_which_core gpu_usse_settled gpu_usse_powers gpu_shader_floats gpu_corner_reciprocal gpu_lanes gpu_picture gpu_picture_same_every_way gpu_picture_again gpu_kept_tiles_limit gpu_picture_over_itself gpu_picture_only_places gpu_picture_copies gpu_picture_samples gpu_samples_mean gpu_picture_interpolates gpu_picture_coordinates gpu_picture_formats gpu_picture_depth_and_clip gpu_picture_cut gpu_picture_behind_the_eye gpu_picture_unknown gpu_microkernel gpu_queue_order gpu_picture_apart gpu_picture_apart_textures gpu_picture_apart_small gpu_picture_many_vertices gpu_picture_vertex_texture gpu_picture_vertex_registers gpu_picture_one_colour gpu_picture_unseen_texture gpu_picture_apart_fails ram_gate_waits
-        gpu_texture_failed_later
+        gpu_texture_failed_later gpu_texture_forgotten_meanwhile
         gpu_transfer_copy gpu_transfer_formats gpu_transfer_yuv gpu_transfer_layouts gpu_transfer_key gpu_transfer_fill gpu_transfer_halve
         gpu_transfer_unknown gpu_transfer_order gpu_transfer_kick
         gpu_time_as_measured gpu_time_vertices_fetched gpu_parts_together gpu_time_of_pictures gpu_time_kick

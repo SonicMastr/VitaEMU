@@ -147,7 +147,7 @@ struct ArmCore::Impl {
     // and to look at an exception_ptr are calls into the C++ library, and every run does both.
     std::optional<std::exception_ptr> thrown;
 
-    Impl(ArmCore* owner_, unsigned index_, Bus& bus_, Diagnostics& diag_, Impl* with) : owner(owner_), index(index_), bus(bus_), diag(diag_) {
+    Impl(ArmCore* owner_, unsigned index_, Bus& bus_, Diagnostics& diag_, Impl* with, std::uint32_t code_memory) : owner(owner_), index(index_), bus(bus_), diag(diag_) {
         if (with) {
             if (with->shared->has_run)
                 throw std::logic_error("ArmCore: a core that shares its code with one that has run");
@@ -160,6 +160,8 @@ struct ArmCore::Impl {
         uc_engine*& uc = shared->uc;
         must(uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc), "open");
         must(uc_ctl_set_cpu_model(uc, UC_CPU_ARM_CORTEX_A9), "CPU model");
+        if (code_memory)
+            must(uc_ctl_set_tcg_buffer_size(uc, code_memory), "memory for code");
         must(uc_vita_system(uc, static_cast<int>(index)), "system mode");
         // No stop address: a run ends by its count, a sleep or a stop from here.
         must(uc_ctl_exits_enable(uc), "exits");
@@ -673,8 +675,8 @@ struct ArmCore::Impl {
     }
 };
 
-ArmCore::ArmCore(unsigned index, Bus& bus, Diagnostics& diag, ArmCore* with)
-    : impl_(std::make_unique<Impl>(this, index, bus, diag, with ? with->impl_.get() : nullptr)) {}
+ArmCore::ArmCore(unsigned index, Bus& bus, Diagnostics& diag, ArmCore* with, std::uint32_t code_memory)
+    : impl_(std::make_unique<Impl>(this, index, bus, diag, with ? with->impl_.get() : nullptr, code_memory)) {}
 ArmCore::~ArmCore() = default;
 
 void ArmCore::map_ram(Addr base, std::uint8_t* host, std::size_t size) {

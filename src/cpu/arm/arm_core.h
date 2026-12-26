@@ -28,8 +28,9 @@ class ArmCore : public Cpu {
 public:
     // Cortex-A9; index 0-3 is the core number. `with` is one that has not run yet: the two have the
     // same memory then, and share the code that is translated, which is one thing for all of them:
-    // what one drops of it, all drop.
-    ArmCore(unsigned index, Bus& bus, Diagnostics& diag, ArmCore* with = nullptr);
+    // what one drops of it, all drop. `code_memory` is how many bytes of the host's it may fill before
+    // all of it is dropped, 0 the translator's own choice (1 GiB); a run is the same with any.
+    ArmCore(unsigned index, Bus& bus, Diagnostics& diag, ArmCore* with = nullptr, std::uint32_t code_memory = 0);
     ~ArmCore() override;
     ArmCore(const ArmCore&) = delete;
     ArmCore& operator=(const ArmCore&) = delete;

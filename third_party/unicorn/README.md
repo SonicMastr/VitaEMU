@@ -389,6 +389,17 @@ Measured on a quiet PC, three rounds side by side, seconds of the emulator's thr
 console that starts and then plays a film: 62.1 before, 55.7 with one copy, 55.2 with the larger table as well. The
 start took 5 % less, the film 10 %. Memory was the same in all.
 
+### 0029-end-of-the-code-memory.patch
+
+On Windows the memory for translated code (1 GiB) is only reserved, and a handler makes the next 4 MiB of it real when
+something is written there. For the last piece it asked for more than was left, which the host refuses, so the program
+ended there: every console that had been on for long enough did. Now it asks for what is left, and when that is used up
+QEMU drops all translated code and begins again, as it does elsewhere. The small routine that calls the handler also left
+the stack unaligned and without the room that the callee may write to. Tested by `arm_code_memory_is_full`, with a small
+memory (`uc_ctl_set_tcg_buffer_size`).
+
+- `qemu/accel/tcg/translate-all.c`.
+
 ### What 0025 to 0027 brought
 
 Measured on the first 7 seconds of a start, side by side on a loaded PC, CPU seconds of the emulator's thread, means of

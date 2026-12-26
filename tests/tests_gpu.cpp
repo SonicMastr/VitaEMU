@@ -389,6 +389,33 @@ void gpu_texture_changes() {
     }
 }
 
+// A texture left to another thread, which has not come to it while many scenes were set up that
+// do not use it: the cache forgets it, the picture that has it does not.
+void gpu_texture_forgotten_meanwhile() {
+    World w;
+    GpuView view = w.view();
+    const std::uint32_t at = w.put(Words(1024, 5), 4096);
+    std::uint8_t* const page[] = {w.ram->bytes().data() + (kData - kDram) + (at - kGpu)};
+    if (!ram_gate::inside(page[0]))
+        return;  // a host without gates
+    TextureCache cache;
+    const TextureWords words = texture_words(3, 0x0C, 8, 8, at);
+    cache.next_scene();
+    ram_gate::close(page);
+    TextureCache::Later later;
+    later.picture = 1;
+    const Texture& t = cache.get(view, words, &later);
+    ram_gate::open(page);
+    const std::vector<std::shared_ptr<const Texture>> held = cache.used();
+    CHECK(held.size() == 1 && held[0].get() == &t);
+    for (unsigned n = 0; n < 200; n++)
+        cache.next_scene();
+    CHECK(held[0].use_count() == 2);  // here and with what is to be loaded, but no longer in the cache
+    std::vector<std::vector<std::uint32_t>> others(64, std::vector<std::uint32_t>(40, 0xFFFF'FFFF));  // where something lay that is gone
+    later.load();
+    CHECK(t.pixels == std::vector<std::uint32_t>(64, 5));
+}
+
 // A texture left to another thread, which fails there with its new memory half read: the next
 // scene must not take it for one that is up to date.
 void gpu_texture_failed_later() {
@@ -612,6 +639,7 @@ void register_gpu_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["gpu_texture_eight_agree"] = gpu_texture_eight_agree;
     tests["gpu_texture_changes"] = gpu_texture_changes;
     tests["gpu_texture_failed_later"] = gpu_texture_failed_later;
+    tests["gpu_texture_forgotten_meanwhile"] = gpu_texture_forgotten_meanwhile;
     tests["gpu_texture_levels"] = gpu_texture_levels;
     tests["gpu_microkernel"] = gpu_microkernel;
     tests["gpu_queue_order"] = gpu_queue_order;

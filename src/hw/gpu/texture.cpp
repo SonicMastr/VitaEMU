@@ -1297,8 +1297,9 @@ const Texture& TextureCache::get(GpuView& memory, const TextureWords& words, Lat
     const ColourWords conversion = yuv(s.format) ? conversions[matrix] : ColourWords{};
     if (yuv(s.format) && conversion == ColourWords{})
         throw GpuUnknown("a texture of Y, Cb and Cr outside a picture");
-    auto kept = std::find_if(kept_.begin(), kept_.end(), [&](const Kept& k) { return k.words == words && k.conversion == conversion; });
-    const bool known = kept != kept_.end();
+    auto found = std::find_if(kept_.begin(), kept_.end(), [&](const auto& k) { return k->words == words && k->conversion == conversion; });
+    const bool known = found != kept_.end();
+    const std::shared_ptr<Kept> kept = known ? *found : std::make_shared<Kept>();
     if (known && !kept->unused)
         return *kept->texture;  // already used by this scene, whose memory does not change
     const Parts parts(s);
@@ -1318,7 +1319,7 @@ const Texture& TextureCache::get(GpuView& memory, const TextureWords& words, Lat
     if (taken && !left && wait)
         wait(kept->picture);
     if (!known) {
-        kept = kept_.emplace(kept_.end());
+        found = kept_.insert(kept_.end(), kept);
         kept->words = words;
         kept->conversion = conversion;
     }
@@ -1333,7 +1334,7 @@ const Texture& TextureCache::get(GpuView& memory, const TextureWords& words, Lat
             leave(stored, closed, *later);
             leave(palette, palette_closed, *later);
             kept->picture = later->picture;
-            later->waiting.push_back({&*kept, std::move(stored), std::move(palette)});
+            later->waiting.push_back({kept, std::move(stored), std::move(palette)});
         } else if (!stored.same(kept->stored) || !palette.same(kept->palette)) {
             if (kept->texture.use_count() > 1) {  // a picture that is still being drawn has the old one
                 kept->texture = std::make_shared<Texture>();
@@ -1342,7 +1343,7 @@ const Texture& TextureCache::get(GpuView& memory, const TextureWords& words, Lat
             update(*kept, stored, palette);
         }
     } catch (...) {
-        kept_.erase(kept);
+        kept_.erase(found);
         throw;
     }
     kept->unused = 0;
@@ -1445,17 +1446,17 @@ void TextureCache::update(Kept& k, const Pieces& stored, const Pieces& palette) 
 
 std::vector<std::shared_ptr<const Texture>> TextureCache::used() const {
     std::vector<std::shared_ptr<const Texture>> out;
-    for (const Kept& k : kept_)
-        if (!k.unused)
-            out.push_back(k.texture);
+    for (const auto& k : kept_)
+        if (!k->unused)
+            out.push_back(k->texture);
     return out;
 }
 
 void TextureCache::next_scene() {
     constexpr unsigned kScenes = 120;
-    for (Kept& k : kept_)
-        k.unused++;
-    kept_.remove_if([](const Kept& k) { return k.unused > kScenes; });
+    for (const auto& k : kept_)
+        k->unused++;
+    kept_.remove_if([](const auto& k) { return k->unused > kScenes; });
 }
 
 }  // namespace vitaemu

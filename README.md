@@ -32,7 +32,7 @@ and show what is there. With `--network` the console has a wired network, and it
   Starting up takes about as long as on the console: the home screen is there after 19 seconds, though some of them
   are slower than the console's and others faster.
   With `--resume` the console sleeps while the emulator is closed, and is back in 2 to 3 seconds.
-  Opening an application can be up to 3 times slower than on the console for a second or two, and a film plays at about
+  Opening an application can take twice as long as on the console for a second or two, and a film plays at about
   three quarters of its speed. The [faster build](#build) takes about 15 % less time for a start, and 10 % less for a film.
 - **Wi-Fi, Bluetooth and PlayStation Network.** The network is a wired one (below).
 - **Sony's own memory cards.** Without `--sd-card` the firmware's check of the card in the slot is untouched.
@@ -234,6 +234,10 @@ the last device accesses before it. The last line says how far the run got.
 Exit status 0 means ARM core 0 showed progress code `0xA9`, the last one this build is
 known to reach, and `second_loader` did not report failure; a stop after that code is
 reported as information ("stopped beyond what this build models"). Anything else is 1.
+
+If the emulator itself crashes, it first writes to the console window which part of it failed ("the emulator itself failed: ..."),
+which is what a report of the crash needs. The `.pdb` file beside the program turns the addresses into names. A crash that
+does not come back can also be the PC's own: Windows notes hardware errors in its System log, under `WHEA-Logger`.
 
 - `--until <code>` ends the run when any processor shows that progress code (`0x82`, or `130`).
   Exit status 0 then means only that the code was shown.

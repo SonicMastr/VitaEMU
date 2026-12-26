@@ -2897,6 +2897,38 @@ void arm_shared_cold_start() {
     CHECK(!rig.diag.stopped());
 }
 
+// More code than there is room for: all of it is dropped, and the cores go on as if nothing had been.
+void arm_code_memory_is_full() {
+    Rig rig;
+    ArmCore first(0, rig.bus, rig.diag, nullptr, 8u << 20), second(1, rig.bus, rig.diag, &first);
+    for (ArmCore* core : {&first, &second})
+        core->map_ram(0, rig.ram->bytes().data(), kRamSize);
+    // Branches to the next word, each a block of its own; at the end one is counted and all begins again.
+    constexpr std::uint32_t kFrom = 0x100, kWords = (kRamSize - kFrom) / 4;
+    const auto word = [&](std::uint32_t n) { return rig.ram->bytes().data() + kFrom + 4 * n; };
+    const auto put = [&](std::uint32_t n, std::uint32_t value) { std::memcpy(word(n), &value, 4); };
+    put(0, add_imm(0, 0, 1));
+    put(1, kIciallu);
+    put(kWords - 1, b(kRamSize - 4, kFrom));
+    for (ArmCore* core : {&first, &second})
+        core->set_reg(15, kFrom);
+    constexpr std::uint32_t kPasses = 12;
+    for (std::uint32_t pass = 0; pass < kPasses; pass++) {
+        for (std::uint32_t n = 2; n < kWords - 1; n++)
+            put(n, b(4 * n, 4 * n + 4) ^ (pass % 2 ? 0xE0000000u ^ 0xD0000000u : 0));  // always, or if less or equal: to the same place
+        // Turns of odd lengths, so that the room ends in the middle of one
+        std::uint32_t left[2] = {kWords, kWords};
+        while (left[0] || left[1])
+            for (unsigned c = 0; c < 2; c++) {
+                const std::uint32_t turn = std::min(left[c], 997u);
+                CHECK((c ? second : first).run(turn).cycles == turn);
+                left[c] -= turn;
+            }
+        CHECK(first.pc() == kFrom && second.pc() == kFrom && first.reg(0) == pass + 1 && second.reg(0) == pass + 1);
+    }
+    CHECK(!rig.diag.stopped() && first.instructions() == std::uint64_t{kPasses} * kWords);
+}
+
 // A breakpoint of one core stops that core and no other, in code that both had run before it was set.
 void arm_shared_breakpoint() {
     Rig rig;
@@ -3129,5 +3161,6 @@ void register_arm_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["arm_shared_code"] = arm_shared_code;
     tests["arm_shared_cold_start"] = arm_shared_cold_start;
     tests["arm_shared_breakpoint"] = arm_shared_breakpoint;
+    tests["arm_code_memory_is_full"] = arm_code_memory_is_full;
     tests["arm_debug_refusals"] = arm_debug_refusals;
 }

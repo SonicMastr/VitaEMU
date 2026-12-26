@@ -23,6 +23,7 @@
 #include <map>
 #include <string>
 
+#include "common/crash_report.h"
 #include "common/io.h"
 #include "crypto/crypto.h"
 #include "firmware/installer.h"
@@ -744,6 +745,7 @@ int main(int argc, char** argv) {
         _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
     }
 #endif
+    report_crashes();
     std::map<std::string, std::function<void()>> all = kTests;
     register_m2_tests(all);
     register_vs0patch_tests(all);
