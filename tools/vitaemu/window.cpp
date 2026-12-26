@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -46,8 +47,49 @@ struct Window::State {
     unsigned width = 960, height = 544;
     std::vector<std::uint32_t> pixels;
     Clock::time_point shown{};
+    std::vector<std::uint32_t> turned;    // of put(), which one thread is in at a time
+    std::optional<vitaemu::Glance> next;  // for `artist`
+    bool drawing = false, ending = false;
+    std::condition_variable changed;      // of these three
+    std::thread artist;                   // there once it had something to draw
     std::optional<POINT> dragged;  // the right button's last place, in points of the picture
     int wheeled = 0;               // of the wheel, what has not made a step yet
+
+    void draw_all() {
+        vitaemu::Picture picture;
+        std::unique_lock hold(lock);
+        for (;;) {
+            changed.wait(hold, [&] { return next || ending; });
+            if (ending)
+                return;
+            {
+                const vitaemu::Glance it = std::move(*next);
+                next.reset();
+                drawing = true;
+                hold.unlock();
+                it.draw(picture);
+            }  // and the machine's memory is let go
+            put(picture);
+            hold.lock();
+            drawing = false;
+            changed.notify_all();
+        }
+    }
+    void put(const vitaemu::Picture& picture) {
+        turned.resize(picture.pixels.size());
+        const std::uint32_t* from = picture.pixels.data();
+        std::uint32_t* to = turned.data();
+        for (std::size_t i = 0, n = turned.size(); i < n; i++)  // red is the low byte; Windows wants blue there
+            to[i] = (from[i] & 0xFF00) | (from[i] & 0xFF) << 16 | (from[i] >> 16 & 0xFF);
+        {
+            const std::lock_guard hold(lock);
+            width = picture.width;
+            height = picture.height;
+            pixels.swap(turned);
+        }
+        if (!closed)
+            InvalidateRect(window, nullptr, FALSE);
+    }
 
     void key(int code, bool down, bool again) {
         const std::lock_guard hold(lock);
@@ -251,6 +293,14 @@ Window::Window() : state_(std::make_unique<State>()) {
 
 Window::~Window() {
     timeEndPeriod(1);
+    if (state_->artist.joinable()) {
+        {
+            const std::lock_guard hold(state_->lock);
+            state_->ending = true;
+        }
+        state_->changed.notify_all();
+        state_->artist.join();
+    }
     if (!state_->closed)
         PostMessageA(state_->window, WM_CLOSE, 0, 0);
     state_->thread.join();
@@ -258,25 +308,32 @@ Window::~Window() {
 
 void Window::show(const vitaemu::Picture& picture) {
     {
-        const std::lock_guard hold(state_->lock);
-        state_->width = picture.width;
-        state_->height = picture.height;
-        state_->pixels.resize(picture.pixels.size());
-        const std::uint32_t* from = picture.pixels.data();
-        std::uint32_t* to = state_->pixels.data();
-        for (std::size_t i = 0, n = picture.pixels.size(); i < n; i++)  // red is the low byte; Windows wants blue there
-            to[i] = (from[i] & 0xFF00) | (from[i] & 0xFF) << 16 | (from[i] >> 16 & 0xFF);
+        std::unique_lock hold(state_->lock);  // an earlier one does not come after it
+        state_->changed.wait(hold, [&] { return !state_->next && !state_->drawing; });
         state_->shown = Clock::now();
     }
-    if (!state_->closed)
-        InvalidateRect(state_->window, nullptr, FALSE);
+    state_->put(picture);
+}
+
+void Window::show_later(vitaemu::Glance picture) {
+    {
+        const std::lock_guard hold(state_->lock);
+        state_->next = std::move(picture);
+        state_->shown = Clock::now();
+        if (!state_->artist.joinable())
+            state_->artist = std::thread([s = state_.get()] { s->draw_all(); });
+    }
+    state_->changed.notify_all();
 }
 
 vitaemu::Controls Window::controls() const {
     const std::lock_guard hold(state_->lock);
     return state_->controls;
 }
-bool Window::wants_more() const { return !state_->closed && Clock::now() - state_->shown >= std::chrono::milliseconds(8); }
+bool Window::wants_more() const {
+    const std::lock_guard hold(state_->lock);
+    return !state_->closed && !state_->next && !state_->drawing && Clock::now() - state_->shown >= std::chrono::milliseconds(8);
+}
 bool Window::closed() const { return state_->closed; }
 
 #else
@@ -285,6 +342,7 @@ struct Window::State {};
 Window::Window() { throw std::runtime_error("there is no window on this system yet; use --picture"); }
 Window::~Window() = default;
 void Window::show(const vitaemu::Picture&) {}
+void Window::show_later(vitaemu::Glance) {}
 vitaemu::Controls Window::controls() const { return {}; }
 bool Window::wants_more() const { return false; }
 bool Window::closed() const { return false; }

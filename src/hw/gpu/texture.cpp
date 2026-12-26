@@ -680,43 +680,41 @@ void from_yuv(const Shape& s, const std::uint8_t* stored, const ColourWords& con
         const int v = static_cast<int>(conversion[n / 2] >> (n % 2 * 16) & ((1u << bits) - 1));
         return v < 1 << (bits - 1) ? v : v - (1 << bits);
     };
-    int by[3][3], add[3];
+    FromYuv k;
     for (unsigned c = 0; c < 3; c++) {
         for (unsigned from = 0; from < 3; from++)
-            by[c][from] = number(from * 3 + c, 12);
-        add[c] = number(9 + c, 13) * 256;
+            k.by[c][from] = number(from * 3 + c, 12);
+        k.add[c] = number(9 + c, 13) * 256;
     }
     const Planes p = planes_of(s);
-    const bool three = s.format == kYuv420, two = s.format == kYuv420P2;
+    const bool turned = s.swizzle & 1;
     // Two in one plane: Y, Cr, Cb and the other Y, in the four bytes of each pair of pixels
     static constexpr std::uint8_t kAt[4][4] = {{1, 3, 2, 0}, {1, 3, 0, 2}, {0, 2, 3, 1}, {0, 2, 1, 3}};  // Y, Y, Cb, Cr
-    t.pixels.clear();
-    t.pixels.reserve(std::size_t{t.width} * t.height);
-    for (unsigned y = 0; y < t.height; y++)
-        for (unsigned x = 0; x < t.width; x++) {
-            int luma, cb, cr;
-            if (three) {
-                const std::size_t at = std::size_t{y / 2} * p.chroma_stride + x / 2;
-                luma = stored[std::size_t{y} * p.luma_stride + x];
-                cb = stored[(s.swizzle & 1 ? p.second : p.first) + at];
-                cr = stored[(s.swizzle & 1 ? p.first : p.second) + at];
-            } else if (two) {  // the order "YUV" has Cr in the first byte
-                const std::uint8_t* const pair = stored + p.first + std::size_t{y / 2} * p.chroma_stride + (x & ~1u);
-                luma = stored[std::size_t{y} * p.luma_stride + x];
-                cb = pair[s.swizzle & 1 ? 0 : 1];
-                cr = pair[s.swizzle & 1 ? 1 : 0];
-            } else {
-                const std::uint8_t* const four_bytes = stored + place(s, x & ~1u, y) * 2;
-                const std::uint8_t* const at = kAt[s.swizzle & 3];
-                luma = four_bytes[at[x & 1]];
-                cb = four_bytes[at[2]];
-                cr = four_bytes[at[3]];
+    std::vector<std::uint8_t> apart;  // a line of those, with its bytes sorted
+    t.pixels.resize(std::size_t{t.width} * t.height);
+    for (unsigned y = 0; y < t.height; y++) {
+        std::uint32_t* const out = t.pixels.data() + std::size_t{y} * t.width;
+        const std::uint8_t *const luma = stored + std::size_t{y} * p.luma_stride, *const first = stored + p.first + std::size_t{y / 2} * p.chroma_stride;
+        if (s.format == kYuv420) {
+            const std::uint8_t* const second = stored + p.second + std::size_t{y / 2} * p.chroma_stride;
+            from_yuv_line(k, luma, turned ? second : first, turned ? first : second, 1, out, t.width);
+        } else if (s.format == kYuv420P2) {  // the order "YUV" has Cr in the first byte
+            from_yuv_line(k, luma, first + !turned, first + turned, 2, out, t.width);
+        } else {
+            const std::uint8_t* const at = kAt[s.swizzle & 3];
+            const unsigned pairs = (t.width + 1) / 2;
+            apart.resize(std::size_t{pairs} * 4);
+            std::uint8_t *const bright = apart.data(), *const cb = bright + 2 * pairs, *const cr = cb + pairs;
+            for (unsigned n = 0; n < pairs; n++) {
+                const std::uint8_t* const four_bytes = stored + place(s, 2 * n, y) * 2;
+                bright[2 * n] = four_bytes[at[0]];
+                bright[2 * n + 1] = four_bytes[at[1]];
+                cb[n] = four_bytes[at[2]];
+                cr[n] = four_bytes[at[3]];
             }
-            unsigned out[3];
-            for (unsigned c = 0; c < 3; c++)
-                out[c] = static_cast<unsigned>(std::clamp((luma * by[c][0] + cb * by[c][1] + cr * by[c][2] + add[c] + 256) >> 9, 0, 255));
-            t.pixels.push_back(rgba(out[0], out[1], out[2], 255));
+            from_yuv_line(k, bright, cb, cr, 1, out, t.width);
         }
+    }
 }
 
 // A level in blocks: first the values as the blocks hold them, then as the swizzle places them.

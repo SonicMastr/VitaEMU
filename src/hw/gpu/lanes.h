@@ -96,6 +96,16 @@ void as_bytes(const float* const from[4], std::uint32_t* out, unsigned lanes);
 // with 10 bits a colour, and the highest byte of what comes out is 255.
 void mix_over(const std::uint32_t* above, std::uint32_t* under, std::size_t count, int alpha, bool added);
 
+// From Y, Cb and Cr: each colour is the sum of them, times 12 bits with a sign, and of what is added,
+// all in 512ths; it is rounded and held between 0 and 255.
+struct FromYuv {
+    std::int32_t by[3][3], add[3];
+};
+// `count` pixels of a line, red in the lowest byte and 255 in the highest. Each has a byte of
+// brightness; a byte of either colour is for two of them, and the next one is `apart` bytes on: 1, or
+// 2 where the two colours take turns.
+void from_yuv_line(const FromYuv& k, const std::uint8_t* luma, const std::uint8_t* cb, const std::uint8_t* cr, unsigned apart, std::uint32_t* out, std::size_t count);
+
 // The depth test of a row of 32 pixels: of those in `bits`, the ones that pass.
 struct DepthRow {
     TilePlane plane;

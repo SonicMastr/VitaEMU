@@ -1,5 +1,8 @@
 #include "hw/display/picture.h"
 
+#include <cstring>
+#include <functional>
+
 #include "common/bytes.h"
 
 namespace vitaemu {
@@ -81,15 +84,21 @@ void fewer_colours(const Planes& from, unsigned plane, unsigned row, const Chrom
 // Lines of 8 KB. A macroblock is 32 bytes wide and 12 lines high: the left and right half of its
 // even lines are at 0 and 16, those of the odd ones at 8 and 24, and a line of colours stands
 // between two of brightness. Of 8 bytes the first pixel is the last (docs/hardware/vip.md).
-bool load_vip_picture(Bus& bus, const Surface& from, Planes& to) {
+bool vip_place(const Surface& from, Addr& first) {
     const std::uint32_t at = static_cast<std::uint32_t>(from.at[0]);
     const unsigned line = (at >> 3 & 0xFFF) | (at >> 25 & 0xF) << 12, column = at >> 15 & 0x3FF;
-    if ((at & 7) || from.width % 16 || from.padding || from.chroma_padding || column + from.width / 4 > 1024)
+    first = from.at[1] + (Addr{line} << 13 | column * 8);
+    return !((at & 7) || from.width % 16 || from.padding || from.chroma_padding || column + from.width / 4 > 1024);
+}
+
+bool load_vip_picture(Bus& bus, const Surface& from, Planes& to) {
+    Addr first = 0;
+    if (!vip_place(from, first))
         return false;
     size_planes(to, from.width, from.height, 2, 2);
     Bytes row(std::size_t{from.width} * 2);
     for (unsigned n = 0; n < (from.height + 15) / 16 * 12; n++) {
-        if (!bus.read_block(from.at[1] + ((Addr{line} + n) << 13 | column * 8), row))
+        if (!bus.read_block(first + (Addr{n} << 13), row))
             return false;
         const bool colours = n % 3 == 1;
         const unsigned of_field = colours ? n / 3 : n / 3 * 2 + n % 3 / 2;
@@ -210,6 +219,41 @@ bool load_surface(Bus& bus, const Surface& from, Planes& to) {
             for (unsigned i = 0; i < turns; i++)
                 for (std::size_t x = 0; x < wide; x++)
                     to.c[plane + i][y * wide + x] = ten(row[x * turns + i]);
+        }
+    }
+    return true;
+}
+
+bool rearrange(Bus& bus, const Surface& from, const Surface& to) {
+    Addr first = 0;
+    if (from.format != kVipPicture || to.format != kNv12 || from.width != to.width || from.height != to.height || !fits(from) || from.height < 2 || !vip_place(from, first))
+        return false;
+    const unsigned lines = (from.height + 15) / 16 * 12;
+    const std::size_t taken = (std::size_t{lines - 1} << 13) + std::size_t{from.width} * 2;
+    const std::size_t step[2] = {std::size_t{to.width} + to.padding, std::size_t{to.width} + to.chroma_padding};
+    const unsigned high[2] = {to.height, to.height / 2};
+    const std::uint8_t* const source = bus.ram(first, taken);
+    std::uint8_t* target[2];
+    for (unsigned i = 0; i < 2; i++) {
+        const std::size_t given = step[i] * (high[i] - 1) + to.width;
+        target[i] = bus.ram(to.at[i], given);
+        if (!source || !target[i] || (std::less<>()(target[i], source + taken) && std::less<>()(source, target[i] + given)))
+            return false;  // what is still to be read must not be written yet
+    }
+    for (unsigned n = 0; n < lines; n++) {
+        const unsigned plane = n % 3 == 1, of_field = plane ? n / 3 : n / 3 * 2 + n % 3 / 2;
+        for (unsigned odd = 0; odd < 2; odd++) {
+            const unsigned y = of_field * 2 + odd;
+            if (y >= high[plane])
+                continue;
+            const std::uint8_t* const row = source + (std::size_t{n} << 13) + 8 * odd;
+            std::uint8_t* const out = target[plane] + y * step[plane];
+            for (unsigned x = 0; x < to.width; x += 8) {
+                std::uint8_t eight[8];
+                for (unsigned i = 0; i < 8; i++)
+                    eight[i] = row[2 * x + 7 - i];
+                std::memcpy(out + x, eight, 8);
+            }
         }
     }
     return true;

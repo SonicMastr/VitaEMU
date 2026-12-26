@@ -49,6 +49,11 @@ PixelKind kind_of(std::uint32_t format);
 bool load_surface(Bus& bus, const Surface& from, Planes& to);
 bool store_surface(Bus& bus, const Surface& to, const Planes& from, Colours colours, Lines lines = Lines::All);
 
+// From one surface to the other where the bytes stay as they are and only change places: from a
+// picture of the VIP, with at[1] set, to one of the same size with its colours in turns. False: it is
+// not that, or not all of it is memory, and nothing has been written.
+bool rearrange(Bus& bus, const Surface& from, const Surface& to);
+
 struct Picture {  // what a panel shows: red in the low byte, 8 bits each
     unsigned width = 0, height = 0;
     std::vector<std::uint32_t> pixels;

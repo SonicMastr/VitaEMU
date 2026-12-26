@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 #include "hw/gpu/lanes.h"
@@ -259,29 +260,54 @@ const char* IftuEngine::convert(Bus& bus, unsigned bank, Planes& out, const VipM
     return nullptr;
 }
 
-bool IftuEngine::words(Bus& bus, unsigned bank, std::vector<std::uint32_t>& out) const {
+bool IftuEngine::as_it_is(unsigned bank) const {
     const Addr b = bank_at(bank);
     const Surface from = source(bank), to = target(bank);
-    const bool red_low = from.format == 0x10 || from.format == 0x2000;
-    if ((!red_low && from.format != 0x20 && from.format != 0x1000) || kind_of(to.format) == PixelKind::Unknown ||
-        from.width != to.width || from.height != to.height || !to.width || !to.height || to.width > 4096 || to.height > 4096 ||
-        at(b + 0xC0) != 0x10000 || at(b + 0xC4) != 0x10000)
+    if (from.width != to.width || from.height != to.height || at(b + 0xC0) != 0x10000 || at(b + 0xC4) != 0x10000)
         return false;
     for (const Addr other : {0x60, 0x64, 0x68, 0x6C, 0xC8, 0xCC, 0xD0, 0xD4})
         if (at(b + other))
             return false;
-    if (Matrix k; kind_of(from.format) != kind_of(to.format) && (matrix(kind_of(from.format) == PixelKind::Converted, k) || !k.nothing))
+    Matrix k;
+    return kind_of(from.format) == kind_of(to.format) || (!matrix(kind_of(from.format) == PixelKind::Converted, k) && k.nothing);
+}
+
+bool IftuEngine::plain(const Bus& bus, unsigned bank, Glance::Layer& out) const {
+    const Surface from = source(bank);
+    out.red_low = from.format == 0x10 || from.format == 0x2000;
+    if ((!out.red_low && from.format != 0x20 && from.format != 0x1000) || kind_of(target(bank).format) == PixelKind::Unknown || !as_it_is(bank) ||
+        !from.width || !from.height || from.width > 4096 || from.height > 4096)
         return false;
-    const std::size_t width = to.width;
-    out.resize(width * to.height);
-    for (unsigned y = 0; y < to.height; y++)
-        if (!bus.read_block(from.at[0] + static_cast<Addr>(y * (4 * width + from.padding)),
-                            {reinterpret_cast<std::uint8_t*>(out.data() + y * width), 4 * width}))
-            return false;
-    if (!red_low)
-        for (std::uint32_t& w : out)
-            w = (w & 0xFF00FF00) | (w & 0xFF) << 16 | (w >> 16 & 0xFF);
-    return true;
+    out.step = std::size_t{from.width} * 4 + from.padding;
+    out.pixels = bus.kept_ram(from.at[0], out.step * (from.height - 1) + std::size_t{from.width} * 4);
+    return out.pixels != nullptr;
+}
+
+void Glance::draw(Picture& out) const {
+    out.width = width;
+    out.height = height;
+    out.pixels.resize(std::size_t{width} * height);
+    std::vector<std::uint32_t> above(width);
+    for (unsigned y = 0; y < height; y++) {
+        const auto load = [&](const Layer& from, std::uint32_t* to) {
+            std::memcpy(to, from.pixels.get() + y * from.step, std::size_t{width} * 4);
+            if (!from.red_low)
+                for (unsigned x = 0; x < width; x++)
+                    to[x] = (to[x] & 0xFF00FF00) | (to[x] & 0xFF) << 16 | (to[x] >> 16 & 0xFF);
+        };
+        std::uint32_t* const line = out.pixels.data() + std::size_t{y} * width;
+        if (lower.pixels)
+            load(lower, line);
+        else
+            std::fill_n(line, width, 0);
+        if (upper.pixels) {
+            load(upper, above.data());
+            mix_over(above.data(), line, width, alpha, added);
+        } else {
+            for (unsigned x = 0; x < width; x++)
+                line[x] |= 0xFF000000;
+        }
+    }
 }
 
 IftuHead::IftuHead(unsigned head, Bus& bus, Diagnostics& diag) : name_("iftu " + std::to_string(head)), bus_(bus), diag_(diag) {}
@@ -321,9 +347,45 @@ void IftuHead::fetch() {
     }
 }
 
+const char* IftuHead::refused(unsigned plane) const {
+    const Plane& p = planes_[plane];
+    // The driver can also have red and blue change places on the way out. No panel here asks for it.
+    const std::uint32_t to = p.engine.target(p.bank).format;
+    if (to != 0x10 && to != 0x40 && to != 0x2000 && to != 0x8000)
+        return "a target that no panel here is given";
+    return p.engine.matrix_in_doubt(p.bank) ? "two formats of one kind, with a matrix that may or may not be for them" : nullptr;
+}
+
+bool IftuHead::glance(Glance& out) const {
+    const Plane &a = planes_[0], &b = planes_[1];
+    const bool a_shows = a.engine.shows(a.bank), b_shows = b.engine.shows(b.bank), blend = control_[1] & 1;
+    const std::uint32_t way = control_[kBlend / 4];
+    if (!(control_[0] & 1) || (a_shows && refused(0)) || (b_shows && refused(1)) || (b_shows && blend && way != kMixed && way != kMixedToo && way != kAdded))
+        return false;
+    const Surface screen = a.engine.target(a.bank);
+    out = {};
+    out.width = screen.width;
+    out.height = screen.height;
+    if (!out.width || !out.height || (a_shows && !a.engine.plain(bus_, a.bank, out.lower)))
+        return false;
+    if (b_shows) {
+        const Surface over = b.engine.target(b.bank);
+        if (over.width != out.width || over.height != out.height || !b.engine.plain(bus_, b.bank, out.upper))
+            return false;
+        out.alpha = !blend ? 255 : b.engine.at(kOwnAlpha) & 1 ? -1 : static_cast<int>(b.engine.at(kAlpha) & 0xFF);
+        out.added = way == kAdded;
+    }
+    return true;
+}
+
 bool IftuHead::picture(Picture& out) {
     if (!(control_[0] & 1))
         return false;
+    for (unsigned p = 0; p < 2; p++)
+        if (const char* why = planes_[p].engine.shows(planes_[p].bank) ? refused(p) : nullptr)
+            return stop(p, why), false;
+    if (Glance it; glance(it))
+        return it.draw(out), true;
     Planes shown, above;
     const auto plane = [&](unsigned p, Planes& pixels) {
         const char* why = planes_[p].engine.convert(bus_, planes_[p].bank, pixels, vip_memory);
@@ -333,17 +395,6 @@ bool IftuHead::picture(Picture& out) {
     };
     const IftuEngine &a = planes_[0].engine, &b = planes_[1].engine;
     const bool b_shows = b.shows(planes_[1].bank);
-    for (unsigned p = 0; p < 2; p++) {
-        const Plane& one = planes_[p];
-        if (!one.engine.shows(one.bank))
-            continue;
-        // The driver can also have red and blue change places on the way out. No panel here asks for it.
-        const std::uint32_t to = one.engine.target(one.bank).format;
-        if (to != 0x10 && to != 0x40 && to != 0x2000 && to != 0x8000)
-            return stop(p, "a target that no panel here is given"), false;
-        if (one.engine.matrix_in_doubt(one.bank))
-            return stop(p, "two formats of one kind, with a matrix that may or may not be for them"), false;
-    }
     const Surface screen = a.target(planes_[0].bank);
     // Plane B over A (docs/STANDINS.md, 99). Its alpha is each pixel's own, or the
     // register's; it has yet to multiply B's colours, or has already.
@@ -356,20 +407,6 @@ bool IftuHead::picture(Picture& out) {
     };
 
     const bool a_shows = a.shows(planes_[0].bank);
-    if (!a_shows)
-        out.pixels.assign(std::size_t{screen.width} * screen.height, 0);
-    if ((!a_shows || a.words(bus_, planes_[0].bank, out.pixels)) && !out.pixels.empty() &&
-        (!b_shows || ((!blend || known) && b.words(bus_, planes_[1].bank, above_) && above_.size() == out.pixels.size()))) {
-        out.width = screen.width;
-        out.height = screen.height;
-        if (b_shows)
-            mix_over(above_.data(), out.pixels.data(), out.pixels.size(), !blend ? 255 : own ? -1 : static_cast<int>(all), way == kAdded);
-        else
-            for (std::uint32_t& p : out.pixels)
-                p |= 0xFF000000;
-        return true;
-    }
-
     if (a_shows) {
         if (!plane(0, shown))
             return false;
@@ -463,6 +500,15 @@ std::uint32_t IftuConverter::read(Addr offset, unsigned size) {
     return engine_.at(offset);
 }
 
+// A picture of a film, as it mostly is: nothing about it changes but the order of its bytes.
+bool IftuConverter::rearranged(Lines lines) {
+    Surface from = engine_.source(0);
+    if (lines != Lines::All || from.format != kVipPicture || from.at[0] >> 30 || !vip_memory || !engine_.as_it_is(0))
+        return false;
+    from.at[1] = vip_memory(static_cast<unsigned>(from.at[0] >> 29));
+    return rearrange(bus_, from, engine_.target(0));
+}
+
 void IftuConverter::write(Addr offset, unsigned size, std::uint32_t value) {
     if (size == 4 && offset == kStart) {
         if (value == 0)
@@ -473,8 +519,8 @@ void IftuConverter::write(Addr offset, unsigned size, std::uint32_t value) {
         // Without a scale nothing is written, and that is all: measured on a console.
         const bool nothing = !engine_.at(bank_at(0) + 0xC0) && !engine_.at(bank_at(0) + 0xC4);
         const char* why = engine_.at(kField) || (lines == Lines::All && value != 1) ? "a mode for fields that is not known"
-                          : nothing ? nullptr : engine_.convert(bus_, 0, pixels, vip_memory);
-        if (!why && !nothing) {
+                          : nothing || rearranged(lines) ? nullptr : engine_.convert(bus_, 0, pixels, vip_memory);
+        if (!why && !pixels.c[0].empty()) {
             pixels.alpha.assign(pixels.c[0].size(), static_cast<std::uint16_t>(engine_.at(kAlpha) & 0xFF));
             if (!store_surface(bus_, engine_.target(0), pixels, engine_.colours(), lines))
                 why = "a target that is not all memory, or one field by macroblocks";

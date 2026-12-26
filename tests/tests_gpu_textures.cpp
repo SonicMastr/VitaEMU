@@ -5,9 +5,11 @@
 #include <bit>
 #include <cmath>
 #include <memory>
+#include <random>
 #include <vector>
 
 #include "hw/gpu/gpu_memory.h"
+#include "hw/gpu/lanes.h"
 #include "hw/gpu/texture.h"
 #include "hw/gpu/usse.h"
 #include "test_util.h"
@@ -458,6 +460,43 @@ void gpu_texture_pvrt_second() {
     CHECK(pvrt(m, 0x82, {bit, bit, bit, bit}).pixel(1, 0) == rgba(0, 255, 0));
 }
 
+// A line of any length and of any numbers, sixteen pixels at a time and one by one
+void gpu_yuv_lines() {
+    std::mt19937 random(7);
+    for (unsigned round = 0; round < 2000; round++) {
+        FromYuv k;
+        for (unsigned c = 0; c < 3; c++) {
+            for (std::int32_t& by : k.by[c])
+                by = round % 8 == 0 ? (random() % 2 ? 2047 : -2048) : static_cast<std::int32_t>(random() % 4096) - 2048;
+            k.add[c] = (static_cast<std::int32_t>(random() % 8192) - 4096) * 256;
+        }
+        const unsigned count = 1 + random() % 70, apart = 1 + round % 2, order = round / 2 % 2;
+        // Each as long as it has to be, so that a look past the end is seen by the host's own checks
+        std::vector<std::uint8_t> luma(count), colours[2];
+        for (std::uint8_t& v : luma)
+            v = static_cast<std::uint8_t>(round % 8 == 0 ? random() % 2 * 255 : random());
+        for (std::vector<std::uint8_t>& v : colours) {
+            v.resize(std::size_t{(count + 1) / 2} * apart);
+            for (std::uint8_t& one : v)
+                one = static_cast<std::uint8_t>(round % 8 == 0 ? random() % 2 * 255 : random());
+        }
+        const std::uint8_t* const cb = apart == 2 ? colours[0].data() + order : colours[0].data();
+        const std::uint8_t* const cr = apart == 2 ? colours[0].data() + 1 - order : colours[1].data();
+        for (const bool at_once : {false, true}) {
+            std::vector<std::uint32_t> out(count + 1, 0x1234'5678);
+            allow_eights(at_once);
+            from_yuv_line(k, luma.data(), cb, cr, apart, out.data(), count);
+            for (unsigned x = 0; x < count; x++)
+                for (unsigned c = 0; c < 3; c++) {
+                    const double sum = (1.0 * k.by[c][0] * luma[x] + 1.0 * k.by[c][1] * cb[x / 2 * apart] + 1.0 * k.by[c][2] * cr[x / 2 * apart] + k.add[c]) / 512;
+                    CHECK((out[x] >> 8 * c & 255) == static_cast<std::uint32_t>(std::clamp(std::floor(sum + 0.5), 0.0, 255.0)) && out[x] >> 24 == 255);
+                }
+            CHECK(out[count] == 0x1234'5678);
+        }
+    }
+    allow_eights(true);
+}
+
 void gpu_texture_yuv() {
     Memory m;
     // Red is Y, green Cb, blue Cr; the second matrix the other way about
@@ -672,6 +711,7 @@ void register_gpu_texture_tests(std::map<std::string, std::function<void()>>& te
     tests["gpu_texture_blocks"] = gpu_texture_blocks;
     tests["gpu_texture_pvrt"] = gpu_texture_pvrt;
     tests["gpu_texture_pvrt_second"] = gpu_texture_pvrt_second;
+    tests["gpu_yuv_lines"] = gpu_yuv_lines;
     tests["gpu_texture_yuv"] = gpu_texture_yuv;
     tests["gpu_texture_copies"] = gpu_texture_copies;
     tests["gpu_texture_cubes"] = gpu_texture_cubes;

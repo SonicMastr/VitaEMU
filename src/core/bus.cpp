@@ -134,6 +134,11 @@ std::uint8_t* Bus::ram(Addr addr, std::size_t size) {
     return r && r->ram ? r->ram->bytes().data() + r->ram_offset + (addr - r->base) : nullptr;
 }
 
+std::shared_ptr<const std::uint8_t> Bus::kept_ram(Addr addr, std::size_t size) const {
+    const Region* r = find(addr, size);
+    return r && r->ram ? std::shared_ptr<const std::uint8_t>(r->ram, r->ram->bytes().data() + r->ram_offset + (addr - r->base)) : nullptr;
+}
+
 Bus::Window Bus::window(Addr addr) const {
     const Region* r = find(addr, 1);
     return r && r->ram ? Window{r->base, r->size, r->ram->bytes().data() + r->ram_offset} : Window{};

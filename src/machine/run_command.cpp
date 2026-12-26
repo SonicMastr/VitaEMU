@@ -459,8 +459,12 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
                 }
             }
             take_input();
-            if (request.show && !leaving && (!request.picture_wanted || request.picture_wanted()) && on->picture(shown))
-                request.show(shown);
+            if (request.show && !leaving && (!request.picture_wanted || request.picture_wanted())) {
+                if (Glance it; request.show_later && on->glance(it))
+                    request.show_later(std::move(it));
+                else if (on->picture(shown))
+                    request.show(shown);
+            }
         };
         if (request.time_limit)
             on->scheduler.schedule(*request.time_limit - std::min(before, *request.time_limit), [&] {

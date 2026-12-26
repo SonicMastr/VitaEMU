@@ -16,6 +16,7 @@
 #include "firmware/keys_page.h"
 #include "hw/board/card_auth.h"
 #include "hw/board/microphone.h"
+#include "hw/display/iftu.h"
 #include "hw/display/picture.h"
 #include "hw/syscon/ernie_board.h"
 #include "host/usb/mtp_link.h"
@@ -65,6 +66,9 @@ struct RunRequest {
     // the run to end.
     std::function<bool()> picture_wanted;
     std::function<void(const Picture&)> show;
+    // If it is there, it gets what can be drawn without the machine in place of `show`, and may do so
+    // on another thread while the run goes on.
+    std::function<void(Glance)> show_later;
     std::function<bool()> quit;
     // The machine's clock, told with each picture and each second: it may wait, to hold the
     // machine to the PC's clock (machine/pace.h). What the run does stays the same.

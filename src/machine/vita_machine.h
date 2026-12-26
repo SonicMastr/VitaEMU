@@ -189,7 +189,9 @@ public:
 
     // What the panel shows: see keep_pictures_from. False: it is off, or nothing is sent to it.
     bool picture(Picture& out);
-    // From this time on the two above give the last picture that was sent, as it was then. Before,
+    // The same, to be drawn later and wherever the caller likes. False: it is for picture() to say.
+    bool glance(Glance& out) const;
+    // From this time on the two pictures above give the last picture that was sent, as it was then. Before,
     // they give what its memory holds now: between two pictures the firmware may be drawing there.
     Picoseconds keep_pictures_from = std::numeric_limits<Picoseconds>::max();
     std::function<void(Picoseconds from, ByteSpan samples)> on_sound;  // AudioPath::on_sound

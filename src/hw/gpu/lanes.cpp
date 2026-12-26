@@ -132,6 +132,43 @@ VITAEMU_AVX2 void middles_eights(unsigned first, float* out) {
     _mm256_zeroupper();
 }
 
+// Sixteen at a time
+VITAEMU_AVX2 void yuv_eights(const FromYuv& k, const std::uint8_t* luma, const std::uint8_t* cb, const std::uint8_t* cr, unsigned apart, std::uint32_t* out, std::size_t count) {
+    const __m256i none = _mm256_setzero_si256(), most = _mm256_set1_epi16(255), opaque = _mm256_set1_epi16(static_cast<short>(0xFF00));
+    __m256i bright_blue[3], red[3], add[3];
+    for (unsigned c = 0; c < 3; c++) {
+        bright_blue[c] = _mm256_set1_epi32((k.by[c][0] & 0xFFFF) | k.by[c][1] << 16);
+        red[c] = _mm256_set1_epi32(k.by[c][2] & 0xFFFF);
+        add[c] = _mm256_set1_epi32(k.add[c] + 256);
+    }
+    const auto twice = [](__m128i v) VITAEMU_AVX2 { return _mm256_set_m128i(_mm_unpackhi_epi16(v, v), _mm_unpacklo_epi16(v, v)); };
+    for (std::size_t n = 0; n < count; n += 16) {
+        const __m256i y = _mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(luma + n)));
+        __m256i u, v;
+        if (apart == 2) {
+            const __m128i both = _mm_loadu_si128(reinterpret_cast<const __m128i*>(std::min(cb, cr) + n));
+            const __m256i first = twice(_mm_and_si128(both, _mm_set1_epi16(255))), second = twice(_mm_srli_epi16(both, 8));
+            u = cb < cr ? first : second, v = cb < cr ? second : first;
+        } else {
+            u = twice(_mm_cvtepu8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(cb + n / 2))));
+            v = twice(_mm_cvtepu8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(cr + n / 2))));
+        }
+        const __m256i yu[2] = {_mm256_unpacklo_epi16(y, u), _mm256_unpackhi_epi16(y, u)}, v0[2] = {_mm256_unpacklo_epi16(v, none), _mm256_unpackhi_epi16(v, none)};
+        __m256i colour[3];
+        for (unsigned c = 0; c < 3; c++) {
+            const auto half = [&](unsigned h) VITAEMU_AVX2 {
+                return _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(_mm256_madd_epi16(yu[h], bright_blue[c]), _mm256_madd_epi16(v0[h], red[c])), add[c]), 9);
+            };
+            colour[c] = _mm256_max_epi16(_mm256_min_epi16(_mm256_packs_epi32(half(0), half(1)), most), none);
+        }
+        const __m256i low = _mm256_or_si256(colour[0], _mm256_slli_epi16(colour[1], 8)), high = _mm256_or_si256(colour[2], opaque);
+        const __m256i a = _mm256_unpacklo_epi16(low, high), b = _mm256_unpackhi_epi16(low, high);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + n), _mm256_permute2x128_si256(a, b, 0x20));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + n + 8), _mm256_permute2x128_si256(a, b, 0x31));
+    }
+    _mm256_zeroupper();
+}
+
 VITAEMU_AVX2 void mix_eights(const std::uint32_t* above, std::uint32_t* under, std::size_t count, int alpha, bool added) {
     const __m256i byte = _mm256_set1_epi32(255), full = _mm256_set1_epi32(static_cast<int>(0xFF00'0000)), most = _mm256_set1_epi32(1023), all = _mm256_set1_epi32(alpha);
     const auto wide = [&](__m256i w, int at) VITAEMU_AVX2 {
@@ -381,6 +418,21 @@ void divide(float* v, const Divisors& by, unsigned lanes) {
             v[n] = shortened(v[n] * by.plain[n]);
         else
             v[n] = std::bit_cast<float>(((bits ^ std::bit_cast<std::uint32_t>(by.plain[n])) & 0x8000'0000) | static_cast<std::uint32_t>(up) << 23 | rest << 8);
+    }
+}
+
+void from_yuv_line(const FromYuv& k, const std::uint8_t* luma, const std::uint8_t* cb, const std::uint8_t* cr, unsigned apart, std::uint32_t* out, std::size_t count) {
+    std::size_t n = 0;
+#if VITAEMU_EIGHTS
+    if (eights())
+        yuv_eights(k, luma, cb, cr, apart, out, n = count / 16 * 16);
+#endif
+    for (; n < count; n++) {
+        const std::int32_t y = luma[n], u = cb[n / 2 * apart], v = cr[n / 2 * apart];
+        std::uint32_t pixel = 0xFF00'0000;
+        for (unsigned c = 0; c < 3; c++)
+            pixel |= static_cast<std::uint32_t>(std::clamp((y * k.by[c][0] + u * k.by[c][1] + v * k.by[c][2] + k.add[c] + 256) >> 9, 0, 255)) << (8 * c);
+        out[n] = pixel;
     }
 }
 

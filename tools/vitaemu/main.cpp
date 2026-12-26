@@ -552,6 +552,7 @@ int run(const Options& options) {
         window = std::make_unique<Window>();
         request.picture_wanted = [&window] { return window->wants_more(); };
         request.show = [&window](const Picture& picture) { window->show(picture); };
+        request.show_later = [&window](Glance picture) { window->show_later(std::move(picture)); };
         if (!request.measure)
             request.pace = [pace = Pace()](Picoseconds time) mutable {
                 std::this_thread::sleep_for(pace.wait(time, std::chrono::steady_clock::now().time_since_epoch()));

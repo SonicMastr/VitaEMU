@@ -712,6 +712,8 @@ bool VitaMachine::hdmi_picture(Picture& out) {
 
 bool VitaMachine::picture(Picture& out) { return oled_->shown() && dsi_[0]->running() && shown_by(0, out); }
 
+bool VitaMachine::glance(Glance& out) const { return oled_->shown() && dsi_[0]->running() && sent_[0].pixels.empty() && iftu_[0]->glance(out); }
+
 bool VitaMachine::shown_by(unsigned head, Picture& out) {
     if (sent_[head].pixels.empty())
         return iftu_[head]->picture(out);

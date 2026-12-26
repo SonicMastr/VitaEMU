@@ -69,6 +69,8 @@ public:
     // The bytes themselves, for what reads or writes too much to copy it; nullptr if the
     // range is not RAM within one mapping.
     std::uint8_t* ram(Addr addr, std::size_t size);
+    // The same to look at, for as long as the caller keeps it, even once this bus is gone.
+    std::shared_ptr<const std::uint8_t> kept_ram(Addr addr, std::size_t size) const;
 
     // The whole RAM mapping that an address is in, for a processor that fetches from it:
     // asking for every instruction takes longer than running it. Empty if it is not RAM.

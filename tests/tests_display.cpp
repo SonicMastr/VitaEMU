@@ -1,7 +1,9 @@
 // The way of a picture to the panel: docs/hardware/display.md.
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "common/png.h"
@@ -19,8 +21,8 @@ constexpr Addr kRam = 0x4000'0000;
 struct Screen {
     Bus bus;
     Diagnostics diag;
-    std::shared_ptr<Ram> ram = std::make_shared<Ram>(0x20000);
-    Screen() { bus.map_ram(kRam, ram, 0, 0x20000, "ram"); }
+    std::shared_ptr<Ram> ram;
+    explicit Screen(std::size_t size = 0x20000) : ram(std::make_shared<Ram>(size)) { bus.map_ram(kRam, ram, 0, size, "ram"); }
     std::uint32_t word(Addr at) {
         std::uint32_t v = 0;
         CHECK(bus.read(at, 4, v));
@@ -140,6 +142,62 @@ void picture_from_the_vip() {
     engine.write(0, 4, 1);
     CHECK(!s.diag.stopped() && asked == 1);
     CHECK(s.word(kRam + 0x1'E000) == 0x0302'0100 && s.word(kRam + 0x1'E400) == 0x8101'8000);
+}
+
+// The converter has a short way for a film's pictures, whose bytes only change places. What comes
+// out is what went in, as the readers of both formats see it, and nothing else is touched.
+void picture_rearranged() {
+    constexpr std::uint32_t kSize = 0x4'0000, kLuma = 0x3'0000, kColour = 0x3'8000, kY = kRam + kLuma, kC = kRam + kColour;
+    for (const unsigned width : {16u, 32u, 48u})
+        for (const unsigned height : {2u, 13u, 14u, 16u, 30u, 32u})
+            for (const unsigned padding : {0u, 24u})
+                for (const std::uint32_t filter : {0u, 1u}) {
+                    Screen s(kSize);
+                    std::uint32_t v = width * height;
+                    for (Addr at = kRam; at < kRam + kSize; at += 4)
+                        s.bus.write(at, 4, v = v * 1664525 + 1013904223);
+                    const Surface from{kVipPicture, width, height, {5 << 15, kRam}, 0, 0}, to{0x10000, width, height, {kY, kC}, padding, 2 * padding};
+                    Planes before, after;
+                    CHECK(load_surface(s.bus, from, before));
+                    const Bytes all(s.ram->bytes().begin(), s.ram->bytes().end());
+                    IftuConverter engine(s.bus, s.diag);
+                    engine.vip_memory = [](unsigned) { return kRam; };
+                    const std::pair<Addr, std::uint32_t> words[] = {{0x180, filter}, {0x200, 5 << 15}, {0x240, kVipPicture}, {0x244, width}, {0x248, height},
+                        {0x280, kY}, {0x284, kC}, {0x2A0, 0x10000}, {0x2A4, width}, {0x2A8, height}, {0x2B4, padding}, {0x2B8, 2 * padding}, {0x2C0, 0x10000}, {0x2C4, 0x10000}};
+                    for (const auto& [offset, value] : words)
+                        engine.write(offset, 4, value);
+                    engine.write(0, 4, 1);
+                    CHECK(!s.diag.stopped() && load_surface(s.bus, to, after));
+                    CHECK(before.c[0] == after.c[0] && before.c[1] == after.c[1] && before.c[2] == after.c[2]);
+                    // The rest of memory stays as it was, the ends of the lines too.
+                    std::size_t same = 0;
+                    for (std::size_t at = 0; at < all.size(); at++) {
+                        const std::size_t y = at - kLuma, c = at - kColour;
+                        const bool given = at >= kColour ? c / (width + 2 * padding) < height / 2 && c % (width + 2 * padding) < width
+                                                         : at >= kLuma && y / (width + padding) < height && y % (width + padding) < width;
+                        CHECK(given || s.ram->bytes()[at] == all[at]);
+                        same += !given;
+                    }
+                    CHECK(same == all.size() - width * height - std::size_t{width} * (height / 2));
+                }
+    // It says no, and writes nothing, where there is more to do or where it cannot.
+    Screen s(kSize);
+    const Surface from{kVipPicture, 16, 16, {0, kRam}, 0, 0}, to{0x10000, 16, 16, {kY, kC}, 0, 0};
+    s.bus.write(kRam, 4, 0x01020304);
+    const Bytes all(s.ram->bytes().begin(), s.ram->bytes().end());
+    const auto refuses = [&](Surface a, Surface b) { return !rearrange(s.bus, a, b) && std::ranges::equal(s.ram->bytes(), all); };
+    Surface other = to;
+    other.format = 0x20000;
+    CHECK(refuses(from, other));
+    other = to, other.width = 32;
+    CHECK(refuses(from, other));
+    other = to, other.at[1] = kRam + kSize - 16;  // its colours do not fit in
+    CHECK(refuses(from, other));
+    other = to, other.at[0] = kRam + 0x2000;          // over the source
+    CHECK(refuses(from, other));
+    other = from, other.at[1] = kRam + 0x3'0000;      // the source does not fit in
+    CHECK(refuses(other, to));
+    CHECK(rearrange(s.bus, from, to) && s.bus.ram(kY, 8)[4] == 1);
 }
 
 // One bank of a plane: a source of 32 bits a pixel on a target of the same size.
@@ -299,6 +357,45 @@ void iftu_quick_planes() {
                         CHECK(pictures[0].pixels == pictures[1].pixels);
                     }
     allow_eights(true);
+}
+
+// What is to be drawn later is drawn from the memory as it is then, on another thread and even
+// when the bus is gone.
+void iftu_glance() {
+    Glance it;
+    std::weak_ptr<Ram> ram;
+    {
+        Screen s;
+        IftuHead head(0, s.bus, s.diag);
+        set_ones(head);
+        CHECK(!head.glance(it));  // it is off
+        set_bank(head, 0x200, kRam, 2, 1);
+        set_bank(head, 0x1200, kRam + 0x100, 2, 1);
+        head.write(0x2000, 4, 1);
+        head.write(0x2004, 4, 1);
+        head.write(0x2020, 4, 2);
+        head.write(0x10A0, 4, 1);
+        s.bus.write(kRam, 4, 0xFF00'00FF);
+        CHECK(head.glance(it));
+        s.bus.write(kRam + 4, 4, 0xFF00'FF00);
+        s.bus.write(kRam + 0x100, 4, 0xFF56'3412);
+        Picture now;
+        CHECK(head.picture(now) && (now.pixels == std::vector<std::uint32_t>{0xFF56'3412, 0xFF00'FF00}));
+        // Anything that has to be converted, or that is not known, is for picture().
+        Glance none;
+        head.write(0x2C0, 4, 0x8000);
+        CHECK(!head.glance(none) && !s.diag.stopped());
+        head.write(0x2C0, 4, 0x10000);
+        head.write(0x2020, 4, 1);
+        CHECK(!head.glance(none) && !s.diag.stopped());
+        ram = s.ram;
+    }
+    CHECK(!ram.expired());
+    Picture later;
+    std::thread([&] { it.draw(later); }).join();
+    CHECK(later.width == 2 && later.height == 1 && (later.pixels == std::vector<std::uint32_t>{0xFF56'3412, 0xFF00'FF00}));
+    it = {};
+    CHECK(ram.expired());
 }
 
 // One picture over another: every alpha and value, eight at a time and one by one
@@ -879,6 +976,8 @@ void register_display_tests(std::map<std::string, std::function<void()>>& tests)
     tests["iftu_matrices"] = iftu_matrices;
     tests["iftu_kinds"] = iftu_kinds;
     tests["iftu_fields"] = iftu_fields;
+    tests["picture_rearranged"] = picture_rearranged;
+    tests["iftu_glance"] = iftu_glance;
     tests["iftu_places"] = iftu_places;
     tests["iftu_colours"] = iftu_colours;
     tests["iftu_as_on_a_kit"] = iftu_as_on_a_kit;
