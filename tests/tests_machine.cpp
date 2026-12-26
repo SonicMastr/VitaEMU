@@ -18,6 +18,7 @@
 #include "firmware/keys_page.h"
 #include "boot/loader_image.h"
 #include "machine/cmep_machine.h"
+#include "../tools/vitaemu/gamepads.h"
 #include "../tools/vitaemu/mouse_fingers.h"
 #include "machine/input_script.h"
 #include "machine/plugs.h"
@@ -4631,6 +4632,85 @@ void mouse_is_fingers() {
     CHECK(!c.back[0].down && !c.back[1].down);
 }
 
+// A controller beside the keys: its buttons join theirs, and a stick that is not at rest goes before them.
+void gamepad_joins_keys() {
+    using gamepads::Pad;
+    Controls keys;
+    keys.buttons = button::cross;
+    keys.sticks = {0, 0x80, 0x80, 255};
+    keys.back[1] = {true, 5, 200};
+    CHECK(gamepads::with(keys, {}) == keys);
+    Pad pad;
+    pad.buttons = button::l;
+    pad.sticks = {3000, -2000, 32767, 0};  // the left one is only worn
+    pad.back[0] = {true, 700, 300};
+    const Controls both = gamepads::with(keys, pad);
+    CHECK(both.buttons == (button::cross | button::l) && both.sticks == (std::array<std::uint8_t, 4>{0, 0x80, 255, 0x80}));
+    CHECK(both.back[0] == pad.back[0] && both.back[1] == keys.back[1]);
+    const auto left = [](int x, int y) {
+        Pad p;
+        p.sticks = {x, y, 0, 0};
+        const Controls c = gamepads::with({}, p);
+        CHECK(c.sticks[2] == 0x80 && c.sticks[3] == 0x80);
+        return std::array<int, 2>{c.sticks[0], c.sticks[1]};
+    };
+    CHECK(left(-32767, 0) == (std::array{0, 0x80}) && left(0, 32767) == (std::array{0x80, 255}) && left(32767, 32767) == (std::array{255, 255}));
+    CHECK(left(4000, 0) == (std::array{0x80, 0x80}) && left(4500, 0)[0] > 0x80 && left(4500, 0)[0] < 0x84);  // it begins gently
+    CHECK(left(-18432, 0)[0] == 64 && left(18432, 0)[0] == 191);
+}
+
+void gamepad_xbox() {
+    using gamepads::xbox;
+    CHECK(xbox(0, 0, 0, {}) == gamepads::Pad{} && xbox(0x1000, 0, 0, {}).buttons == button::cross && xbox(0x8001, 0, 0, {}).buttons == (button::triangle | button::up));
+    CHECK(xbox(0x2130, 0, 0, {}).buttons == (button::circle | button::l | button::start | button::select));
+    CHECK(xbox(0, 255, 63, {}).buttons == button::l && xbox(0, 0, 64, {}).buttons == button::r);
+    CHECK(xbox(0x0400, 0, 0, {}).buttons == button::ps && xbox(0x00C0, 0, 0, {}).buttons == button::ps && xbox(0x0040, 0, 0, {}).buttons == 0);
+    CHECK(xbox(0, 0, 0, {-32768, 32767, 100, -32768}).sticks == (std::array{-32767, -32767, 100, 32767}));
+}
+
+void gamepad_sony() {
+    using gamepads::sony;
+    constexpr std::uint16_t kFour = 0x09CC, kSense = 0x0CE6;
+    // The parts of a report, at the places where each kind has them.
+    const auto report = [](std::size_t size, std::uint8_t id, std::size_t sticks, std::size_t buttons, std::size_t touch) {
+        std::vector<std::uint8_t> r(size);
+        r[0] = id;
+        r[sticks] = 0, r[sticks + 1] = 255, r[sticks + 2] = 128, r[sticks + 3] = 127;
+        r[buttons] = 0x20 | 3, r[buttons + 1] = 0x22, r[buttons + 2] = 0xF9;  // cross, right and down; R1, options; PS beside a counter
+        if (touch) {
+            const std::uint8_t fingers[] = {0x05, 0x34, 0x12, 0x00, 0x86, 1, 1, 1};  // x 0x234, y 1; the second is up
+            std::copy(std::begin(fingers), std::end(fingers), r.begin() + static_cast<std::ptrdiff_t>(touch));
+        }
+        return r;
+    };
+    const auto read = [](std::uint16_t product, const std::vector<std::uint8_t>& r) {
+        const auto pad = sony(product, r);
+        CHECK(pad && pad->buttons == (button::cross | button::right | button::down | button::r | button::start | button::ps));
+        CHECK(pad->sticks[0] == -32767 && pad->sticks[1] == 32767 && std::abs(pad->sticks[2]) < 200 && std::abs(pad->sticks[3]) < 200);
+        return *pad;
+    };
+    for (const auto& [product, r] : {std::pair{kFour, report(64, 0x01, 1, 5, 35)}, {kFour, report(547, 0x11, 3, 7, 37)}, {kSense, report(64, 0x01, 1, 8, 33)}, {kSense, report(78, 0x31, 2, 9, 34)}}) {
+        const auto pad = read(product, r);
+        CHECK(pad.back[0] == (Controls::Finger{true, 0x234, Controls::kBackTop}) && !pad.back[1].down);
+    }
+    // By Bluetooth they begin with a short one, as long as it is and as Windows fills it up.
+    for (const auto& [product, size] : {std::pair{kFour, 10u}, {kFour, 547u}, {kSense, 10u}, {kSense, 78u}})
+        CHECK(!read(product, report(size, 0x01, 1, 5, 0)).back[0].down);
+    // The touch pad's far corner is the back pad's.
+    auto far = report(64, 0x01, 1, 8, 33);
+    far[34] = 0x7F, far[35] = 0x77, far[36] = 0x43;  // 1919, 1079
+    CHECK(sony(kSense, far)->back[0] == (Controls::Finger{true, 1919, Controls::kBackBottom}));
+    // Eight ways and none
+    auto way = report(64, 0x01, 1, 5, 35);
+    way[6] = way[7] = 0;
+    const std::uint32_t ways[] = {button::up, button::up | button::right, button::right, button::right | button::down, button::down, button::down | button::left, button::left, button::left | button::up, 0};
+    for (unsigned n = 0; n < 9; n++) {
+        way[5] = static_cast<std::uint8_t>(n);
+        CHECK(sony(kFour, way)->buttons == ways[n]);
+    }
+    CHECK(!sony(0x0268, way) && !sony(kFour, {}) && !sony(kFour, std::vector<std::uint8_t>{1, 2, 3}) && !sony(kFour, report(78, 0x31, 2, 9, 34)) && !sony(kSense, std::vector<std::uint8_t>(20, 0x31)));
+}
+
 // The USB cable or the network's adapter, by an input script and by the keys.
 void connector_takes_one_plug() {
     CHECK(Plugs(false, true).network_at_first());
@@ -5312,6 +5392,9 @@ void register_machine_tests(std::map<std::string, std::function<void()>>& tests)
     tests["input_script_reads"] = input_script_reads;
     tests["input_script_fingers"] = input_script_fingers;
     tests["mouse_is_fingers"] = mouse_is_fingers;
+    tests["gamepad_joins_keys"] = gamepad_joins_keys;
+    tests["gamepad_xbox"] = gamepad_xbox;
+    tests["gamepad_sony"] = gamepad_sony;
     tests["pace_follows_the_clock"] = pace_follows_the_clock;
     tests["run_command_tells_its_time"] = run_command_tells_its_time;
     tests["connector_takes_one_plug"] = connector_takes_one_plug;

@@ -258,6 +258,10 @@ reported as information ("stopped beyond what this build models"). Anything else
   How the console is held: drag with the right button to tilt it (right lowers the right edge,
   up raises the top one; 0.25 degree a picture point), the wheel turns it (5 degrees a step), `R`
   lays it flat again, `T` stands it upright and back, `G` held shakes it.
+  A game controller works beside the keys while the window is in front: those Windows knows as Xbox controllers, and the DUALSHOCK 4
+  and the DualSense, whose touch pad is the pad on the back. Both triggers are L and R too; the middle button is the PS button, as
+  are both sticks pressed together on an Xbox controller. This was written from the controllers' descriptions and has not been
+  tried with a real one. `F11`, or Alt and Enter, fills the screen; again, or Esc, goes back.
 - `--input <file>` does the same from a file, at the same moments every time. One action a
   line: a time in milliseconds of the machine's clock, then `press`, `release` or `push`
   (a tenth of a second) and a button's name; `touch` or `tap` and a place in the 960 x 544

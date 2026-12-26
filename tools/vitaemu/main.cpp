@@ -95,7 +95,7 @@ void usage(std::FILE* to) {
         "       Enter start, Backspace select, H the PS button, P power, + and - volume; WASD and\n"
         "       IJKL the sticks; U puts the USB cable in and out, N the network's adapter. The mouse\n"
         "       is a finger on the front, or with Shift on the back; Ctrl makes a second one, opposite,\n"
-        "       to zoom.\n"
+        "       to zoom. A game controller works too. F11, or Alt and Enter, fills the screen.\n"
         "--input presses buttons and touches the screen as a file says, one action a line:\n"
         "       <milliseconds> press|release|push <button>, touch|tap <x> <y>, lift, all three with\n"
         "       back or finger <n> behind for another finger, or\n"

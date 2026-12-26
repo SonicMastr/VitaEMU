@@ -16,6 +16,7 @@
 #include <windows.h>
 #include <timeapi.h>
 
+#include "gamepads.h"
 #include "motion_keys.h"
 #include "mouse_fingers.h"
 
@@ -37,6 +38,61 @@ constexpr struct {
     unsigned axis;
     std::uint8_t value;
 } kSticks[] = {{'A', 0, 0}, {'D', 0, 255}, {'W', 1, 0}, {'S', 1, 255}, {'J', 2, 0}, {'L', 2, 255}, {'I', 3, 0}, {'K', 3, 255}};
+
+// Windows' own library for controllers of the Xbox kind, if it is there.
+class XInput {
+public:
+    XInput() {
+        for (const char* name : {"xinput1_4.dll", "xinput9_1_0.dll"})
+            if (const HMODULE library = LoadLibraryExA(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+                // Number 100 tells of the middle button too; only the newer library has it.
+                FARPROC get = GetProcAddress(library, reinterpret_cast<const char*>(100));
+                if (!get)
+                    get = GetProcAddress(library, "XInputGetState");
+                get_ = reinterpret_cast<Get*>(get);
+                return;
+            }
+    }
+    // The first one there is. Places where none is take long to ask, so that is done every two seconds.
+    std::optional<gamepads::Pad> look() {
+        if (!get_)
+            return std::nullopt;
+        if (place_ < kPlaces) {
+            if (const auto pad = ask(place_))
+                return pad;
+            place_ = kPlaces;
+        }
+        if (Clock::now() < next_)
+            return std::nullopt;
+        next_ = Clock::now() + std::chrono::seconds(2);
+        for (unsigned n = 0; n < kPlaces; n++)
+            if (const auto pad = ask(n)) {
+                place_ = n;
+                return pad;
+            }
+        return std::nullopt;
+    }
+
+private:
+    static constexpr unsigned kPlaces = 4;
+    struct Held {
+        DWORD count;
+        WORD buttons;
+        BYTE left_trigger, right_trigger;
+        std::array<std::int16_t, 4> sticks;
+        DWORD more;
+    };
+    using Get = DWORD WINAPI(DWORD place, Held* held);
+    std::optional<gamepads::Pad> ask(unsigned place) const {
+        Held held{};
+        if (get_(place, &held) != ERROR_SUCCESS)
+            return std::nullopt;
+        return gamepads::xbox(held.buttons, held.left_trigger, held.right_trigger, held.sticks);
+    }
+    Get* get_ = nullptr;
+    unsigned place_ = kPlaces;
+    Clock::time_point next_{};
+};
 }  // namespace
 
 struct Window::State {
@@ -57,6 +113,10 @@ struct Window::State {
     MouseFingers mouse;            // the left button's
     unsigned mouse_x = 0, mouse_y = 0;
     int wheeled = 0;               // of the wheel, what has not made a step yet
+    std::optional<gamepads::Pad> xbox, sony;  // what the controllers hold, while the window is in front
+    HANDLE sony_device = nullptr;
+    XInput xinput;                 // for the window's thread, as the next one is
+    std::optional<WINDOWPLACEMENT> small_place;  // where the window goes back to, while it fills the screen
 
     void draw_all() {
         vitaemu::Picture picture;
@@ -113,7 +173,56 @@ struct Window::State {
                 controls.buttons = down ? controls.buttons | k.button : controls.buttons & ~k.button;
         for (const auto& s : kSticks)
             if (s.key == code)
-                controls.sticks[s.axis] = down ? s.value : std::uint8_t{0x80};
+                controls.sticks[s.axis] = down ? s.value : controls.sticks[s.axis] == s.value ? std::uint8_t{0x80} : controls.sticks[s.axis];
+    }
+    void look_at_xbox(HWND of) {
+        const auto pad = GetForegroundWindow() == of ? xinput.look() : std::nullopt;
+        const std::lock_guard hold(lock);
+        xbox = pad;
+    }
+    // Something from a controller that is not Windows' own kind. It comes only while the window is in front.
+    void look_at_sony(HRAWINPUT input) {
+        UINT size = 0;
+        GetRawInputData(input, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER));
+        std::vector<std::uint64_t> room((size + 7) / 8);
+        if (size < sizeof(RAWINPUTHEADER) || GetRawInputData(input, RID_INPUT, room.data(), &size, sizeof(RAWINPUTHEADER)) != size)
+            return;
+        const RAWINPUT& in = *reinterpret_cast<const RAWINPUT*>(room.data());
+        RID_DEVICE_INFO device{};
+        device.cbSize = sizeof device;
+        UINT length = sizeof device;
+        if (in.header.dwType != RIM_TYPEHID || GetRawInputDeviceInfoA(in.header.hDevice, RIDI_DEVICEINFO, &device, &length) == UINT(-1) ||
+            device.hid.dwVendorId != gamepads::kSony)
+            return;
+        for (DWORD n = 0; n < in.data.hid.dwCount; n++) {
+            const std::span report(in.data.hid.bRawData + std::size_t{n} * in.data.hid.dwSizeHid, in.data.hid.dwSizeHid);
+            if (const auto pad = gamepads::sony(static_cast<std::uint16_t>(device.hid.dwProductId), report)) {
+                const std::lock_guard hold(lock);
+                sony = pad;
+                sony_device = in.header.hDevice;
+            }
+        }
+    }
+    // F11 or Alt and Enter: the whole screen, and back.
+    void whole_screen(HWND of) {
+        const LONG_PTR style = GetWindowLongPtrA(of, GWL_STYLE);
+        if (small_place) {
+            SetWindowLongPtrA(of, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+            SetWindowPlacement(of, &*small_place);
+            SetWindowPos(of, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            small_place.reset();
+            return;
+        }
+        WINDOWPLACEMENT now{};
+        now.length = sizeof now;
+        MONITORINFO screen{};
+        screen.cbSize = sizeof screen;
+        if (!GetWindowPlacement(of, &now) || !GetMonitorInfoA(MonitorFromWindow(of, MONITOR_DEFAULTTONEAREST), &screen))
+            return;
+        small_place = now;
+        const RECT& all = screen.rcMonitor;
+        SetWindowLongPtrA(of, GWL_STYLE, style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+        SetWindowPos(of, HWND_TOP, all.left, all.top, all.right - all.left, all.bottom - all.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
     // The picture's place in the window: as large as it fits, in its own proportions.
     RECT place(const RECT& area) const {
@@ -173,6 +282,8 @@ struct Window::State {
             controls.network_adapter = adapter;
             controls.motion = motion;
             dragged.reset();
+            xbox.reset();
+            sony.reset();
         }
         mouse.lift(controls);
     }
@@ -213,7 +324,33 @@ struct Window::State {
             return 0;
         }
         case WM_ERASEBKGND: return 1;
+        case WM_SYSKEYDOWN:
+            if (self && w == VK_RETURN && !(l & 1 << 30)) {
+                self->whole_screen(window);
+                return 0;
+            }
+            return DefWindowProcA(window, message, w, l);
+        case WM_TIMER:
+            if (self)
+                self->look_at_xbox(window);
+            return 0;
+        case WM_INPUT:
+            if (self)
+                self->look_at_sony(reinterpret_cast<HRAWINPUT>(l));
+            return DefWindowProcA(window, message, w, l);  // which frees it
+        case WM_INPUT_DEVICE_CHANGE:
+            if (self && w == GIDC_REMOVAL) {
+                const std::lock_guard hold(self->lock);
+                if (reinterpret_cast<HANDLE>(l) == self->sony_device)
+                    self->sony.reset();
+            }
+            return 0;
         case WM_KEYDOWN:
+            if (self && !(l & 1 << 30) && (w == VK_F11 || (w == VK_ESCAPE && self->small_place))) {
+                self->whole_screen(window);
+                return 0;
+            }
+            [[fallthrough]];
         case WM_KEYUP:
             if (self) {
                 self->key(static_cast<int>(w), message == WM_KEYDOWN, l & 1 << 30);
@@ -289,6 +426,9 @@ Window::Window() : state_(std::make_unique<State>()) {
         if (s->window) {
             SetWindowLongPtrA(s->window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
             ShowWindow(s->window, SW_SHOWNORMAL);
+            SetTimer(s->window, 1, 10, nullptr);
+            const RAWINPUTDEVICE pads{1, 5, RIDEV_DEVNOTIFY, s->window};  // HID's generic desktop, game pads
+            RegisterRawInputDevices(&pads, 1, sizeof pads);
         }
         opened.set_value(s->window != nullptr);
         MSG message;
@@ -339,7 +479,11 @@ void Window::show_later(vitaemu::Glance picture) {
 
 vitaemu::Controls Window::controls() const {
     const std::lock_guard hold(state_->lock);
-    return state_->controls;
+    vitaemu::Controls all = state_->controls;
+    for (const auto& pad : {state_->xbox, state_->sony})
+        if (pad)
+            all = gamepads::with(all, *pad);
+    return all;
 }
 bool Window::wants_more() const {
     const std::lock_guard hold(state_->lock);
