@@ -549,6 +549,9 @@ void folder_host_repeatable() {
             c.event(code, {7, 3});
             all.insert(all.end(), c.sent.begin(), c.sent.end());
         }
+        for (Sent& s : all)
+            if (s.code == 0x9533)
+                std::fill_n(s.data->begin() + 8, 8, std::uint8_t{0});  // what is free on this PC, which others change meanwhile
         return all;
     };
     const std::vector<Sent> first = talk();
