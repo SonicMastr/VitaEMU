@@ -256,6 +256,7 @@ public:
     //
     // A sev ends the slice and sets the event register of every core at once. A core
     // asleep at a wfe goes on from its own time or that of the sev, whichever is later.
+    // With all others asleep, and none at a wfe, the slice goes on: nobody has to look.
     // What a core invalidates for all of them (ArmCore::on_shared_maintenance) is
     // dropped on the others at once.
     //
@@ -343,7 +344,9 @@ private:
     void map_msif();
     void map_psp();
     void on_psp_words();  // pervasive's words for the PSP's core
+    void on_sev(unsigned sender);
     void deliver_event();
+    bool stays_close() const;
     Picoseconds elapsed(unsigned processor, std::uint64_t count, std::uint64_t& cmep_remainder) const;
     RunResult run_slice(unsigned processor, std::uint64_t count, std::uint64_t most);
     void advance_clock();
@@ -395,7 +398,9 @@ private:
     Picoseconds venezia_instruction_ = 0, venezia_since_ = 0;  // the same; since when
     std::uint64_t venezia_count_ = 0;     // how many of them had passed by then
     std::uint64_t venezia_count(Picoseconds at) const { return venezia_count_ + (venezia_instruction_ && at > venezia_since_ ? (at - venezia_since_) / venezia_instruction_ : 0); }
-    Picoseconds close_until_ = 0;         // the ARM cores stay close to each other until then
+    // Instructions that an ARM core still has to run after an event before it counts as having looked
+    // what the event was about. Until all have, they stay close to each other.
+    std::array<std::uint64_t, 4> unlooked_{};
     Picoseconds arm_clock_, arm_instruction_;  // these change with the clock the guest selects
     std::unique_ptr<Kermit> kermit_;
     bool psp_started_ = false;            // its core has been let go at least once

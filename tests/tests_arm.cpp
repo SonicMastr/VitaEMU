@@ -1188,6 +1188,13 @@ void arm_sev_reported() {
     r = rig.core.run(3);
     CHECK(r.cycles == 3 && told == 1 && rig.core.reg(0) == 2 && rig.core.instructions() == 4);
 
+    // The host may say that nobody has to be told before the core goes on.
+    Rig on;
+    on.load(0, {kSev, add_imm(0, 0, 1), add_imm(0, 0, 1), b(0xC, 0xC)});
+    on.core.on_sev = [&] { on.core.sev_ends_nothing(); };
+    r = on.core.run(3);
+    CHECK(r.cycles == 3 && r.reason == StopReason::Budget && on.core.reg(0) == 2);
+
     // A core's own sev sets its own register; nobody has to be listening.
     Rig own;
     own.load(0, {

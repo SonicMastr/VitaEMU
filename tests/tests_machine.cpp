@@ -3788,6 +3788,64 @@ void vita_machine_close_turns() {
     CHECK(instructions > 4 * 200 * 5 * 11 && turns <= 4 * 200 * 5);
 }
 
+// They last until every core that is awake has run the few instructions it takes to look, and not
+// longer.
+void vita_machine_looked() {
+    VitaMachine m(small());
+    arm::Prog p = per_core_prologue();
+    p.op(arm::mov_imm(2, 200));
+    const std::uint32_t again = p.here();
+    p.op(arm::cmp_imm(12, 0));
+    const std::uint32_t to_rest = p.here();
+    p.op(0);  // bne rest
+    p.op(arm::kSev);  // only core 0's
+    p.words[to_rest / 4] = arm::branch(arm::kNe, to_rest, p.here());
+    p.op(arm::mov_imm(3, 32));
+    const std::uint32_t inner = p.here();
+    for (int i = 0; i < 9; i++)
+        p.op(arm::kNop);
+    p.op(arm::subs_imm(3, 3, 1));
+    p.bne(inner);
+    p.op(arm::subs_imm(2, 2, 1));
+    p.bne(again);
+    p.op(arm::kWfi);
+    load_arm(m, p);
+    start_releasing_cmep(m);
+    CHECK(m.run(3'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+    std::uint64_t turns = 0, instructions = 0;
+    for (unsigned n = 0; n < 4; n++) {
+        turns += m.work().turns[1 + n];
+        instructions += m.work().instructions[1 + n];
+    }
+    // 330 instructions by 64 at a time are 5 turns and a bit, and looking takes one or two more.
+    if (instructions < 4 * 200 * 32 * 11 || turns > 6000)
+        throw TestFailure(std::to_string(turns) + " turns for " + std::to_string(instructions) + " instructions");
+}
+
+// An event that finds the other cores asleep, and none of them for an event, wakes nobody: the core
+// that sends it goes on with its turn.
+void vita_machine_event_for_nobody() {
+    VitaMachine m(small());
+    arm::Prog p = per_core_prologue();
+    p.op(arm::cmp_imm(12, 0));
+    const std::uint32_t to_sleep = p.here();
+    p.op(0);  // bne sleep
+    p.op(arm::mov_imm(2, 250));
+    const std::uint32_t again = p.here();
+    p.op(arm::kSev);
+    for (int i = 0; i < 9; i++)
+        p.op(arm::kNop);
+    p.op(arm::subs_imm(2, 2, 1));
+    p.bne(again);
+    p.words[to_sleep / 4] = arm::branch(arm::kNe, to_sleep, p.here());
+    p.op(arm::kWfi);
+    load_arm(m, p);
+    start_releasing_cmep(m);
+    CHECK(m.run(3'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+    if (m.work().instructions[1] < 250 * 12 || m.work().turns[1] > 40)
+        throw TestFailure(std::to_string(m.work().turns[1]) + " turns for " + std::to_string(m.work().instructions[1]) + " instructions");
+}
+
 // The guest's choice of clock, and its divider, from inside a slice: two clocks an instruction, and
 // 0.2 us more for a read of a device that is not one of the processor's own.
 void vita_machine_arm_clock() {
@@ -5445,6 +5503,8 @@ void register_machine_tests(std::map<std::string, std::function<void()>>& tests)
     tests["vita_machine_barrier"] = vita_machine_barrier;
     tests["vita_machine_meeting"] = vita_machine_meeting;
     tests["vita_machine_close_turns"] = vita_machine_close_turns;
+    tests["vita_machine_looked"] = vita_machine_looked;
+    tests["vita_machine_event_for_nobody"] = vita_machine_event_for_nobody;
     tests["vita_machine_woken_together"] = vita_machine_woken_together;
     tests["vita_machine_arm_clock"] = vita_machine_arm_clock;
     tests["vita_machine_deadlock_reported"] = vita_machine_deadlock_reported;

@@ -84,13 +84,14 @@ Random seeded(std::uint64_t seed) {
 constexpr std::uint32_t kHoldValue = 0x0001000F;  // the reset register with all four cores held
 constexpr unsigned kWordTimerInterrupt = 128, kLongTimerInterrupt = 136;  // of the first of each
 constexpr unsigned kMailboxInterrupt = 200;       // the Cmep's mailbox word is not 0; the next one: its second word
-// How far an ARM core may get ahead of another that is awake, and for how many instructions,
-// after an event was sent. The firmware's meeting of four cores needs it: the last to come sets
+// How far an ARM core may get ahead of another that is awake after an event was sent, until every
+// one that is awake has run kLook instructions and so has looked what it was about. The firmware's meeting of four cores needs it: the last to come sets
 // a counter back that the others wait for, and none may be back there before all have looked.
 // To look takes the others three instructions, and a turn has eight, so what counts is how far
 // one gets ahead: kClose, and up to kCloseOn more to end at a branch. The next meeting is about
-// 30 on. A turn cut inside a block costs a translation of its own.
-constexpr std::uint64_t kClose = 8, kCloseFor = 64, kCloseOn = 8;
+// 30 on. A turn cut inside a block costs a translation of its own. (kLook 4 passes
+// vita_machine_meeting too, 0 does not.)
+constexpr std::uint64_t kClose = 8, kLook = 16, kCloseOn = 8;
 // What an ARM instruction takes on average, and a read of a device besides, once the guest has
 // chosen its clock. Measured on a dev kit (docs/hardware/cortex-a9.md, "How long things take").
 constexpr unsigned kArmClocks = 2;
@@ -194,7 +195,7 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         cores_[n]->map_ram(armmap::video_ram, video_ram_->bytes().data(), video_ram_->bytes().size());
         cores_[n]->map_ram(armmap::venezia_ram, venezia_ram->bytes().data(), venezia_ram->bytes().size());
         cores_[n]->set_fresh(options.arm_fresh);
-        cores_[n]->on_sev = [this] { sev_ = true; };
+        cores_[n]->on_sev = [this, n] { on_sev(kArm0 + n); };
         cores_[n]->on_shared_maintenance = [this, n](const ArmMaintenance& what) {
             for (unsigned other = 0; other < cores_.size(); other++)
                 if (other != n)
@@ -943,6 +944,14 @@ std::uint64_t VitaMachine::spent(unsigned processor) {
     return is_arm(processor) ? cores_[processor - kArm0]->clocks() : instructions(processor);
 }
 
+// Whether an ARM core that is awake has not looked yet what the last event was about.
+bool VitaMachine::stays_close() const {
+    for (unsigned p = kArm0; p < kArmEnd; p++)
+        if (unlooked_[p - kArm0] && !asleep_[p])
+            return true;
+    return false;
+}
+
 // Not much further than the one that is behind.
 std::uint64_t VitaMachine::close(unsigned processor) const {
     Picoseconds first = UINT64_MAX;
@@ -962,7 +971,7 @@ std::uint64_t VitaMachine::slice(unsigned processor) const {
         return kPspSlice;
     for (unsigned p = kArm0; p < kArmEnd; p++)
         if (p != processor && !asleep_[p])
-            return time_[processor] < close_until_ ? close(processor) : options_.arm_together;
+            return stays_close() ? close(processor) : options_.arm_together;
     return awake(kCmep) || awake(kVenezia) || awake(kVip) || awake(kPsp) || frame_open_ ? kSharedSlice : options_.arm_slice;
 }
 
@@ -1001,17 +1010,34 @@ std::uint64_t VitaMachine::turns_alone(unsigned processor) const {
     return (until - time_[processor] + turn - 1) / turn * kVeneziaSlice;
 }
 
+// Inside the sender's run. With the others asleep, and none of them for an event, only their event registers
+// are set, and the sender runs on.
+void VitaMachine::on_sev(unsigned sender) {
+    for (unsigned p = kArm0; p < kArmEnd; p++)
+        if (p != sender && (!asleep_[p] || cores_[p - kArm0]->awaits_event())) {
+            sev_ = true;
+            return;
+        }
+    for (unsigned p = kArm0; p < kArmEnd; p++)
+        if (p != sender)
+            cores_[p - kArm0]->signal_event();
+    cores_[sender - kArm0]->sev_ends_nothing();
+}
+
 // After a sev, with nobody running. The core that ran it has set its own register.
 void VitaMachine::deliver_event() {
     if (!std::exchange(sev_, false))
         return;
     const unsigned sender = running_;
-    close_until_ = time_[sender] + kCloseFor * arm_instruction_;
-    for (unsigned p = kArm0; p < kArmEnd; p++)
-        if (p != sender && cores_[p - kArm0]->signal_event() && asleep_[p]) {
+    for (unsigned p = kArm0; p < kArmEnd; p++) {
+        if (p == sender)
+            continue;
+        if (cores_[p - kArm0]->signal_event() && asleep_[p]) {
             asleep_[p] = false;
             time_[p] = std::max(time_[p], time_[sender]);
         }
+        unlooked_[p - kArm0] = asleep_[p] ? 0 : kLook;
+    }
 }
 
 Picoseconds VitaMachine::now() {
@@ -1187,6 +1213,10 @@ RunResult VitaMachine::run_slice(unsigned processor, std::uint64_t count, std::u
                                           : elapsed(processor, is_arm(processor) ? spent(processor) - slice_start_ : result.cycles, cmep_remainder_);
     work_.turns[processor]++;
     work_.instructions[processor] += result.cycles;
+    if (is_arm(processor)) {
+        std::uint64_t& left = unlooked_[processor - kArm0];
+        left = result.reason == StopReason::Sleep ? 0 : left - std::min(left, result.cycles);
+    }
     deliver_event();
     running_ = kNobody;
     cmep.diag.select_processor(0);
@@ -1311,7 +1341,7 @@ VitaMachine::End VitaMachine::run_loop(std::uint64_t max_instructions) {
             woken_ &= ~(1u << p);
             // What is due on the clock comes after the same instruction however long the turns are.
             const std::uint64_t wanted = (p == kVenezia || p == kVip) && !asleep_still ? turns_alone(p) : slice(p), left = std::min(until_event(p), max_instructions - done);
-            const RunResult result = run_slice(p, std::min(wanted, left), time_[p] < close_until_ ? std::min(wanted + kCloseOn, left) : left);
+            const RunResult result = run_slice(p, std::min(wanted, left), is_arm(p) && stays_close() ? std::min(wanted + kCloseOn, left) : left);
             if (result.reason == StopReason::Sleep && result.cycles == 0) {
                 asleep_[p] = true;  // still asleep: nothing woke it
                 asleep_still |= 1u << p;

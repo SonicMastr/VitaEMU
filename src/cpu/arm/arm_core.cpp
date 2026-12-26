@@ -315,7 +315,6 @@ struct ArmCore::Impl {
             if (s.dead)
                 return;
             s.sent_event = true;
-            uc_emu_stop(s.uc);
             if (s.owner->on_sev) {
                 try {
                     s.owner->on_sev();
@@ -324,6 +323,8 @@ struct ArmCore::Impl {
                     s.die();
                 }
             }
+            if (s.sent_event)
+                uc_emu_stop(s.uc);
             return;
         }
         if (kind == UC_VITA_TRACE_WORLD) {
@@ -675,6 +676,8 @@ bool ArmCore::signal_event() {
     impl_->event = true;
     return impl_->asleep == Impl::Asleep::Event;
 }
+bool ArmCore::awaits_event() const { return impl_->asleep == Impl::Asleep::Event; }
+void ArmCore::sev_ends_nothing() { impl_->sent_event = false; }
 void ArmCore::end_run() {
     if (!impl_->running)
         throw std::logic_error("ArmCore::end_run outside a run");

@@ -76,6 +76,7 @@ public:
     // a wfe goes on at its next run, and the register is clear again. Returns whether it
     // is asleep at one.
     bool signal_event();
+    bool awaits_event() const;  // asleep at a wfe
     void reset() override;                             // secure SVC, ARM state, pc 0
     std::uint32_t pc() const override;
     std::uint32_t reg(unsigned n) const;  // r0-r15, as the current mode sees them
@@ -122,9 +123,11 @@ public:
     // wakes. Called from inside run; it must not call back into this core's run or reset.
     std::function<void(const std::string& what)> on_trace;
     // Called from inside run when the guest runs sev, which has already set this core's
-    // own event register. The run ends after the sev (Budget). The same rule as for
-    // on_trace: no call back into this core's run or reset.
+    // own event register. The run ends after the sev (Budget), unless sev_ends_nothing is
+    // called. The same rule as for on_trace: no call back into this core's run or reset.
     std::function<void()> on_sev;
+    // From inside on_sev: nobody else has to be told before this core goes on, so the run does not end.
+    void sev_ends_nothing();
 
 private:
     struct Impl;

@@ -29,10 +29,10 @@ and show what is there. With `--network` the console has a wired network, and it
 **What does not work yet**
 
 - **Speed.** On a fast PC with nothing else to do, the home screen and Settings run at the console's speed.
-  Starting up does not: the home screen is there after about 25 seconds, while the console's own clock counts 19.
+  Starting up does not: the home screen is there after about 21 seconds, while the console's own clock counts 19.
   With `--resume` the console sleeps while the emulator is closed, and is back in 2 to 3 seconds.
   Opening an application can be up to 3 times slower than on the console for a second or two, and a film plays at about
-  60 % of its speed. The [faster build](#build) takes about 15 % less time for a start, and 10 % less for a film.
+  70 % of its speed. The [faster build](#build) takes about 15 % less time for a start, and 10 % less for a film.
 - **Wi-Fi, Bluetooth and PlayStation Network.** The network is a wired one (below).
 - **Sony's own memory cards.** Without `--sd-card` the firmware's check of the card in the slot is untouched.
   `--memory-stick` puts an ordinary Memory Stick there: the console finds it and refuses it, exactly as the 3.65
