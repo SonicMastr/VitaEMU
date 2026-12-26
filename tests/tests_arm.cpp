@@ -2811,6 +2811,121 @@ void arm_debug_events() {
     CHECK(rig.core.pc() == 0x120 && !rig.diag.stopped());
 }
 
+// Two cores that share what is translated. Each has its registers, its world, its breakpoints and its
+// lines; the code is one thing, and what one of them invalidates is gone for both.
+void arm_shared_code() {
+    Rig rig;
+    ArmCore other(1, rig.bus, rig.diag, &rig.core);
+    CHECK(throws<std::logic_error>([&] { other.map_ram(0, rig.ram->bytes().data(), kRamSize / 2); }));  // not what the first has
+    other.map_ram(0, rig.ram->bytes().data(), kRamSize);
+    CHECK((rig.core.sysreg(15, 0, 0, 0, 5, true) & 3) == 0 && (other.sysreg(15, 0, 0, 0, 5, true) & 3) == 1);  // MPIDR
+
+    // The same code with other registers, turn by turn.
+    rig.load(0x100, {add_imm(0, 0, 1), str(0, 1, 0), b(0x108, 0x100)});
+    rig.core.set_reg(1, 0x4000);
+    other.set_reg(1, 0x4004);
+    other.set_reg(0, 100);
+    rig.core.set_reg(15, 0x100);
+    other.set_reg(15, 0x100);
+    for (int n = 0; n < 5; n++) {
+        CHECK(rig.core.run(3).cycles == 3);
+        CHECK(other.run(6).cycles == 6);
+    }
+    CHECK(rig.mem32(0x4000) == 5 && rig.mem32(0x4004) == 110 && rig.core.instructions() == 15 && other.instructions() == 30);
+    CHECK(throws<std::logic_error>([&] { ArmCore late(2, rig.bus, rig.diag, &rig.core); }));  // one of them has run
+
+    // What the first invalidates, the second does not run any more, though nobody tells it.
+    rig.load(0x100, {add_imm(0, 0, 2)});
+    rig.load(0x200, {kIcialluis, b(0x204, 0x204)});
+    rig.core.set_reg(15, 0x200);
+    CHECK(rig.core.run(1).cycles == 1);
+    CHECK(other.run(3).cycles == 3 && other.reg(0) == 112);
+
+    // A device asks about the other one in the middle of a run, and the run goes on with its own.
+    rig.load(0x300, {str(2, 3, 0x10), add_imm(2, 2, 1), b(0x308, 0x308)});
+    rig.core.set_reg(2, 7);
+    rig.core.set_reg(3, kDevice);
+    rig.core.set_reg(15, 0x300);
+    std::uint32_t seen = 0;
+    rig.dev->on_write = [&] {
+        seen = other.reg(0);
+        other.set_irq(0, true);
+    };
+    CHECK(rig.core.run(4).cycles == 4 && seen == 112 && rig.core.reg(2) == 8 && rig.core.pc() == 0x308);
+    CHECK((rig.core.cpsr() & 0x80) && rig.dev->calls.back().value == 7);
+    rig.dev->on_write = nullptr;
+
+    // The line is the second one's alone.
+    rig.load(0x18, {b(0x18, 0x18)});
+    rig.load(0x400, {kCpsieI, add_imm(4, 4, 1), b(0x408, 0x404)});
+    rig.core.set_reg(15, 0x400);
+    other.set_reg(15, 0x400);
+    CHECK(rig.core.run(5).cycles == 5 && rig.core.reg(4) == 2 && rig.mode() == kSvcMode);
+    CHECK(other.run(5).cycles == 5 && other.reg(4) == 0 && (other.cpsr() & kModeMask) == kIrq && other.pc() == 0x18);
+    other.set_irq(0, false);
+
+    // A cold reset of one leaves the other as it is, and what is translated.
+    const std::uint32_t kept = rig.core.reg(4);
+    other.reset();
+    CHECK(other.pc() == 0 && other.reg(0) == 0 && (other.cpsr() & 0xDF) == (0xC0 | kSvcMode) && other.secure());
+    CHECK(rig.core.reg(4) == kept && !(rig.core.cpsr() & 0x80));
+    other.set_reg(1, 0x4008);
+    other.set_reg(15, 0x100);
+    CHECK(other.run(2).cycles == 2 && rig.mem32(0x4008) == 2);
+    CHECK((other.sysreg(15, 0, 0, 0, 5, true) & 3) == 1);
+}
+
+// A core that starts has nothing translated: what another has kept from before the memory was changed is
+// not what it runs, whether it is its first start or the one after a reset.
+void arm_shared_cold_start() {
+    Rig rig;
+    ArmCore other(1, rig.bus, rig.diag, &rig.core);
+    other.map_ram(0, rig.ram->bytes().data(), kRamSize);
+    rig.load(0x100, {mov_imm(0, 1), b(0x104, 0x100)});
+    rig.core.set_reg(15, 0x100);
+    rig.core.run(4);
+    std::uint8_t* const code = rig.ram->bytes().data() + 0x100;  // a device's write, which no core sees
+    code[0] = 2;
+    other.set_reg(15, 0x100);
+    other.run(4);
+    CHECK(rig.core.reg(0) == 1 && other.reg(0) == 2);
+    other.reset();
+    code[0] = 3;
+    other.set_reg(15, 0x100);
+    other.run(4);
+    CHECK(other.reg(0) == 3);
+    CHECK(!rig.diag.stopped());
+}
+
+// A breakpoint of one core stops that core and no other, in code that both had run before it was set.
+void arm_shared_breakpoint() {
+    Rig rig;
+    ArmCore other(1, rig.bus, rig.diag, &rig.core);
+    other.map_ram(0, rig.ram->bytes().data(), kRamSize);
+    rig.load(0, {b(0, 0x100), b(4, 4), b(8, 8), b(0xC, 0xC)});
+    rig.load(0x300, {add_imm(2, 2, 1), add_imm(3, 3, 1), b(0x308, 0x300)});
+    rig.load(0x100, {movw(0, 0x8000), dbg_w(0, 2, 2), movw(0, 0x304), dbg_w(0, 1, 4), movw(1, 0x1E7), dbg_w(1, 1, 5), b(0x118, 0x300)});
+    for (ArmCore* core : {&rig.core, &other}) {
+        core->set_reg(15, 0x300);
+        core->run(6);
+        CHECK(core->reg(2) == 2 && core->reg(3) == 2);
+    }
+    // The other one is the first to run it again, so it is what translates it.
+    rig.core.set_reg(15, 0x100);
+    rig.core.run(6);
+    other.run(6);
+    CHECK(other.pc() == 0x300 && (other.cpsr() & kModeMask) == kSvcMode && other.reg(2) == 4 && other.reg(3) == 4);
+    rig.core.run(14);
+    CHECK(rig.core.pc() == 0xC && rig.mode() == kAbt && rig.core.reg(2) == 3 && rig.core.reg(3) == 2);
+    other.run(6);
+    CHECK(other.pc() == 0x300 && other.reg(2) == 6 && other.reg(3) == 6);
+    // And after a reset of the first, neither.
+    rig.core.reset();
+    rig.core.set_reg(15, 0x300);
+    rig.core.run(6);
+    CHECK(rig.core.pc() == 0x300 && rig.core.reg(3) == 2 && !rig.diag.stopped());
+}
+
 // What of debug and of the preload engine is not there stops the run.
 void arm_debug_refusals() {
     struct Case {
@@ -3011,5 +3126,8 @@ void register_arm_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["arm_performance_events"] = arm_performance_events;
     tests["arm_performance_refusals"] = arm_performance_refusals;
     tests["arm_debug_events"] = arm_debug_events;
+    tests["arm_shared_code"] = arm_shared_code;
+    tests["arm_shared_cold_start"] = arm_shared_cold_start;
+    tests["arm_shared_breakpoint"] = arm_shared_breakpoint;
     tests["arm_debug_refusals"] = arm_debug_refusals;
 }

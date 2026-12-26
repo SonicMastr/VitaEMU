@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <deque>
 #include <exception>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -57,21 +58,55 @@ struct ArmCore::Impl {
         std::uint8_t* host = nullptr;
         std::uint64_t size = 0;
     };
+    struct Shared;
     // A stretch of the address space that is not RAM: accesses to it go to the bus.
     struct Gap {
-        Impl* self = nullptr;
+        Shared* shared = nullptr;
         Addr base = 0;
     };
+    // One instance of Unicorn, and the cores in it: they share what is translated.
+    struct Shared {
+        uc_engine* uc = nullptr;
+        unsigned cores = 0;
+        const Impl* selected = nullptr;  // whom Unicorn's functions are about
+        Impl* runs = nullptr;
+        std::vector<RamRange> ram;  // sorted by base
+        std::deque<Gap> gaps;       // Unicorn holds pointers to these
+        bool gaps_mapped = false;
+        bool has_run = false;
+        unsigned to_count = 0;  // of the cores: for as many the translated code is to count what it does
+        bool counting = false;  // and it does
+        ~Shared() {
+            if (uc)
+                uc_close(uc);
+        }
+    };
+    // Unicorn calls back in the middle of a run: whoever was asked about meanwhile, it goes on with
+    // the core that runs.
+    struct Back {
+        Shared& shared;
+        explicit Back(void* user) : shared(*static_cast<Shared*>(user)) {}
+        ~Back() { shared.runs->get(); }
+        Back(const Back&) = delete;
+        Back& operator=(const Back&) = delete;
+        Impl& core() const { return *shared.runs; }
+    };
+
+    std::shared_ptr<Shared> shared;
+    unsigned nth = 0;  // of its cores
+    // The instance, with this core as the one that its functions are about.
+    uc_engine* get() const {
+        if (shared->selected != this) {
+            must(uc_vita_select(shared->uc, nth), "select");
+            shared->selected = this;
+        }
+        return shared->uc;
+    }
 
     ArmCore* owner;
     unsigned index;
     Bus& bus;
     Diagnostics& diag;
-    uc_engine* uc = nullptr;
-    std::vector<RamRange> ram;  // sorted by base
-    std::deque<Gap> gaps;       // Unicorn holds pointers to these
-    bool gaps_mapped = false;
-    bool has_run = false;
     bool running = false;
     // Stopped at a wfi, which an interrupt line ends, or at a wfe, which an event or an
     // unmasked line ends.
@@ -89,7 +124,8 @@ struct ArmCore::Impl {
     ArmMonitor monitor;
     std::string refused;  // what the guest asked of it that it does not do
     std::uint64_t taken = 0, interrupts = 0;  // exceptions, and those of them that are IRQ or FIQ
-    bool counting = false, to_count = false;  // the translated code counts what it does; it is to
+    bool to_count = false;  // the translated code is to count what it does
+    bool cold = true;       // has not run since its reset
     std::uint64_t instructions = 0;
     unsigned cost = 1, read_cost = 0;          // set_cost
     std::uint64_t waited = 0;                  // for devices: as many clocks
@@ -111,50 +147,68 @@ struct ArmCore::Impl {
     // and to look at an exception_ptr are calls into the C++ library, and every run does both.
     std::optional<std::exception_ptr> thrown;
 
-    Impl(ArmCore* owner_, unsigned index_, Bus& bus_, Diagnostics& diag_) : owner(owner_), index(index_), bus(bus_), diag(diag_) {
-        open();
-    }
-    ~Impl() { close(); }
-
-    void open() {
-        must(uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc), "open");
-        try {
-            must(uc_ctl_set_cpu_model(uc, UC_CPU_ARM_CORTEX_A9), "CPU model");
-            must(uc_vita_system(uc, static_cast<int>(index)), "system mode");
-            // No stop address: a run ends by its count, a sleep or a stop from here.
-            must(uc_ctl_exits_enable(uc), "exits");
-            must(uc_vita_set_trace(uc, &on_cpu_event, this), "trace");
-            must(uc_vita_set_monitor(uc, &on_monitor, this), "performance monitor");
-            uc_hook hook = 0;
-            must(uc_hook_add(uc, &hook, UC_HOOK_MEM_FETCH_PROT | UC_HOOK_MEM_FETCH_UNMAPPED,
-                             reinterpret_cast<void*>(&on_bad_fetch), this, 1, 0),
-                 "fetch hook");
-            for (const RamRange& r : ram)
-                must(uc_mem_map_ptr(uc, r.base, r.size, UC_PROT_ALL, r.host), "map RAM");
-            for (int n = 0; n < 2; n++)
-                if (line[n])
-                    must(uc_vita_set_line(uc, n, 1), "interrupt line");
-        } catch (...) {
-            close();
-            throw;
+    Impl(ArmCore* owner_, unsigned index_, Bus& bus_, Diagnostics& diag_, Impl* with) : owner(owner_), index(index_), bus(bus_), diag(diag_) {
+        if (with) {
+            if (with->shared->has_run)
+                throw std::logic_error("ArmCore: a core that shares its code with one that has run");
+            shared = with->shared;
+            must(uc_vita_add_core(shared->uc, static_cast<int>(index)), "one more core");
+            nth = shared->cores++;
+            return;
         }
+        shared = std::make_shared<Shared>();
+        uc_engine*& uc = shared->uc;
+        must(uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc), "open");
+        must(uc_ctl_set_cpu_model(uc, UC_CPU_ARM_CORTEX_A9), "CPU model");
+        must(uc_vita_system(uc, static_cast<int>(index)), "system mode");
+        // No stop address: a run ends by its count, a sleep or a stop from here.
+        must(uc_ctl_exits_enable(uc), "exits");
+        must(uc_vita_set_trace(uc, &on_cpu_event, shared.get()), "trace");
+        must(uc_vita_set_monitor(uc, &on_monitor, shared.get()), "performance monitor");
+        uc_hook hook = 0;
+        must(uc_hook_add(uc, &hook, UC_HOOK_MEM_FETCH_PROT | UC_HOOK_MEM_FETCH_UNMAPPED,
+                         reinterpret_cast<void*>(&on_bad_fetch), shared.get(), 1, 0),
+             "fetch hook");
+        shared->cores = 1;
+    }
+    ~Impl() {
+        if (!shared)
+            return;
+        count_code(false);
+        if (shared->selected == this)
+            shared->selected = nullptr;
+        if (shared->runs == this)
+            shared->runs = nullptr;
     }
 
-    void close() {
-        if (uc)
-            uc_close(uc);
-        uc = nullptr;
-        gaps.clear();
-        gaps_mapped = false;
+    void count_code(bool on) {
+        if (on != to_count)
+            shared->to_count += on ? 1 : -1;
+        to_count = on;
+    }
+
+    void set_counting(bool on) {
+        if (on != shared->counting)
+            must(uc_vita_count_code(get(), on), "count");
+        shared->counting = on;
+    }
+
+    // A cold reset.
+    void reset() {
+        must(uc_vita_reset_core(get()), "reset");
+        cold = true;
+        for (int n = 0; n < 2; n++)
+            if (line[n])
+                must(uc_vita_set_line(get(), n, 1), "interrupt line");
         asleep = Asleep::No;
         event = false;
         monitor.reset();
-        counting = to_count = false;
+        count_code(false);
     }
 
     ArmCounts counts() const {
         std::uint64_t n[UC_VITA_COUNTS] = {};
-        must(uc_vita_counts(uc, n), "counts");
+        must(uc_vita_counts(get(), n), "counts");
         ArmCounts c;
         c.instructions = owner->instructions();
         c.clocks = owner->clocks();
@@ -176,7 +230,9 @@ struct ArmCore::Impl {
 
     // An access to the performance monitor.
     static std::uint32_t on_monitor(uc_engine*, std::uint32_t which, int write, std::uint32_t value, void* user) {
-        Impl& s = *static_cast<Impl*>(user);
+        // Outside a run too, when the host reads a register: then of the core it asks.
+        Shared& shared = *static_cast<Shared*>(user);
+        Impl& s = *const_cast<Impl*>(shared.selected);
         if (s.dead && s.running)
             return 0;
         try {
@@ -186,8 +242,8 @@ struct ArmCore::Impl {
             // Kept on from the first time it is wanted: a change costs all the translated code, and
             // the kernel stops and starts the counters with every change of thread.
             if (!s.to_count && s.monitor.needs_code()) {
-                s.to_count = true;
-                uc_emu_stop(s.uc);
+                s.count_code(true);
+                uc_emu_stop(s.get());
             }
         } catch (const ArmMonitor::Refused& e) {
             if (s.running) {  // told when Unicorn has returned, with the program counter on it
@@ -204,32 +260,33 @@ struct ArmCore::Impl {
 
     // Everything between the RAM ranges becomes a region whose accesses call back here.
     void map_gaps() {
+        std::deque<Gap>& gaps = shared->gaps;
         std::uint64_t at = 0;
         const auto gap = [&](std::uint64_t end) {
             if (end > at) {
-                gaps.push_back(Gap{this, static_cast<Addr>(at)});
-                must(uc_mmio_map(uc, at, end - at, &on_read, &gaps.back(), &on_write, &gaps.back()), "map bus range");
+                gaps.push_back(Gap{shared.get(), static_cast<Addr>(at)});
+                must(uc_mmio_map(get(), at, end - at, &on_read, &gaps.back(), &on_write, &gaps.back()), "map bus range");
             }
         };
-        for (const RamRange& r : ram) {
+        for (const RamRange& r : shared->ram) {
             gap(r.base);
             at = r.base + r.size;
         }
         gap(kSpaceEnd);
-        gaps_mapped = true;
+        shared->gaps_mapped = true;
     }
 
     std::uint32_t read_reg(int id) const {
         std::uint32_t value = 0;
-        must(uc_reg_read(uc, id, &value), "read register");
+        must(uc_reg_read(get(), id, &value), "read register");
         return value;
     }
-    void write_reg(int id, std::uint32_t value) { must(uc_reg_write(uc, id, &value), "write register"); }
+    void write_reg(int id, std::uint32_t value) { must(uc_reg_write(get(), id, &value), "write register"); }
 
     std::uint32_t sysreg(unsigned cp, unsigned opc1, unsigned crn, unsigned crm, unsigned opc2, bool secure_bank) const {
         std::uint32_t value = 0;
         const auto arg = [](unsigned n) { return n > 15 ? -1 : static_cast<int>(n); };
-        const uc_err err = uc_vita_sysreg_read(uc, arg(cp), arg(opc1), arg(crn), arg(crm), arg(opc2), secure_bank ? 1 : 0, &value);
+        const uc_err err = uc_vita_sysreg_read(get(), arg(cp), arg(opc1), arg(crn), arg(crm), arg(opc2), secure_bank ? 1 : 0, &value);
         if (err == UC_ERR_ARG)
             throw std::logic_error("ArmCore::sysreg: no register to read at p" + std::to_string(cp) + ", " +
                                    std::to_string(opc1) + ", c" + std::to_string(crn) + ", c" + std::to_string(crm) + ", " +
@@ -250,7 +307,7 @@ struct ArmCore::Impl {
     Progress progress() const {
         std::uint64_t left = 0;
         std::uint32_t pc = 0;
-        must(uc_vita_progress(uc, &left, &pc), "progress");
+        must(uc_vita_progress(get(), &left, &pc), "progress");
         return {budget - left, pc};
     }
 
@@ -275,7 +332,8 @@ struct ArmCore::Impl {
     // Unicorn calls this when the core takes an exception to the guest's vectors, and
     // when it has changed world.
     static void on_cpu_event(uc_engine*, uc_vita_trace_kind kind, std::uint32_t a, std::uint32_t b, std::uint32_t c, void* user) {
-        Impl& s = *static_cast<Impl*>(user);
+        const Back back(user);
+        Impl& s = back.core();
         if (kind == UC_VITA_TRACE_UNMODELLED) {
             // A register the model would take only through a catch-all definition. The
             // access has not been done; the run ends on this instruction, as it does
@@ -308,7 +366,7 @@ struct ArmCore::Impl {
                 op.shared = true;
             }
             s.operations.push_back(op);
-            uc_emu_stop(s.uc);
+            uc_emu_stop(s.get());
             return;
         }
         if (kind == UC_VITA_TRACE_SEV) {
@@ -324,7 +382,7 @@ struct ArmCore::Impl {
                 }
             }
             if (s.sent_event)
-                uc_emu_stop(s.uc);
+                uc_emu_stop(s.get());
             return;
         }
         if (kind == UC_VITA_TRACE_WORLD) {
@@ -371,22 +429,22 @@ struct ArmCore::Impl {
 
     void drop(const ArmMaintenance& m) {
         if (m.what == ArmMaintenance::What::Translations) {
-            must(uc_vita_drop(uc, UC_VITA_DROP_TRANSLATIONS, 0), "drop translations");
+            must(uc_vita_drop(get(), UC_VITA_DROP_TRANSLATIONS, 0), "drop translations");
         } else if (!m.line) {
             // The guest does this hundreds of times a second and hardly any code has
             // changed: what is still translated from the same bytes may stay.
-            must(uc_vita_drop(uc, UC_VITA_DROP_CHANGED, 0), "drop changed code");
+            must(uc_vita_drop(get(), UC_VITA_DROP_CHANGED, 0), "drop changed code");
         } else {
             // The same memory may be mapped at several addresses, and Unicorn keeps
             // the code it translated from each of them apart.
             const Addr at = *m.line & kLineMask;
             const std::uint8_t* host = nullptr;
-            for (const RamRange& r : ram)
+            for (const RamRange& r : shared->ram)
                 if (at >= r.base && at - r.base < r.size)
                     host = r.host + (at - r.base);
-            for (const RamRange& r : ram)
+            for (const RamRange& r : shared->ram)
                 if (host && host >= r.host && host < r.host + r.size)
-                    must(uc_vita_drop(uc, UC_VITA_DROP_LINE, r.base + static_cast<Addr>(host - r.host)), "drop line");
+                    must(uc_vita_drop(get(), UC_VITA_DROP_LINE, r.base + static_cast<Addr>(host - r.host)), "drop line");
         }
     }
 
@@ -410,13 +468,13 @@ struct ArmCore::Impl {
     // A stop asked for from inside a run holds before the next instruction.
     void die() {
         dead = true;
-        uc_emu_stop(uc);
+        uc_emu_stop(get());
     }
     // A stop because of something the instruction in progress did (a device access, a
     // register): it is given up, does not count, and the program counter stays on it.
     void cut() {
         dead = true;
-        uc_vita_abandon(uc);
+        uc_vita_abandon(get());
     }
 
     void fault(const BusFault& f, std::uint32_t at) {
@@ -447,7 +505,7 @@ struct ArmCore::Impl {
         waited += std::uint64_t{read_cost} * cost;
         waited_now += read_cost;
         waits = true;
-        uc_emu_stop(uc);
+        uc_emu_stop(get());
     }
 
     std::uint32_t bus_read(Addr addr, unsigned size) {
@@ -490,16 +548,19 @@ struct ArmCore::Impl {
     // leave them.
     static std::uint64_t on_read(uc_engine*, std::uint64_t offset, unsigned size, void* user) {
         const Gap& g = *static_cast<const Gap*>(user);
-        return g.self->bus_read(g.base + static_cast<Addr>(offset), size);
+        const Back back(g.shared);
+        return back.core().bus_read(g.base + static_cast<Addr>(offset), size);
     }
     static void on_write(uc_engine*, std::uint64_t offset, unsigned size, std::uint64_t value, void* user) {
         const Gap& g = *static_cast<const Gap*>(user);
-        g.self->bus_write(g.base + static_cast<Addr>(offset), size, static_cast<std::uint32_t>(value));
+        const Back back(g.shared);
+        back.core().bus_write(g.base + static_cast<Addr>(offset), size, static_cast<std::uint32_t>(value));
     }
     // Code is fetched only from RAM given to map_ram: anywhere else is a stop, at the
     // address the core tried to execute. The instruction there never began.
     static bool on_bad_fetch(uc_engine*, uc_mem_type, std::uint64_t address, int size, std::int64_t, void* user) {
-        Impl& s = *static_cast<Impl*>(user);
+        const Back back(user);
+        Impl& s = back.core();
         if (!s.dead) {
             try {
                 s.bad_fetch = true;
@@ -534,13 +595,20 @@ struct ArmCore::Impl {
         }
         if (event) {
             event = false;
-            must(uc_vita_set_event(uc, 1), "event");
+            must(uc_vita_set_event(get(), 1), "event");
         }
-        if (!gaps_mapped)
+        if (!shared->gaps_mapped)
             map_gaps();
-        has_run = true;
+        shared->has_run = true;
+        // It has nothing translated when it starts: what the others have it may have as well, but
+        // only what is still translated from what the memory holds.
+        if (std::exchange(cold, false)) {
+            drop({ArmMaintenance::What::Code, {}});
+            if (!shared->to_count)
+                set_counting(false);
+        }
         if (fresh) {
-            must(uc_vita_drop(uc, UC_VITA_DROP_CODE, 0), "drop code");
+            must(uc_vita_drop(get(), UC_VITA_DROP_CODE, 0), "drop code");
             drop({ArmMaintenance::What::Translations, {}});
         }
 
@@ -556,21 +624,20 @@ struct ArmCore::Impl {
         std::uint64_t done = 0;
         for (;;) {
             running = true;
+            shared->runs = this;
             const std::uint64_t gone = done + waited_now;
             std::uint64_t left = max_instructions - gone;
             budget = done + left;
-            err = uc_vita_run(uc, count > gone ? count - gone : 0, left, &left);
+            err = uc_vita_run(get(), count > gone ? count - gone : 0, left, &left);
             running = false;
             done = budget - left;
-            must(uc_vita_halted(uc, &halted), "halted");
+            must(uc_vita_halted(get(), &halted), "halted");
             if (bad_fetch)  // the program counter is left on what could not be fetched
                 write_reg(UC_ARM_REG_PC, fetch_pc | ((read_reg(UC_ARM_REG_CPSR) & kCpsrThumb) ? 1u : 0u));
-            const bool maintained = !operations.empty() || to_count != counting;
+            const bool maintained = !operations.empty() || (to_count && !shared->counting);
             do_operations();
-            if (to_count != counting) {
-                must(uc_vita_count_code(uc, to_count), "count");
-                counting = to_count;
-            }
+            if (to_count)
+                set_counting(true);
             // A stop that was only for something the guest invalidated, or for a device: go on.
             const bool waited_here = std::exchange(waits, false);
             if ((maintained || waited_here) && done + waited_now < (waited_now ? count : max_instructions) && !sent_event && !ended && !dead && !halted && !thrown && err == UC_ERR_OK && !diag.stopped())
@@ -606,15 +673,23 @@ struct ArmCore::Impl {
     }
 };
 
-ArmCore::ArmCore(unsigned index, Bus& bus, Diagnostics& diag) : impl_(std::make_unique<Impl>(this, index, bus, diag)) {}
+ArmCore::ArmCore(unsigned index, Bus& bus, Diagnostics& diag, ArmCore* with)
+    : impl_(std::make_unique<Impl>(this, index, bus, diag, with ? with->impl_.get() : nullptr)) {}
 ArmCore::~ArmCore() = default;
 
 void ArmCore::map_ram(Addr base, std::uint8_t* host, std::size_t size) {
-    Impl& s = *impl_;
+    Impl::Shared& s = *impl_->shared;
     if (s.has_run)
         throw std::logic_error("ArmCore::map_ram after the core has run");
     if (!host || size == 0 || base % kPage || size % kPage || std::uint64_t{base} + size > kSpaceEnd)
         throw std::logic_error("ArmCore::map_ram: not whole pages inside the address space");
+    // Cores that share their code have the same memory, and each is told of all of it.
+    if (impl_->nth) {
+        for (const Impl::RamRange& r : s.ram)
+            if (r.base == base && r.host == host && r.size == size)
+                return;
+        throw std::logic_error("ArmCore::map_ram: not what the core has that it shares its code with");
+    }
     auto it = s.ram.begin();
     while (it != s.ram.end() && it->base < base)
         ++it;
@@ -632,16 +707,14 @@ void ArmCore::set_irq(unsigned line, bool level) {
     if (line > 1)
         throw std::logic_error("ArmCore::set_irq: line is 0 (IRQ) or 1 (FIQ)");
     impl_->line[line] = level;
-    must(uc_vita_set_line(impl_->uc, static_cast<int>(line), level ? 1 : 0), "interrupt line");
+    must(uc_vita_set_line(impl_->get(), static_cast<int>(line), level ? 1 : 0), "interrupt line");
 }
 
-// A cold reset. Unicorn has no reset of its own, so the instance is made again: its
-// translations go with it; the RAM, the lines' levels and the count stay.
+// The RAM, the lines' levels and the count stay.
 void ArmCore::reset() {
     if (impl_->running)
         throw std::logic_error("ArmCore::reset from inside its own run");
-    impl_->close();
-    impl_->open();
+    impl_->reset();
 }
 
 std::uint32_t ArmCore::pc() const { return impl_->read_reg(UC_ARM_REG_PC); }
@@ -667,8 +740,9 @@ void ArmCore::set_cost(unsigned clocks_each, unsigned device_read) {
     s.read_cost = device_read;
 }
 void ArmCore::apply(const ArmMaintenance& maintenance) {
-    if (impl_->running)
-        throw std::logic_error("ArmCore::apply from inside its own run");
+    const Impl* const runs = impl_->shared->runs;
+    if (impl_->running || (runs && runs->running && maintenance.what == ArmMaintenance::What::Code))
+        throw std::logic_error("ArmCore::apply from inside a run of the core, or of one it shares its code with");
     impl_->drop(maintenance);
 }
 void ArmCore::set_fresh(bool on) { impl_->fresh = on; }
@@ -682,7 +756,7 @@ void ArmCore::end_run() {
     if (!impl_->running)
         throw std::logic_error("ArmCore::end_run outside a run");
     impl_->ended = true;
-    must(uc_emu_stop(impl_->uc), "stop");
+    must(uc_emu_stop(impl_->get()), "stop");
 }
 bool ArmCore::stays_asleep() const {
     return impl_->stays_asleep();

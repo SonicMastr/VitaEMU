@@ -4551,6 +4551,7 @@ void run_command_arm_fresh() {
             p.op(0xE1A05805u);               // mov r5, r5, lsl #16
             p.op(arm::str(5, 0, 8));
         };
+        compute(p, 1000);                    // the others begin meanwhile: that drops changed code for all
         p.li(1, 0x1000);
         p.li(2, 0x1F001000);
         p.li(3, arm::mov_imm(5, 0x81));

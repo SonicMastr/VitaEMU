@@ -1,0 +1,755 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -269,7 +269,7 @@
+ typedef struct TargetPageBits TargetPageBits;
+ typedef struct TCGContext TCGContext;
+ 
+-#define VITA_SECTIONS 8
++#define VITA_CORES 4
+ 
+ struct uc_struct {
+     uc_arch arch;
+@@ -294,29 +294,18 @@
+     uint32_t vita_pages_used, vita_pages_size;
+     bool vita_loose; /* there may be a block that is on no page */
+     /*
+-     * VitaEMU: the instruction after the one that switched the MMU on, while
+-     * what was fetched before that may still run; see arm_cpu_tlb_fill().
++     * VitaEMU: the cores that share what is translated; `cpu` is the one that
++     * runs or is asked about. What there is once for each is in its CPUState.
+      */
+-    bool vita_fetched;
+-    uint32_t vita_fetched_at;
+-    /*
+-     * VitaEMU: the global sections looked up last, which stay in a Cortex-A9's
+-     * TLB until they are invalidated; see get_phys_addr_v6().
+-     */
+-    struct {
+-        uint32_t which; /* the address by 1 MiB, 0x1000: secure; 0x2000: in use */
+-        uint32_t descriptor;
+-    } vita_sections[VITA_SECTIONS];
+-    uint32_t vita_section_next;
+-    uint64_t vita_counts[UC_VITA_COUNTS];
++    struct CPUState *vita_cpus[VITA_CORES];
++    uint32_t vita_cpu_count;
++    uc_err (*vita_add_core)(struct uc_struct *uc, int core);
++    void (*vita_reset_core)(struct uc_struct *uc);
+     bool vita_count_code; /* blocks are translated to count what they do */
+     uc_vita_monitor_t vita_monitor;
+     void *vita_monitor_user;
+     uc_vita_trace_t vita_trace; /* exceptions taken and world changes */
+     void *vita_trace_user;
+-    bool vita_secure; /* the world last reported through vita_trace */
+-    bool vita_event; /* the event register: set by sev, used up by wfe */
+-    bool vita_in_wfe; /* the last halt was a wfe, not a wfi */
+     /* VitaEMU: runs that are counted; see uc_vita_run() */
+     void (*vita_run)(struct uc_struct *uc, uint64_t count, uint64_t most);
+     uint64_t (*vita_left)(struct uc_struct *uc);
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1077,6 +1077,34 @@
+ uc_err uc_vita_system(uc_engine *uc, int core);
+ 
+ /*
++ VitaEMU: one more core in the same instance. The cores have the same memory
++ and share what is translated; each has its own registers, translations of
++ addresses, breakpoints, event register and counts. One of them is current:
++ every other function is about that one, the runs too, but for
++ uc_vita_drop() of code and uc_vita_count_code(), which are about all.
++ After uc_vita_system() and before the first run. The current core stays so.
++
++ @core: as for uc_vita_system()
++*/
++UNICORN_EXPORT
++uc_err uc_vita_add_core(uc_engine *uc, int core);
++
++/*
++ VitaEMU: make a core the current one: 0 is that of uc_vita_system(), 1 the
++ first that was added. In the middle of a run another may be made current, and
++ has to be put back before the callback returns.
++*/
++UNICORN_EXPORT
++uc_err uc_vita_select(uc_engine *uc, unsigned nth);
++
++/*
++ VitaEMU: put the current core's registers to what they are in a new
++ instance. Interrupt lines are low then. Not from inside a run.
++*/
++UNICORN_EXPORT
++uc_err uc_vita_reset_core(uc_engine *uc);
++
++/*
+  VitaEMU: raise or lower an interrupt input of an ARM instance in system mode.
+  The lines are level-sensitive: a line held high is taken again when the guest
+  unmasks it.
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -312,6 +312,13 @@
+     }
+ }
+ 
++/* The core has been reset: the registers that name a space are 0, and nothing is kept. */
++void vita_space_reset(CPUState *cpu)
++{
++    tlb_flush(cpu);
++    memset(cpu->vita_space->key, 0, sizeof(cpu->vita_space->key));
++}
++
+ void vita_space_free(CPUState *cpu)
+ {
+     CPUArchState *env = cpu->env_ptr;
+@@ -326,9 +333,11 @@
+     }
+     g_free(cpu->vita_spaces);
+     cpu->vita_spaces = cpu->vita_space = NULL;
+-    g_free(cpu->tb_jmp_cache);
++    if (cpu == cpu->uc->vita_cpus[0] || !cpu->uc->vita_cpu_count) {
++        g_free(cpu->tb_jmp_cache);
++        g_free(cpu->vita_short_jumps);
++    }
+     cpu->tb_jmp_cache = NULL;
+-    g_free(cpu->vita_short_jumps);
+     cpu->vita_short_jumps = NULL;
+     env_tlb(env)->d = NULL;
+ }
+@@ -362,6 +371,12 @@
+     cpu->vita_space->valid = true;
+     memcpy(env_tlb(env)->f, cpu->vita_space->f, sizeof(cpu->vita_space->f));
+     env_tlb(env)->d = cpu->vita_space->d;
++    cpu->vita_code_base = cpu->uc->tcg_ctx->code_gen_buffer;
++    if (cpu->uc->vita_cpu_count) { /* the cores share the tables of blocks */
++        cpu->tb_jmp_cache = cpu->uc->vita_cpus[0]->tb_jmp_cache;
++        cpu->vita_short_jumps = cpu->uc->vita_cpus[0]->vita_short_jumps;
++        return;
++    }
+     cpu->tb_jmp_cache = g_new0(VitaJump, TB_JMP_CACHE_SIZE);
+     cpu->vita_short_jumps = g_new0(VitaShortJump, 1 << VITA_SHORT_JUMP_BITS);
+     cpu_tb_jmp_cache_clear(cpu);
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -1738,7 +1738,11 @@
+     if (uc->vita_system) {
+         vita_page_add(uc, p, tb, n, !page_already_protected);
+         if (!page_already_protected) {
+-            vita_protect_code(uc->cpu, page_addr);
++            uint32_t i;
++
++            for (i = 0; i < uc->vita_cpu_count; i++) {
++                vita_protect_code(uc->vita_cpus[i], page_addr);
++            }
+         }
+     }
+ }
+diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -32,6 +32,20 @@
+ #endif
+ }
+ 
++/* VitaEMU: whether any of the cores has a breakpoint */
++static bool vita_breakpoints(CPUState *cpu)
++{
++    struct uc_struct *uc = cpu->uc;
++    uint32_t i;
++
++    for (i = 0; i < uc->vita_cpu_count; i++) {
++        if (!QTAILQ_EMPTY(&uc->vita_cpus[i]->breakpoints)) {
++            return true;
++        }
++    }
++    return !QTAILQ_EMPTY(&cpu->breakpoints);
++}
++
+ void translator_loop(const TranslatorOps *ops, DisasContextBase *db,
+                      CPUState *cpu, TranslationBlock *tb, int max_insns)
+ {
+@@ -109,18 +123,25 @@
+         }
+ 
+         /* Pass breakpoint hits to target for further processing */
+-        if (!db->singlestep_enabled
+-            && unlikely(!QTAILQ_EMPTY(&cpu->breakpoints))) {
++        if (!db->singlestep_enabled && unlikely(vita_breakpoints(cpu))) {
+             CPUBreakpoint *bp;
+-            QTAILQ_FOREACH(bp, &cpu->breakpoints, entry) {
+-                if (bp->pc == db->pc_next || (bp->flags & BP_VITA_OTHERS)) {
+-                    if (ops->breakpoint_check(db, cpu, bp)) {
+-                        /* VitaEMU: it is still translated, and counts if it runs */
+-                        bp_insn = !uc->vita_system;
+-                        break;
++            uint32_t core = 0;
++            CPUState *of = uc->vita_cpu_count ? uc->vita_cpus[0] : cpu;
++            bool found = false;
++
++            /* VitaEMU: the block is for every core; the helper asks for the one that runs it */
++            do {
++                QTAILQ_FOREACH(bp, &of->breakpoints, entry) {
++                    if (bp->pc == db->pc_next || (bp->flags & BP_VITA_OTHERS)) {
++                        if (ops->breakpoint_check(db, cpu, bp)) {
++                            /* VitaEMU: it is still translated, and counts if it runs */
++                            bp_insn = !uc->vita_system;
++                            found = true;
++                            break;
++                        }
+                     }
+                 }
+-            }
++            } while (!found && ++core < uc->vita_cpu_count && (of = uc->vita_cpus[core]));
+             /* The breakpoint_check hook may use DISAS_TOO_MANY to indicate
+                that only one more instruction is to be executed.  Otherwise
+                it should use DISAS_NORETURN when generating an exception,
+diff --git a/qemu/arm.h b/qemu/arm.h
+--- a/qemu/arm.h
++++ b/qemu/arm.h
+@@ -1750,6 +1750,7 @@
+ #define helper_vita_sev helper_vita_sev_arm
+ #define vita_space_enter vita_space_enter_arm
+ #define vita_space_free vita_space_free_arm
++#define vita_space_reset vita_space_reset_arm
+ #define vita_jump_miss vita_jump_miss_arm
+ #define vita_run vita_run_arm
+ #define vita_left vita_left_arm
+diff --git a/qemu/exec.c b/qemu/exec.c
+--- a/qemu/exec.c
++++ b/qemu/exec.c
+@@ -606,7 +606,9 @@
+ {
+     CPUClass *cc = CPU_GET_CLASS(cpu);
+ 
+-    cc->tcg_initialize(cpu->uc);
++    if (!cpu->uc->vita_cpu_count) { /* VitaEMU: once for all the cores */
++        cc->tcg_initialize(cpu->uc);
++    }
+     tlb_init(cpu);
+ }
+ 
+diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
+--- a/qemu/include/exec/exec-all.h
++++ b/qemu/include/exec/exec-all.h
+@@ -485,6 +485,7 @@
+ #define VITA_SPACE_KEY 8
+ void vita_space_enter(CPUState *cpu, const uint32_t key[VITA_SPACE_KEY]);
+ void vita_space_free(CPUState *cpu);
++void vita_space_reset(CPUState *cpu);
+ void tlb_reset_dirty_by_vaddr(CPUState *cpu, target_ulong start1, target_ulong length);
+ void tlb_set_dirty(CPUState *cpu, target_ulong vaddr);
+ /*
+diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
+--- a/qemu/include/hw/core/cpu.h
++++ b/qemu/include/hw/core/cpu.h
+@@ -170,7 +170,7 @@
+     QTAILQ_ENTRY(CPUWatchpoint) entry;
+ };
+ 
+-#define TB_JMP_CACHE_BITS 13
++#define TB_JMP_CACHE_BITS 15 /* VitaEMU: one table for all the cores of an instance */
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
+ /* work queue */
+@@ -267,6 +267,8 @@
+ } VitaShortJump;
+ #define VITA_SHORT_JUMP_BITS 10
+ 
++#define VITA_SECTIONS 8
++
+ struct CPUState {
+     int nr_cores;
+     int nr_threads;
+@@ -313,6 +315,28 @@
+     /* VitaEMU: the address spaces whose translations are kept (accel/tcg/cputlb.c) */
+     struct VitaSpace *vita_spaces, *vita_space;
+     uint64_t vita_space_turns;
++    /* VitaEMU: what else each of the cores has for itself */
++    struct {
++        bool secure; /* the world last reported through uc->vita_trace */
++        bool event;  /* the event register: set by sev, used up by wfe */
++        bool in_wfe; /* the last halt was a wfe, not a wfi */
++        /*
++         * The instruction after the one that switched the MMU on, while what
++         * was fetched before that may still run; see arm_cpu_tlb_fill().
++         */
++        bool fetched;
++        uint32_t fetched_at;
++        /*
++         * The global sections looked up last, which stay in a Cortex-A9's TLB
++         * until they are invalidated; see get_phys_addr_v6().
++         */
++        struct {
++            uint32_t which; /* the address by 1 MiB, 0x1000: secure; 0x2000: in use */
++            uint32_t descriptor;
++        } sections[VITA_SECTIONS];
++        uint32_t section_next;
++        uint64_t counts[16]; /* UC_VITA_COUNTS of them */
++    } vita;
+ 
+     QTAILQ_ENTRY(CPUState) node;
+ 
+diff --git a/qemu/softmmu/cpus.c b/qemu/softmmu/cpus.c
+--- a/qemu/softmmu/cpus.c
++++ b/qemu/softmmu/cpus.c
+@@ -156,7 +156,9 @@
+      * (2) qemu_tcg_mttcg_enabled() works now (TCG init code runs before the
+      *     -accel flag is processed, so the check doesn't work then).
+      */
+-    tcg_region_init(cpu->uc->tcg_ctx);
++    if (!cpu->uc->vita_cpu_count) { /* VitaEMU: once for all the cores */
++        tcg_region_init(cpu->uc->tcg_ctx);
++    }
+ 
+     cpu->created = true;
+ }
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -286,7 +286,7 @@
+ static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                              uint64_t value)
+ {
+-    env->uc->vita_counts[UC_VITA_COUNT_CONTEXTS]++;
++    env_cpu(env)->vita.counts[UC_VITA_COUNT_CONTEXTS]++;
+     raw_write(env, ri, value);
+     vita_enter_space(env);
+ }
+@@ -308,12 +308,12 @@
+ /* VitaEMU: the kept sections go, or the one at an address; see get_phys_addr_v6() */
+ static void vita_forget_sections(CPUARMState *env, const uint64_t *address)
+ {
+-    struct uc_struct *uc = env->uc;
++    CPUState *cs = env_cpu(env);
+     int i;
+ 
+     for (i = 0; i < VITA_SECTIONS; i++) {
+-        if (!address || (uc->vita_sections[i].which & 0xfff) == ((uint32_t)*address >> 20)) {
+-            uc->vita_sections[i].which = 0;
++        if (!address || (cs->vita.sections[i].which & 0xfff) == ((uint32_t)*address >> 20)) {
++            cs->vita.sections[i].which = 0;
+         }
+     }
+ }
+@@ -1747,8 +1747,8 @@
+         return;
+     }
+     secure = arm_is_secure(env);
+-    if (secure != uc->vita_secure) {
+-        uc->vita_secure = secure;
++    if (secure != env_cpu(env)->vita.secure) {
++        env_cpu(env)->vita.secure = secure;
+         if (uc->vita_trace) {
+             uc->vita_trace(uc, UC_VITA_TRACE_WORLD, secure,
+                            uc->vita_ra ? vita_pc_of(env_cpu(env), uc->vita_ra)
+@@ -4473,9 +4473,9 @@
+ 
+     if (env->uc->vita_system) {
+         /* VitaEMU: see arm_cpu_tlb_fill() */
+-        env->uc->vita_fetched = (value & SCTLR_M) && !(raw_read(env, ri) & SCTLR_M);
+-        if (env->uc->vita_fetched) {
+-            env->uc->vita_fetched_at = vita_pc_of(env_cpu(env), env->uc->vita_ra);
++        env_cpu(env)->vita.fetched = (value & SCTLR_M) && !(raw_read(env, ri) & SCTLR_M);
++        if (env_cpu(env)->vita.fetched) {
++            env_cpu(env)->vita.fetched_at = vita_pc_of(env_cpu(env), env->uc->vita_ra);
+         }
+     }
+ 
+@@ -9070,7 +9070,7 @@
+     arm_call_pre_el_change_hook(cpu);
+ 
+     assert(!excp_is_internal(cs->exception_index));
+-    cs->uc->vita_fetched = false;
++    cs->vita.fetched = false;
+     /* The instruction that takes it: after svc and smc the counter is behind them */
+     cs->uc->vita_ra = 0;
+     cs->uc->vita_pc = env->regs[15];
+@@ -9750,13 +9750,13 @@
+  */
+ static uint32_t vita_kept_section(CPUARMState *env, uint32_t address, bool secure)
+ {
+-    struct uc_struct *uc = env->uc;
++    CPUState *cs = env_cpu(env);
+     uint32_t which = address >> 20 | (secure ? 0x1000 : 0) | 0x2000;
+     int i;
+ 
+-    for (i = 0; uc->vita_system && i < VITA_SECTIONS; i++) {
+-        if (uc->vita_sections[i].which == which) {
+-            return uc->vita_sections[i].descriptor;
++    for (i = 0; cs->uc->vita_system && i < VITA_SECTIONS; i++) {
++        if (cs->vita.sections[i].which == which) {
++            return cs->vita.sections[i].descriptor;
+         }
+     }
+     return 0;
+@@ -9765,19 +9765,19 @@
+ static void vita_keep_section(CPUARMState *env, uint32_t address, bool secure,
+                               uint32_t descriptor)
+ {
+-    struct uc_struct *uc = env->uc;
++    CPUState *cs = env_cpu(env);
+     uint32_t which = address >> 20 | (secure ? 0x1000 : 0) | 0x2000;
+     int i;
+ 
+     for (i = 0; i < VITA_SECTIONS; i++) {
+-        if (uc->vita_sections[i].which == which) {
+-            uc->vita_sections[i].descriptor = descriptor;
++        if (cs->vita.sections[i].which == which) {
++            cs->vita.sections[i].descriptor = descriptor;
+             return;
+         }
+     }
+-    i = uc->vita_section_next++ % VITA_SECTIONS;
+-    uc->vita_sections[i].which = which;
+-    uc->vita_sections[i].descriptor = descriptor;
++    i = cs->vita.section_next++ % VITA_SECTIONS;
++    cs->vita.sections[i].which = which;
++    cs->vita.sections[i].descriptor = descriptor;
+ }
+ 
+ static bool get_phys_addr_v6(CPUARMState *env, uint32_t address,
+diff --git a/qemu/target/arm/op_helper.c b/qemu/target/arm/op_helper.c
+--- a/qemu/target/arm/op_helper.c
++++ b/qemu/target/arm/op_helper.c
+@@ -303,7 +303,7 @@
+                         target_el);
+     }
+ 
+-    env->uc->vita_in_wfe = false;
++    env_cpu(env)->vita.in_wfe = false;
+     env->uc->vita_pc = vita_pc_of(cs, GETPC());
+     cs->exception_index = EXCP_HLT;
+     cs->halted = 1;
+@@ -315,7 +315,7 @@
+ {
+     struct uc_struct *uc = env->uc;
+ 
+-    uc->vita_event = true;
++    env_cpu(env)->vita.event = true;
+     if (uc->vita_trace) {
+         uc->vita_trace(uc, UC_VITA_TRACE_SEV, 0, 0, 0, uc->vita_trace_user);
+     }
+@@ -329,16 +329,16 @@
+          * knows when to start it again. An interrupt that is pending and not
+          * masked would have been taken before this instruction.
+          */
+-        if (!env->uc->vita_event) {
++        if (!env_cpu(env)->vita.event) {
+             CPUState *cs = env_cpu(env);
+ 
+-            env->uc->vita_in_wfe = true;
++            env_cpu(env)->vita.in_wfe = true;
+             env->uc->vita_pc = vita_pc_of(cs, GETPC());
+             cs->exception_index = EXCP_HLT;
+             cs->halted = 1;
+             cpu_loop_exit(cs);
+         }
+-        env->uc->vita_event = false;
++        env_cpu(env)->vita.event = false;
+     }
+     /* This is a hint instruction that is semantically different
+      * from YIELD even though we currently implement it identically.
+@@ -439,7 +439,7 @@
+     uint32_t mask;
+ 
+     env->uc->vita_ra = GETPC();
+-    env->uc->vita_counts[UC_VITA_COUNT_RETURNS]++;
++    env_cpu(env)->vita.counts[UC_VITA_COUNT_RETURNS]++;
+     arm_call_pre_el_change_hook(env_archcpu(env));
+ 
+     mask = aarch32_cpsr_valid_mask(env->features, &env_archcpu(env)->isar);
+diff --git a/qemu/target/arm/tlb_helper.c b/qemu/target/arm/tlb_helper.c
+--- a/qemu/target/arm/tlb_helper.c
++++ b/qemu/target/arm/tlb_helper.c
+@@ -169,7 +169,7 @@
+                         &phys_addr, &attrs, &prot, &page_size, &fi, NULL);
+     if (likely(!ret)) {
+         if (access_type == MMU_INST_FETCH) {
+-            uc->vita_fetched = false;
++            cs->vita.fetched = false;
+         }
+         /*
+          * Map a single [sub]page. Regions smaller than our declared
+@@ -183,8 +183,8 @@
+         tlb_set_page_with_attrs(cs, address, phys_addr, attrs,
+                                 prot, mmu_idx, page_size);
+         return true;
+-    } else if (access_type == MMU_INST_FETCH && uc->vita_fetched &&
+-               (uint32_t)address - uc->vita_fetched_at < VITA_FETCHED_BYTES) {
++    } else if (access_type == MMU_INST_FETCH && cs->vita.fetched &&
++               (uint32_t)address - cs->vita.fetched_at < VITA_FETCHED_BYTES) {
+         /*
+          * VitaEMU: the MMU was switched on by code that the new tables do not
+          * map. A Cortex-A9 has fetched the next instructions by then, and runs
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -237,20 +237,18 @@
+ static void vita_count(DisasContext *s, uc_vita_count what)
+ {
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+-    TCGv_ptr at;
++    const intptr_t at = offsetof(ARMCPU, parent_obj.vita.counts) + what * sizeof(uint64_t) - offsetof(ARMCPU, env);
+     TCGv_i64 n;
+ 
+     if (!s->uc->vita_count_code || (s->vita_counted & (1u << what))) {
+         return;
+     }
+     s->vita_counted |= 1u << what;
+-    at = tcg_const_ptr(tcg_ctx, &s->uc->vita_counts[what]);
+     n = tcg_temp_new_i64(tcg_ctx);
+-    tcg_gen_ld_i64(tcg_ctx, n, at, 0);
++    tcg_gen_ld_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
+     tcg_gen_addi_i64(tcg_ctx, n, n, 1);
+-    tcg_gen_st_i64(tcg_ctx, n, at, 0);
++    tcg_gen_st_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
+     tcg_temp_free_i64(tcg_ctx, n);
+-    tcg_temp_free_ptr(tcg_ctx, at);
+ }
+ 
+ static void vita_count_access(DisasContext *s, uc_vita_count what)
+@@ -10970,7 +10968,7 @@
+      * VitaEMU: the instructions after it are fetched again. A block in that
+      * range is translated each time it runs, so this is the time to say so.
+      */
+-    s->uc->vita_fetched = false;
++    s->uc->cpu->vita.fetched = false;
+     vita_count(s, UC_VITA_COUNT_ISB);
+     /*
+      * We need to break the TB after this insn to execute
+diff --git a/qemu/target/arm/unicorn_arm.c b/qemu/target/arm/unicorn_arm.c
+--- a/qemu/target/arm/unicorn_arm.c
++++ b/qemu/target/arm/unicorn_arm.c
+@@ -29,16 +29,35 @@
+            ((CPUARMState *)uc->cpu->env_ptr)->thumb;
+ }
+ 
++static void arm_release_cpu(ARMCPU *cpu);
++
+ static void arm_release(void *ctx)
+ {
+-    TCGContext *tcg_ctx = (TCGContext *)ctx;
+-    ARMCPU *cpu = (ARMCPU *)tcg_ctx->uc->cpu;
++    struct uc_struct *uc = ((TCGContext *)ctx)->uc;
++    uint32_t i;
++
++    /* VitaEMU: of the other cores first what needs the translated code, which goes here */
++    for (i = 1; i < uc->vita_cpu_count; i++) {
++        cpu_watchpoint_remove_all(uc->vita_cpus[i], BP_CPU);
++        cpu_breakpoint_remove_all(uc->vita_cpus[i], BP_CPU);
++    }
++    if (uc->vita_cpu_count) {
++        uc->cpu = uc->vita_cpus[0];
++    }
++    release_common(ctx);
++    arm_release_cpu(ARM_CPU(uc->cpu));
++    for (i = 1; i < uc->vita_cpu_count; i++) {
++        arm_release_cpu(ARM_CPU(uc->vita_cpus[i]));
++    }
++}
++
++static void arm_release_cpu(ARMCPU *cpu)
++{
+     ARMELChangeHook *entry, *next;
+     CPUARMState *env = &cpu->env;
+     uint32_t nr;
+ 
+-    release_common(ctx);
+-    vita_space_free(tcg_ctx->uc->cpu);
++    vita_space_free(CPU(cpu));
+ 
+     QLIST_FOREACH_SAFE(entry, &cpu->pre_el_change_hooks, node, next)
+     {
+@@ -1076,15 +1095,19 @@
+ };
+ 
+ /* VitaEMU: exceptions are the guest's, and the CPU starts in the secure world. */
+-static void arm_vita_enter_system(struct uc_struct *uc, int core)
++static void vita_start_core(ARMCPU *cpu)
++{
++    CPU(cpu)->vita.secure = true;
++    cpu->env.cp15.scr_el3 &= ~SCR_NS;
++    cpu->env.cp15.oslsr_el1 = 0; /* there is no OS lock to keep debug events off */
++    arm_rebuild_hflags(&cpu->env);
++}
++
++static void vita_make_core(struct uc_struct *uc, int core)
+ {
+     ARMCPU *cpu = ARM_CPU(uc->cpu);
+-    if (uc->vita_system) {
+-        return;
+-    }
+-    uc->vita_system = true;
+-    uc->vita_secure = true;
+-    cpu->env.cp15.scr_el3 &= ~SCR_NS;
++
++    uc->vita_cpus[uc->vita_cpu_count++] = uc->cpu;
+     cpu->mp_affinity = core; /* MPIDR: cluster 0, this core */
+     /*
+      * The level 1 caches: 32 KiB, 4 ways, 256 sets of 32-byte lines (the
+@@ -1093,8 +1116,46 @@
+     cpu->ccsidr[0] = 0xe01fe019; /* data */
+     cpu->ccsidr[1] = 0x201fe019; /* instruction */
+     define_arm_cp_regs(cpu, vita_a9_cp_reginfo);
+-    cpu->env.cp15.oslsr_el1 = 0; /* there is no OS lock to keep debug events off */
+-    arm_rebuild_hflags(&cpu->env);
++    vita_start_core(cpu);
++}
++
++static void arm_vita_enter_system(struct uc_struct *uc, int core)
++{
++    if (uc->vita_system) {
++        return;
++    }
++    uc->vita_system = true;
++    vita_make_core(uc, core);
++}
++
++/* VitaEMU: one more core for the same translated code. The current one stays so. */
++static uc_err arm_vita_add_core(struct uc_struct *uc, int core)
++{
++    CPUState *current = uc->cpu;
++
++    if (!cpu_arm_init(uc)) {
++        uc->cpu = current;
++        return UC_ERR_NOMEM;
++    }
++    uc->set_tlb(uc, UC_TLB_CPU);
++    reg_reset(uc);
++    vita_make_core(uc, core);
++    uc->cpu = current;
++    return UC_ERR_OK;
++}
++
++/* VitaEMU: a cold reset of the current core. What is translated stays. */
++static void arm_vita_reset_core(struct uc_struct *uc)
++{
++    CPUState *cs = uc->cpu;
++
++    cpu_watchpoint_remove_all(cs, BP_CPU);
++    cpu_breakpoint_remove_all(cs, BP_CPU);
++    memset(&cs->vita, 0, sizeof(cs->vita));
++    cpu_reset(cs);
++    vita_space_reset(cs);
++    reg_reset(uc);
++    vita_start_core(ARM_CPU(cs));
+ }
+ 
+ /*
+@@ -1168,6 +1229,8 @@
+ void uc_init(struct uc_struct *uc)
+ {
+     uc->vita_enter_system = arm_vita_enter_system;
++    uc->vita_add_core = arm_vita_add_core;
++    uc->vita_reset_core = arm_vita_reset_core;
+     uc->vita_set_line = arm_vita_set_line;
+     uc->vita_sysreg_read = arm_vita_sysreg_read;
+     uc->vita_drop_line = arm_vita_drop_line;
+diff --git a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -514,11 +514,14 @@
+     g_free(uc->tcg_ctx);
+ 
+     // Cleanup CPU.
+-    g_free(uc->cpu->cpu_ases);
+-    g_free(uc->cpu->thread);
+-
+-    /* cpu */
+-    qemu_vfree(uc->cpu);
++    do { /* VitaEMU: each of them */
++        g_free(uc->cpu->cpu_ases);
++        g_free(uc->cpu->thread);
++
++        /* cpu */
++        qemu_vfree(uc->cpu);
++        uc->cpu = uc->vita_cpu_count > 1 ? uc->vita_cpus[--uc->vita_cpu_count] : NULL;
++    } while (uc->cpu);
+ 
+     /* flatviews */
+     g_hash_table_destroy(uc->flat_views);
+@@ -3087,6 +3090,48 @@
+ }
+ 
+ UNICORN_EXPORT
++uc_err uc_vita_add_core(uc_engine *uc, int core)
++{
++    uc_err err;
++
++    UC_INIT(uc);
++    if (!uc->vita_add_core) {
++        restore_jit_state(uc);
++        return UC_ERR_ARCH;
++    }
++    if (core < 0 || core > 3 || !uc->vita_system || uc->nested_level || uc->vita_cpu_count == VITA_CORES) {
++        restore_jit_state(uc);
++        return UC_ERR_ARG;
++    }
++    err = uc->vita_add_core(uc, core);
++    restore_jit_state(uc);
++    return err;
++}
++
++UNICORN_EXPORT
++uc_err uc_vita_select(uc_engine *uc, unsigned nth)
++{
++    if (nth >= uc->vita_cpu_count) {
++        return UC_ERR_ARG;
++    }
++    uc->cpu = uc->vita_cpus[nth];
++    return UC_ERR_OK;
++}
++
++UNICORN_EXPORT
++uc_err uc_vita_reset_core(uc_engine *uc)
++{
++    UC_INIT(uc);
++    if (!uc->vita_reset_core || !uc->vita_system || uc->nested_level) {
++        restore_jit_state(uc);
++        return UC_ERR_ARG;
++    }
++    uc->vita_reset_core(uc);
++    restore_jit_state(uc);
++    return UC_ERR_OK;
++}
++
++UNICORN_EXPORT
+ uc_err uc_vita_set_line(uc_engine *uc, int line, int level)
+ {
+     UC_INIT(uc);
+@@ -3107,7 +3152,7 @@
+         restore_jit_state(uc);
+         return UC_ERR_ARG;
+     }
+-    *halted = !uc->cpu->halted ? 0 : uc->vita_in_wfe ? 2 : 1;
++    *halted = !uc->cpu->halted ? 0 : uc->cpu->vita.in_wfe ? 2 : 1;
+     restore_jit_state(uc);
+     return UC_ERR_OK;
+ }
+@@ -3116,7 +3161,7 @@
+ uc_err uc_vita_set_event(uc_engine *uc, int set)
+ {
+     UC_INIT(uc);
+-    uc->vita_event = set != 0;
++    uc->cpu->vita.event = set != 0;
+     restore_jit_state(uc);
+     return UC_ERR_OK;
+ }
+@@ -3142,7 +3187,7 @@
+         uc->vita_drop_changed(uc);
+         break;
+     case UC_VITA_DROP_TRANSLATIONS:
+-        memset(uc->vita_sections, 0, sizeof(uc->vita_sections));
++        memset(uc->cpu->vita.sections, 0, sizeof(uc->cpu->vita.sections));
+         uc->tcg_flush_tlb(uc);
+         break;
+     default:
+@@ -3243,7 +3288,7 @@
+     if (!counts) {
+         return UC_ERR_ARG;
+     }
+-    memcpy(counts, uc->vita_counts, sizeof(uc->vita_counts));
++    memcpy(counts, uc->cpu->vita.counts, UC_VITA_COUNTS * sizeof(*counts));
+     return UC_ERR_OK;
+ }
+ 

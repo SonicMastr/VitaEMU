@@ -85,8 +85,9 @@ constexpr std::uint32_t kHoldValue = 0x0001000F;  // the reset register with all
 constexpr unsigned kWordTimerInterrupt = 128, kLongTimerInterrupt = 136;  // of the first of each
 constexpr unsigned kMailboxInterrupt = 200;       // the Cmep's mailbox word is not 0; the next one: its second word
 // How far an ARM core may get ahead of another that is awake after an event was sent, until every
-// one that is awake has run kLook instructions and so has looked what it was about. The firmware's meeting of four cores needs it: the last to come sets
-// a counter back that the others wait for, and none may be back there before all have looked.
+// one that is awake has run kLook instructions and so has looked what it was about. The firmware's
+// meeting of four cores needs it: the last to come sets a counter back that the others wait for,
+// and none may be back there before all have looked.
 // To look takes the others three instructions, and a turn has eight, so what counts is how far
 // one gets ahead: kClose, and up to kCloseOn more to end at a branch. The next meeting is about
 // 30 on. A turn cut inside a block costs a translation of its own. (kLook 4 passes
@@ -186,7 +187,7 @@ VitaMachine::VitaMachine(const MachineOptions& options)
 
     cmep.diag.name_processor(kCmep, "cmep");
     for (unsigned n = 0; n < cores_.size(); n++) {
-        cores_[n] = std::make_unique<ArmCore>(n, arm_bus, cmep.diag);
+        cores_[n] = std::make_unique<ArmCore>(n, arm_bus, cmep.diag, n ? cores_[0].get() : nullptr);
         cores_[n]->map_ram(armmap::scratch, scratch->bytes().data(), scratch->bytes().size());
         cores_[n]->map_ram(armmap::scratch_alias, scratch->bytes().data(), scratch->bytes().size());
         cores_[n]->map_ram(armmap::dram, dram->bytes().data(), dram->bytes().size());
@@ -197,6 +198,8 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         cores_[n]->set_fresh(options.arm_fresh);
         cores_[n]->on_sev = [this, n] { on_sev(kArm0 + n); };
         cores_[n]->on_shared_maintenance = [this, n](const ArmMaintenance& what) {
+            if (what.what == ArmMaintenance::What::Code)
+                return;  // they share it
             for (unsigned other = 0; other < cores_.size(); other++)
                 if (other != n)
                     cores_[other]->apply(what);

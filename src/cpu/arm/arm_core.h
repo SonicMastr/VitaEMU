@@ -26,7 +26,10 @@ struct ArmMaintenance {
 
 class ArmCore : public Cpu {
 public:
-    ArmCore(unsigned index, Bus& bus, Diagnostics& diag);  // Cortex-A9; index 0-3 is the core number
+    // Cortex-A9; index 0-3 is the core number. `with` is one that has not run yet: the two have the
+    // same memory then, and share the code that is translated, which is one thing for all of them:
+    // what one drops of it, all drop.
+    ArmCore(unsigned index, Bus& bus, Diagnostics& diag, ArmCore* with = nullptr);
     ~ArmCore() override;
     ArmCore(const ArmCore&) = delete;
     ArmCore& operator=(const ArmCore&) = delete;
@@ -96,7 +99,7 @@ public:
     unsigned index() const;
 
     // Drops it on this core. More than was asked for may go. Not from inside this core's
-    // own run.
+    // own run, and code not from inside that of a core it shares it with.
     void apply(const ArmMaintenance& maintenance);
     // The guest invalidated something for every core. This core has dealt with its own
     // copy. Called from inside run, between two instructions; the same rule as for

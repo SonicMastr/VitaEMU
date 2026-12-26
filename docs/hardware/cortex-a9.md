@@ -34,8 +34,9 @@ State after a cold reset (`ArmCore::reset`, and after construction), tested by
 | VBAR, MVBAR, TTBR0/1, TTBCR, DACR | 0 |
 | CPACR, FPEXC | 0: VFP and NEON instructions are undefined until the guest enables them |
 
-`reset` makes the Unicorn instance again, because Unicorn has no CPU reset of its own.
-RAM mappings, the interrupt lines' levels and the instruction count survive it.
+The four cores are in one Unicorn instance and share the code that is translated (patch 0028); everything else is
+each core's own. `reset` is a cold reset of one core. RAM mappings, the interrupt lines' levels and the instruction
+count survive it. A core that starts runs only code that is translated from what the memory holds then.
 
 ## What is proven to work
 

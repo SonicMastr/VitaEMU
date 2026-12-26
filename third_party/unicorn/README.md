@@ -365,6 +365,32 @@ to (patch 0016) is the count at that place (`vita_fell_at`). What is due when th
   `qemu/accel/tcg/cpu-exec.c`, `translate-all.c`, `translator.c`; `qemu/hw/core/cpu.c`; `qemu/softmmu/cpus.c`;
   `qemu/target/arm/unicorn_arm.c`.
 
+### 0028-cores-share-code.patch
+
+Each of the four cores had an instance of its own, so what two of them run was translated twice: of the 40 MB of
+translated code a film goes through in a second only 21 MB was different, more than the host's caches hold. Translated
+code addresses a core only from the pointer to its state, so one copy serves them all, as in QEMU itself.
+
+An instance can now hold up to four cores (`uc_vita_add_core`), and one of them is the current one, which the other
+functions are about (`uc_vita_select`; the caller changes it between runs, there is no second thread). Shared are the
+translated blocks, the pages they are on and the tables that find them, of which the one by virtual address has four
+times the entries. Each core keeps its registers, TLB and address spaces (0012), its breakpoints, its world, its event
+register, the sections it has walked and its counts: those moved from `uc_struct` to `CPUState::vita`. A page with
+code is watched in the TLB of every core, and code is translated with a look at the breakpoints of all.
+`uc_vita_reset_core` is a cold reset of one core, for which the instance used to be made again. Tested by
+`arm_shared_code`, `arm_shared_cold_start` and `arm_shared_breakpoint`.
+
+- `include/uc_priv.h`, `include/unicorn/unicorn.h`, `uc.c`; `qemu/include/hw/core/cpu.h`,
+  `qemu/include/exec/exec-all.h`; `qemu/arm.h`; `qemu/exec.c`; `qemu/softmmu/cpus.c`; `qemu/accel/tcg/cputlb.c`,
+  `translate-all.c`, `translator.c`; `qemu/target/arm/helper.c`, `op_helper.c`, `tlb_helper.c`, `translate.c`,
+  `unicorn_arm.c`.
+
+Measured on a quiet PC, three rounds side by side, seconds of the emulator's thread for the first 61 seconds of a
+console that starts and then plays a film: 62.1 before, 55.7 with one copy, 55.2 with the larger table as well. The
+start took 5 % less, the film 10 %. Memory was the same in all.
+
+### What 0025 to 0027 brought
+
 Measured on the first 7 seconds of a start, side by side on a loaded PC, CPU seconds of the emulator's thread, means of
 three rounds: 46.8 before, 45.3 with 0025, 43.6 with 0026 as well, 41.9 with all three. Each step is small beside the noise
 of one run, but every round had them in this order; memory and picture were the same in all. A second place for displaced
