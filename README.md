@@ -17,8 +17,9 @@ Its own applications start from there: Settings, Browser, Trophies, Videos, Musi
 cameras, Email, Calendar, Content Manager, near, Friends, Messages, Party, PS4 Link, Parental Controls and the kit's
 Package Installer. Those that live on PlayStation Network ask you to sign up, and go no further. No game has been tried yet, and the
 firmware refuses homebrew, as on any kit that is not activated.
-Sony's consumer firmware for kits ("Which firmware" below) goes through its first setup to its home screen, too;
-Settings, Photos, Music and Trophies were started there.
+Sony's consumer firmware for kits ("Which firmware" below) goes through its first setup to its home screen, too, and all
+17 applications there were started. PS Store finds no network without `--network`, and near says that it could not be started:
+most likely for want of the Wi-Fi chip, which is not there.
 
 An ordinary SD card, as a file, can take the place of Sony's memory card (`--sd-card`, "A memory card" below). It is optional.
 There is also a model of such a card on an adapter of wires alone, with a driver for it (`--sd-adapter`, `--sd-driver`).
@@ -122,7 +123,7 @@ the console to sleep, which takes a few seconds more, and the next start wakes i
 | Update | Build | What you get |
 |---|---|---|
 | for kits ("TOOL") | 570280 | the home screen at once, with the kit's own tools |
-| the consumer firmware for kits ("CEX for TOOL") | 570052 | what a console in a shop has: the first setup, where you peel the foil off the screen, then the lock screen, PS Store's bubble and the rest. Without an account, answer "No, I don't" |
+| the consumer firmware for kits ("CEX for TOOL") | 570052 | what a console in a shop has: the first setup, where you peel the foil off the screen, then the lock screen, PS Store's bubble and the rest. Without an account, answer "No, I don't", or set it later. `--keep-writes` keeps the setup, so that it is needed only once |
 
 The update for ordinary consoles is not known to `install`. The free place on the first page of the consumer firmware is
 Welcome Park's: a factory puts that application on the console, and no update has it.
@@ -298,7 +299,8 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
 - `--microphone <file>` is what the console's microphone hears, and that of a headset: a WAV file of 16 bits, from the start of the run, and
   silence after it. Without it the console hears silence. The microphone of your PC is never used.
 - `--battery <percent>` starts with a battery that is so full, from 1 to 100; without it the charge stays at 80 %. The
-  battery then empties, and charges with the USB cable or the charger. The console sleeps by itself at about 11 %.
+  battery then empties, and charges with the USB cable or the charger. The console sleeps by itself at about 11 %,
+  and below about 12 % it only switches on with the charger: `0 charger in` in the input.
 - `--hdmi <file>` connects a monitor to the kit's HDMI socket and writes what it shows at the end of the run to a PNG file.
   The firmware switches HDMI on by itself, at 720p, and sends its sound there. There is no HDCP.
 - `--sd-card <file>` puts an ordinary SD card into the memory card slot; see "A memory card" below. `sd card out` and

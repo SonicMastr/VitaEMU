@@ -1136,6 +1136,12 @@ void ernie_machine_power() {
     const auto dead = machine_with(program("EFFE"));
     CHECK(dead->run(1000) == VitaMachine::End::Stopped && dead->cmep.diag.report().kind == "syscon");
     CHECK(dead->cmep.cpu.instructions() == 0 && dead->scheduler.now() == 0);
+    CHECK(dead->cmep.diag.report().detail.find("charger") == std::string::npos);
+    // With a battery that is nearly empty, and no charger, the firmware does the same: then the message says what helps.
+    ErnieConfig empty = program("EFFE");
+    empty.battery_percent = 5;
+    const auto flat = machine_with(empty);
+    CHECK(flat->run(1000) == VitaMachine::End::Stopped && flat->cmep.diag.report().detail.find("charger") != std::string::npos);
     // MOV B,#0; DEC B; BNZ: a count of 256 before that: the machine's clock starts there.
     const auto late = machine_with(program(kStack + "5300" "93" "DFFD" + kOpenLink + "61EDEFFC"));
     CHECK(late->ernie() && late->ernie()->now() == 0);

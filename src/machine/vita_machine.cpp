@@ -877,8 +877,12 @@ void VitaMachine::power_on_syscon() {
     ernie_ready_ = true;
     cmep.diag.select_processor(kSyscon);
     while (!ernie_->soc_on() && ernie_->step())
-        if (ernie_->now() > kSocPatience)
-            cmep.diag.stop("syscon", "it did not power the console on: the SoC is still in reset after 5 s");
+        if (ernie_->now() > kSocPatience) {
+            const Battery& battery = ernie_->battery();
+            const bool flat = battery.percent < 15 && !battery.charger && !battery.usb;  // 3.65's syscon wants about 12
+            cmep.diag.stop("syscon", std::string("it did not power the console on: the SoC is still in reset after 5 s") +
+                                         (flat ? ". With so little in the battery it waits for the charger: `0 charger in` in the input" : ""));
+        }
     ernie_->run_until(ernie_->now() + options_.boot_rom_ps);
     cmep.diag.select_processor(kCmep);
     ernie_start_ = ernie_->now();

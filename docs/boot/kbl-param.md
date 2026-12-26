@@ -128,7 +128,8 @@ the console as generated uses it: 128 and 159 are the switches a CP is shipped w
 all that the first would have, but for 206 and 212, which it adds in both cases. A console made with `--release` has 159
 off and does not use the channel. On the generated console the 3.65 SKBL prints its banner on UART 1 whether or not
 switch 197 was set with `--dip`; in release mode it prints nothing (second_loader still sends its one warning line,
-before it reads the switches). Consoles made with `--dip 32`, before there was `--release`, are in release mode too.
+before it reads the switches). So who gives 203 in development mode must give 210 as well: without that memory budget the
+3.65 kernel panics after `SceKernelModulemgr`, and the console starts again and again. Consoles made with `--dip 32`, before there was `--release`, are in release mode too.
 
 ## QA flags
 
