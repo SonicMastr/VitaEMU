@@ -23,6 +23,8 @@ struct InputStep {
 //   7000 touch 480 272      in points of the picture, 960 x 544
 //   7100 lift
 //   8000 tap 480 272        for a tenth of a second
+//   8100 touch 300 272 finger 2   another finger, 1 to 6; `tap` and `lift` too
+//   8200 touch 480 272 back       on the back, 1 to 4, behind that place of the picture: lines 54 to 444
 //   9000 cable in           the USB cable; `cable out`
 //   9050 network in         the network's adapter; `network out`
 //   9060 charger in         the charger; `charger out`

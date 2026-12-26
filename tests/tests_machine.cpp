@@ -18,6 +18,7 @@
 #include "firmware/keys_page.h"
 #include "boot/loader_image.h"
 #include "machine/cmep_machine.h"
+#include "../tools/vitaemu/mouse_fingers.h"
 #include "machine/input_script.h"
 #include "machine/plugs.h"
 #include "machine/pace.h"
@@ -4583,6 +4584,53 @@ void input_script_reads() {
     }
 }
 
+// Several fingers, on the front and on the back; without a number it is the first on the front.
+void input_script_fingers() {
+    using Finger = Controls::Finger;
+    const auto steps = parse_input_script("1000 touch 10 20\n1100 touch 30 40 finger 2\n1200 touch 480 54 back\n1300 touch 959 444 back finger 4\n"
+                                          "1400 touch 5 6 finger 6\n1500 lift\n1600 lift finger 2\n1700 lift back finger 4\n1800 lift finger 1 back\n1900 lift finger 6\n"
+                                          "2000 tap 100 200 back finger 3\n");
+    CHECK(steps.size() == 12);
+    const Controls& all = steps[4].controls;
+    CHECK(all.front[0] == (Finger{true, 20, 40}) && all.front[1] == (Finger{true, 60, 80}) && !all.front[2].down && all.front[5] == (Finger{true, 10, 12}));
+    CHECK(all.back[0] == (Finger{true, 960, 108}) && !all.back[1].down && all.back[3] == (Finger{true, 1918, 888}));
+    CHECK(!steps[5].controls.front[0].down && steps[5].controls.front[1].down && !steps[6].controls.front[1].down && steps[6].controls.back[3].down);
+    CHECK(!steps[7].controls.back[3].down && steps[7].controls.back[0].down && !steps[8].controls.back[0].down && steps[8].controls.front[5].down);
+    CHECK(!steps[9].controls.front[5].down);
+    CHECK(steps[10].controls.back[2] == (Finger{true, 200, 400}) && steps[10].at == 2'000'000'000'000 && !steps[11].controls.back[2].down);
+    for (const char* bad : {"1 touch 1 2 finger", "1 touch 1 2 finger 0", "1 touch 1 2 finger 7", "1 touch 1 100 back finger 5", "1 touch 1 100 front", "1 touch 1 53 back", "1 touch 1 445 back",
+                            "1 lift back finger 5", "1 lift finger 2 3", "1 touch 1 100 back back", "1 lift finger 1 finger 2"})
+        CHECK(throws<std::invalid_argument>([&] { (void)parse_input_script(bad); }));
+}
+
+// The mouse is a finger on the front, or on the back; Ctrl makes a second one, opposite.
+void mouse_is_fingers() {
+    using Finger = Controls::Finger;
+    Controls c;
+    MouseFingers mouse;
+    mouse.move(c, 100, 200, false);  // no button is down
+    CHECK(c == Controls{});
+    mouse.press(false);
+    mouse.move(c, 100, 200, false);
+    CHECK(c.front[0] == (Finger{true, 100, 200}) && !c.front[1].down && !c.back[0].down);
+    mouse.move(c, 960, 500, true);
+    CHECK(c.front[0] == (Finger{true, 960, 500}) && c.front[1] == (Finger{true, 959, 587}));
+    mouse.move(c, 0, 0, true);
+    CHECK(c.front[1] == (Finger{true, 1919, 1087}));
+    mouse.move(c, 5, 6, false);  // Ctrl is let go
+    CHECK(c.front[0].down && !c.front[1].down);
+    mouse.move(c, 5, 6, true);
+    mouse.lift(c);
+    CHECK(!c.front[0].down && !c.front[1].down);
+    mouse.move(c, 7, 8, true);
+    CHECK(!c.front[0].down);
+    mouse.press(true);
+    mouse.move(c, 1919, 1087, true);  // the pad on the back ends before the picture does
+    CHECK(c.back[0] == (Finger{true, 1919, 889}) && c.back[1] == (Finger{true, 0, 108}) && !c.front[0].down);
+    mouse.lift(c);
+    CHECK(!c.back[0].down && !c.back[1].down);
+}
+
 // The USB cable or the network's adapter, by an input script and by the keys.
 void connector_takes_one_plug() {
     CHECK(Plugs(false, true).network_at_first());
@@ -5262,6 +5310,8 @@ void register_machine_tests(std::map<std::string, std::function<void()>>& tests)
     tests["secure_kernel_handover_state"] = secure_kernel_handover_state;
     tests["run_command_arm_fresh"] = run_command_arm_fresh;
     tests["input_script_reads"] = input_script_reads;
+    tests["input_script_fingers"] = input_script_fingers;
+    tests["mouse_is_fingers"] = mouse_is_fingers;
     tests["pace_follows_the_clock"] = pace_follows_the_clock;
     tests["run_command_tells_its_time"] = run_command_tells_its_time;
     tests["connector_takes_one_plug"] = connector_takes_one_plug;

@@ -77,6 +77,30 @@ std::uint32_t button_named(std::istringstream& in) {
     throw std::invalid_argument("no button is called \"" + word + "\"");
 }
 
+// `back` and `finger 2`, in either order: which finger it is. Without them the first on the front.
+struct Which {
+    bool back = false;
+    unsigned n = 0;
+    Controls::Finger& of(Controls& c) const { return back ? c.back[n] : c.front[n]; }
+};
+Which which_finger(std::istringstream& in) {
+    Which w;
+    bool numbered = false;
+    for (std::string word; in >> word;) {
+        if (word == "back" && !w.back) {
+            w.back = true;
+        } else if (word == "finger" && !numbered) {
+            w.n = number(in, static_cast<unsigned>(Controls{}.front.size())) - 1;  // 0 is refused below
+            numbered = true;
+        } else {
+            throw std::invalid_argument("\"" + word + "\" is too much");
+        }
+    }
+    if (const std::size_t most = w.back ? Controls{}.back.size() : Controls{}.front.size(); w.n >= most)
+        throw std::invalid_argument("the fingers there are 1 to " + std::to_string(most));
+    return w;
+}
+
 void parse_line(const std::string& line, std::vector<Change>& out) {
     std::istringstream in(line);
     in >> std::ws;
@@ -93,11 +117,14 @@ void parse_line(const std::string& line, std::vector<Change>& out) {
             out.push_back({what == "push" ? at + kShort : at, [b](Controls& c) { c.buttons &= ~b; }});
     } else if (what == "touch" || what == "tap") {
         const auto x = static_cast<std::uint16_t>(2 * number(in, 959)), y = static_cast<std::uint16_t>(2 * number(in, 543));
-        out.push_back({at, [x, y](Controls& c) { c.front[0] = {true, x, y}; }});
+        const Which finger = which_finger(in);
+        if (finger.back && (y < Controls::kBackTop || y > Controls::kBackBottom))
+            throw std::invalid_argument("the pad on the back is behind lines " + std::to_string(Controls::kBackTop / 2) + " to " + std::to_string(Controls::kBackBottom / 2));
+        out.push_back({at, [=](Controls& c) { finger.of(c) = {true, x, y}; }});
         if (what == "tap")
-            out.push_back({at + kShort, [](Controls& c) { c.front[0].down = false; }});
+            out.push_back({at + kShort, [=](Controls& c) { finger.of(c).down = false; }});
     } else if (what == "lift") {
-        out.push_back({at, [](Controls& c) { c.front[0].down = false; }});
+        out.push_back({at, [finger = which_finger(in)](Controls& c) { finger.of(c).down = false; }});
     } else if (what == "cable") {
         std::string where;
         in >> where;

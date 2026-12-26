@@ -1,5 +1,4 @@
-// What the user does to the console: the buttons, the sticks, the fingers on the front panel,
-// the cable at the bottom, the charger, and how it is held.
+// What the user does to the console: the buttons, the sticks, the fingers on both panels, the cable at the bottom, the charger, and how it is held.
 #pragma once
 
 #include <array>
@@ -31,6 +30,9 @@ struct Controls {
     std::uint32_t buttons = 0;                                    // the ones that are down
     std::array<std::uint8_t, 4> sticks{0x80, 0x80, 0x80, 0x80};  // left x and y, right x and y; 0 is left or up
     std::array<Finger, 6> front{};
+    // On the back, at the place of the picture that they are behind. The pad there is not as high.
+    static constexpr std::uint16_t kBackTop = 108, kBackBottom = 889;
+    std::array<Finger, 4> back{};
     // In the connector at the bottom: one of them, or none.
     bool usb_cable = false;        // to a PC
     bool network_adapter = false;  // for a network's cable

@@ -333,13 +333,17 @@ struct ErnieBoard::Parts {
         for (unsigned axis = 0; axis < next.sticks.size(); axis++)
             if (next.sticks[axis] != controls.sticks[axis])
                 adc.set_level(kSticks[axis].channel, stick_level(axis, next.sticks[axis]));
-        for (unsigned id = 0; id < next.front.size(); id++)
-            if (const Controls::Finger& f = next.front[id]; f != controls.front[id]) {
-                if (f.down)
-                    touch[0].down(id, {.x = f.x, .y = f.y});
-                else
-                    touch[0].up(id);
-            }
+        const auto fingers = [](TouchPanel& panel, const auto& now, const auto& before, unsigned top, unsigned bottom) {
+            for (unsigned id = 0; id < now.size(); id++)
+                if (const Controls::Finger& f = now[id]; f != before[id]) {
+                    if (f.down)
+                        panel.down(id, {.x = f.x, .y = std::clamp<unsigned>(f.y, top, bottom) - top});
+                    else
+                        panel.up(id);
+                }
+        };
+        fingers(touch[0], next.front, controls.front, 0, 1087);
+        fingers(touch[1], next.back, controls.back, Controls::kBackTop, Controls::kBackBottom);
         if (next.network_adapter != controls.network_adapter) {
             pins[kConnectorPort] ^= 1u << kConnectorBit;
             adc.set_level(kConnector, next.network_adapter ? kAdapterIn : kNothingIn);

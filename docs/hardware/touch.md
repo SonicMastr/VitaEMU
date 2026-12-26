@@ -15,7 +15,15 @@ checksum of three bytes follows, which is 0 and which nobody checks.
 command is done at once. The report, in object 34, has eight fingers of six bytes from
 `+0x0E`: id, or `0x80` for none, x and y of 11 bits, force.
 
-`ErnieBoard::set_controls` moves the fingers of the front one: the mouse in `--window`, or an
-`--input` file. `ErnieBoard::touch(n)` gives either panel to a test.
+The SoC's driver reads six fingers of the front and four of the back. On the front the points are those of the picture, two
+to a dot: 0-1919 and 0-1087. The pad on the back is as wide but not as high: its lines are 0-781, and the driver adds 108
+to put them where they are behind the picture.
 
-Tested by `touch_panel_registers`.
+`ErnieBoard::set_controls` moves the fingers, `Controls::front` and `Controls::back`, both in points of the picture; one
+beside the pad on the back is taken to its edge. They come from the mouse in `--window` (`tools/vitaemu/mouse_fingers.h`) or
+from an `--input` file. `ErnieBoard::touch(n)` gives either panel to a test.
+
+With the 3.65 firmware two fingers zoom in the Browser and in Photos. Neither of them listens to the back, so what has been
+seen of that pad is what the syscon's firmware says of it when it is asked.
+
+Tested by `touch_panel_registers`, `ernie_real_touch`, `input_script_fingers` and `mouse_is_fingers`.

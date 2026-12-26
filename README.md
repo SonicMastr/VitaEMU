@@ -251,7 +251,9 @@ reported as information ("stopped beyond what this build models"). Anything else
   keeps to the PC's clock; where the PC is too slow for that, it does not hurry afterwards. The
   keys are the console's: arrows; `X` `C` `V` `Z` cross, circle, triangle, square; `Q` `E`
   L and R; Enter start, Backspace select, `H` the PS button, `P` power, `+` `-` volume;
-  `W` `A` `S` `D` and `I` `J` `K` `L` the sticks. The mouse is a finger on the front.
+  `W` `A` `S` `D` and `I` `J` `K` `L` the sticks. The mouse is a finger on the front,
+  or on the pad on the back with Shift. With Ctrl there is a second finger on the opposite side of the middle: drag to zoom in
+  the Browser and in Photos.
   Hold `P`, `H` and `E` from the start for Safe Mode. `U` plugs the USB cable in and out.
   How the console is held: drag with the right button to tilt it (right lowers the right edge,
   up raises the top one; 0.25 degree a picture point), the wheel turns it (5 degrees a step), `R`
@@ -259,7 +261,8 @@ reported as information ("stopped beyond what this build models"). Anything else
 - `--input <file>` does the same from a file, at the same moments every time. One action a
   line: a time in milliseconds of the machine's clock, then `press`, `release` or `push`
   (a tenth of a second) and a button's name; `touch` or `tap` and a place in the 960 x 544
-  picture; `lift`; `stick left` or `stick right` and two numbers from 0 to 255; `cable in`
+  picture; `lift`; these three with `finger 2` (to 6) behind for another finger, or with `back` for the pad on the back (four
+  fingers, behind lines 54 to 444); `stick left` or `stick right` and two numbers from 0 to 255; `cable in`
   or `cable out`; `hdmi in|out`; `charger in|out`; `battery` and a percentage; `tilt` and pitch (-90 to 90) and roll,
   or `turn` and yaw (both -180 to 180), in whole degrees, and slowly with a time behind: `turn -40 in 4000`; or `shake`
   and `still`. `#` begins a comment. Example: `12000 push cross`.

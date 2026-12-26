@@ -2038,6 +2038,50 @@ void ernie_real_controls() {
     }
 }
 
+// The fingers, as the SoC's touch driver asks for them: 60 bytes for each side, six for each finger, which
+// begin with its number, or 0x80 for none. The lines of the back begin at the pad's own upper edge.
+void ernie_real_touch() {
+    Soc soc(real(make_nvs_journal(ramp(0xB60, 7)), true));
+    soc.long_frames();
+    soc.handshake(real_keys().keyset(0xB), 0xB);
+    soc.good(0x088F, Bytes{0, 12});  // the driver starts both panels anew and asks what they are
+    must_run(soc.rig, soc.rig.board.now() + 1 * kMs);
+    soc.good(0x088F, Bytes{1, 12});
+    must_run(soc.rig, soc.rig.board.now() + 100 * kMs);
+    CHECK(soc.good(0x0380).size() >= 8);
+    soc.good(0x0381, Bytes{1, 0x06, 1, 0xB4});  // both sides, with six fingers and four, every 11 ms
+    const auto look = [&](const Controls& c) {
+        soc.rig.board.set_controls(c);
+        for (int again = 0; again < 3; again++) {  // it answers with what it has, and looks anew
+            must_run(soc.rig, soc.rig.board.now() + 20 * kMs);
+            (void)soc.good(0x0300);
+        }
+        must_run(soc.rig, soc.rig.board.now() + 20 * kMs);
+        const Bytes answer = soc.good(0x0300);
+        CHECK(answer.size() >= 120);
+        return answer;
+    };
+    const auto finger = [](const Bytes& answer, unsigned side, unsigned n) { return part(answer, 60 * side + 6 * n, 6); };
+    const auto made = [](std::uint8_t id, unsigned x, unsigned y) {
+        return Bytes{id, static_cast<std::uint8_t>(x), static_cast<std::uint8_t>(x >> 8), static_cast<std::uint8_t>(y), static_cast<std::uint8_t>(y >> 8), 128};
+    };
+    const auto none = [&](const Bytes& answer, unsigned side, unsigned n) { return (finger(answer, side, n)[0] & 0x80) != 0; };
+    const Bytes nobody = look({});
+    for (unsigned n = 0; n < 6; n++)
+        CHECK(none(nobody, 0, n) && (n >= 4 || none(nobody, 1, n)));
+    Controls c;
+    c.front[0] = {true, 0, 0}, c.front[2] = {true, 1919, 1087}, c.front[5] = {true, 700, 300};
+    c.back[0] = {true, 5, 108}, c.back[1] = {true, 1000, 500}, c.back[3] = {true, 1919, 889};
+    const Bytes many = look(c);
+    CHECK(finger(many, 0, 0) == made(0, 0, 0) && none(many, 0, 1) && finger(many, 0, 2) == made(2, 1919, 1087) && finger(many, 0, 5) == made(5, 700, 300));
+    CHECK(finger(many, 1, 0) == made(0, 5, 0) && finger(many, 1, 1) == made(1, 1000, 392) && none(many, 1, 2) && finger(many, 1, 3) == made(3, 1919, 781));
+    c.front[2].down = c.back[1].down = false;
+    c.back[0].y = 0, c.back[3].y = 1087;  // beside the pad: its edge
+    const Bytes fewer = look(c);
+    CHECK(none(fewer, 0, 2) && !none(fewer, 0, 0) && none(fewer, 1, 1) && finger(fewer, 1, 0) == made(0, 5, 0) && finger(fewer, 1, 3) == made(3, 1919, 781));
+    CHECK(none(look({}), 1, 0));
+}
+
 // What is in the multi connector, as the kernel's USB driver asks for it: with none of the bits
 // 0xFB00 set, it makes port 2 a host's. A network adapter goes in, out, and in again.
 void ernie_real_connector() {
@@ -2152,6 +2196,7 @@ void register_ernie_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["ernie_real_no_lcd_board"] = ernie_real_no_lcd_board;
     tests["ernie_real_commands"] = ernie_real_commands;
     tests["ernie_real_controls"] = ernie_real_controls;
+    tests["ernie_real_touch"] = ernie_real_touch;
     tests["ernie_real_sticks"] = ernie_real_sticks;
     tests["ernie_machine_sleep"] = ernie_machine_sleep;
     tests["ernie_real_restart"] = ernie_real_restart;

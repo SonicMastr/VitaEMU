@@ -17,6 +17,7 @@
 #include <timeapi.h>
 
 #include "motion_keys.h"
+#include "mouse_fingers.h"
 
 using Clock = std::chrono::steady_clock;
 
@@ -53,6 +54,8 @@ struct Window::State {
     std::condition_variable changed;      // of these three
     std::thread artist;                   // there once it had something to draw
     std::optional<POINT> dragged;  // the right button's last place, in points of the picture
+    MouseFingers mouse;            // the left button's
+    unsigned mouse_x = 0, mouse_y = 0;
     int wheeled = 0;               // of the wheel, what has not made a step yet
 
     void draw_all() {
@@ -97,6 +100,8 @@ struct Window::State {
             controls.usb_cable = !controls.usb_cable;
         if (code == 'N' && down && !again)
             controls.network_adapter = !controls.network_adapter;
+        if (code == VK_CONTROL)  // a second finger comes or goes where the first one is
+            mouse.move(controls, mouse_x, mouse_y, down);
         if (code == 'R' && down)
             motion_keys::flat(controls.motion);
         if (code == 'T' && down && !again)
@@ -116,7 +121,8 @@ struct Window::State {
         const int pw = static_cast<int>(width * scale), ph = static_cast<int>(height * scale), x = (area.right - pw) / 2, y = (area.bottom - ph) / 2;
         return {x, y, x + pw, y + ph};
     }
-    void finger(HWND of, int x, int y) {
+    // The left button is down; with `two` there is a second finger, opposite.
+    void finger(HWND of, int x, int y, bool two) {
         RECT area;
         GetClientRect(of, &area);
         const std::lock_guard hold(lock);
@@ -124,9 +130,10 @@ struct Window::State {
         if (at.right <= at.left || at.bottom <= at.top)
             return;
         const auto part = [](int v, int from, int to, int points) {
-            return static_cast<std::uint16_t>(std::clamp((v - from) * points / (to - from), 0, points - 1));
+            return static_cast<unsigned>(std::clamp((v - from) * points / (to - from), 0, points - 1));
         };
-        controls.front[0] = {true, part(x, at.left, at.right, 1920), part(y, at.top, at.bottom, 1088)};
+        mouse_x = part(x, at.left, at.right, 1920), mouse_y = part(y, at.top, at.bottom, 1088);
+        mouse.move(controls, mouse_x, mouse_y, two);
     }
     // The right button pressed (`begins`) or moved with it held.
     void tilt(HWND of, int x, int y, bool begins) {
@@ -167,7 +174,7 @@ struct Window::State {
             controls.motion = motion;
             dragged.reset();
         }
-        controls.front[0].down = false;
+        mouse.lift(controls);
     }
 
     void paint(HDC to, const RECT& area) {
@@ -232,10 +239,14 @@ struct Window::State {
             return 0;
         case WM_LBUTTONDOWN:
             SetCapture(window);
+            if (self) {
+                const std::lock_guard hold(self->lock);
+                self->mouse.press((w & MK_SHIFT) != 0);  // with Shift on the back
+            }
             [[fallthrough]];
         case WM_MOUSEMOVE:
             if (self && (w & MK_LBUTTON))
-                self->finger(window, static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l)));
+                self->finger(window, static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l)), (w & MK_CONTROL) != 0);
             if (self && (w & MK_RBUTTON)) {
                 self->tilt(window, static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l)), false);
                 self->retitle(window);
