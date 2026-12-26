@@ -428,9 +428,12 @@ std::vector<const Texture*> Renderer::textures_of(GpuView& memory, const UssePro
 }
 
 std::uint64_t Renderer::geometry(Addr directory, const Command& command, const CodeBases& bases) {
-    Target& target = targets_[command[kTarget]];
+    Target& target = targets_[{directory, command[kTarget]}];
     if (command[kFlags] & kFirst)
         target = {};
+    target.screen = command[kScreen];
+    target.samples = command[kSamples];
+    target.places = command[kPlaces];
     textures_.next_scene();      // what it reads may have changed since the last picture
     textures_.conversions = {};  // which come with the picture
     if (command[kPrimitiveControl] != kPrimitives || (command[kTilerControl] & ~kTilerKnown) || command[kCutControl] != kCutting ||
@@ -1136,14 +1139,18 @@ void Renderer::set_up(const Draw& draw, unsigned number, Picture& picture, Hand&
 }
 
 std::uint64_t Renderer::scene(Addr directory, const Command& command, const CodeBases& bases) {
-    const auto found = targets_.find(command[kTarget]);
+    return scene(directory, command[kTarget], {command[kBackground], command[kBackground + 1], command[kBackground + 2]},
+                 GpuView(bus_, directory).words<64>(command[kDetails]), bases);
+}
+
+std::uint64_t Renderer::scene(Addr directory, std::uint32_t of, const std::array<std::uint32_t, 3>& background, const Details& details, const CodeBases& bases) {
+    const auto found = targets_.find({directory, of});
     if (found == targets_.end())
         throw GpuUnknown("a picture without any geometry");
     Target& target = found->second;
     GpuView memory(bus_, directory);
     textures_.next_scene();
     programs_.next_scene();
-    const auto details = memory.words<64>(command[kDetails]);
     for (unsigned n = 0; n < 2; n++) {
         const unsigned at = kConversions + 4 * n;
         textures_.conversions[n] = {details[at], details[at + 1], details[at + 2], details[at + 3], details[kConversions + 8 + n], details[kConversions + 10 + n]};
@@ -1152,7 +1159,7 @@ std::uint64_t Renderer::scene(Addr directory, const Command& command, const Code
         if ((details[word.at] & ~word.loose) != word.value)
             throw GpuUnknown("details with " + hex(details[word.at]) + " in word " + std::to_string(word.at));
     // The tiler's samples are the picture's.
-    if (details[36] != command[kPlaces] || details[8] != (command[kSamples] ? 2u : 0u))
+    if (details[36] != target.places || details[8] != (target.samples ? 2u : 0u))
         throw GpuUnknown("details with samples " + hex(details[36]) + " and " + hex(details[8]));
     auto job = std::make_unique<Job>();
     job->later.picture = handed_ + 1;
@@ -1161,18 +1168,18 @@ std::uint64_t Renderer::scene(Addr directory, const Command& command, const Code
         job->later.drawn = finished_;
     }
     Picture& picture = job->picture;
-    picture.width = (command[kScreen] & 0xFFF) + 1;
-    picture.height = (command[kScreen] >> 12 & 0xFFF) + 1;
+    picture.width = (target.screen & 0xFFF) + 1;
+    picture.height = (target.screen >> 12 & 0xFFF) + 1;
     picture.depth = std::bit_cast<float>(details[kDepthStart]);
     picture.stencil = details[kStencilStart] & 0xFF;
     picture.mask = details[kStencilStart] & kMaskStart;
     picture.directory = directory;
-    picture.samples = samples_of(command[kSamples]);
-    if (picture.samples == 1 && command[kPlaces] != kMiddle)
-        throw GpuUnknown("a sample at " + hex(command[kPlaces]));
+    picture.samples = samples_of(target.samples);
+    if (picture.samples == 1 && target.places != kMiddle)
+        throw GpuUnknown("a sample at " + hex(target.places));
     for (unsigned n = 0; n < picture.samples; n++) {
-        picture.sample_x[n] = static_cast<int>(command[kPlaces] >> (8 * n) & 15);
-        picture.sample_y[n] = static_cast<int>(command[kPlaces] >> (8 * n + 4) & 15);
+        picture.sample_x[n] = static_cast<int>(target.places >> (8 * n) & 15);
+        picture.sample_y[n] = static_cast<int>(target.places >> (8 * n + 4) & 15);
     }
 
     // The program at the end of a tile gives six words to what writes it to memory.
@@ -1210,7 +1217,7 @@ std::uint64_t Renderer::scene(Addr directory, const Command& command, const Code
                            picture.width * picture.fine_x(), picture.height * picture.fine_y());
     picture.masked = !picture.mask || picture.surface.keeps_mask();
 
-    picture.background = shading(memory, bases, {command[kBackground], command[kBackground + 1], command[kBackground + 2]}, nullptr, job->later, &picture);
+    picture.background = shading(memory, bases, background, nullptr, job->later, &picture);
     // What the triangles need of the memory. The triangles themselves are set up by whoever
     // draws the picture, so it is not known yet which of a draw's sides are seen.
     job->draws = std::move(target.draws);

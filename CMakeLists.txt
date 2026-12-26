@@ -187,6 +187,8 @@ add_library(vitaemu_ernie STATIC
     src/hw/gpu/gpu_queues.cpp
     src/hw/gpu/kept_tiles.cpp
     src/hw/gpu/pds.cpp
+    src/hw/gpu/event_core.cpp
+    src/hw/gpu/gpu_units.cpp
     src/hw/gpu/programs.cpp
     src/hw/gpu/renderer.cpp
     src/hw/gpu/colours.cpp
@@ -403,7 +405,7 @@ enable_testing()
 add_executable(vitaemu_tests tests/tests.cpp tests/tests_m2.cpp tests/tests_m3.cpp tests/tests_mep.cpp
     tests/tests_hw.cpp tests/tests_gic.cpp tests/tests_machine.cpp tests/tests_storage_hw.cpp tests/tests_syscon.cpp tests/tests_secure.cpp
     tests/tests_arm.cpp tests/tests_skbl.cpp tests/tests_syscon_update.cpp tests/tests_k0r.cpp tests/k0r_cases.cpp tests/tests_ernie.cpp
-    tests/tests_gpu.cpp tests/tests_gpu_time.cpp
+    tests/tests_gpu.cpp tests/tests_gpu_events.cpp tests/tests_gpu_units.cpp tests/tests_gpu_time.cpp
     tests/tests_gpu_transfer.cpp tests/tests_gpu_textures.cpp tests/tests_usse.cpp tests/tests_gpu_draw.cpp
     tests/tests_board.cpp
     tests/tests_sound.cpp
@@ -569,6 +571,8 @@ foreach(t
         arm_code_dropped_on_invalidate arm_code_dropped_across_pages arm_code_of_each_memory arm_code_dropped_through_alias arm_code_dropped_in_own_block arm_code_dropped_when_mixed arm_code_of_remapped_page arm_stores_to_code
         arm_shared_maintenance_reported arm_fresh_mode
         arm_core_number arm_sctlr_fixed_bits arm_mmu_on_unmapped arm_section_outlives_its_table arm_mmu_large_page arm_preload_engine_idle
+        gpu_events_numbers gpu_events_tests_and_calls gpu_events_memory gpu_events_registers gpu_events_programs gpu_events_tasks gpu_events_ends
+        gpu_units_start gpu_units_answers gpu_units_unknown gpu_units_timer gpu_units_page_lists gpu_units_copy gpu_units_pages gpu_units_device_pages gpu_units_scene
         gpu_view gpu_half_floats gpu_workers gpu_programs_known gpu_kept_tiles gpu_pds gpu_usse_arithmetic gpu_usse_slopes gpu_usse_pack_and_bits gpu_usse_blend
         gpu_usse_functions gpu_usse_repeats gpu_usse_pairs gpu_usse_branches gpu_usse_memory gpu_usse_textures gpu_usse_texture_forms gpu_usse_fixed_point gpu_usse_fixed_sums gpu_usse_four_bytes gpu_usse_packs_as_measured gpu_usse_shorts gpu_usse_local_memory gpu_usse_byte_tests gpu_usse_unknown
         gpu_texture_layouts gpu_texture_formats gpu_texture_planes gpu_texture_sampling gpu_texture_levels gpu_texture_eight_agree gpu_texture_changes gpu_usse_lanes_agree gpu_usse_eights_agree gpu_usse_special_values gpu_usse_moved_halves gpu_usse_which_core gpu_usse_settled gpu_usse_powers gpu_shader_floats gpu_corner_reciprocal gpu_lanes gpu_picture gpu_picture_same_every_way gpu_picture_again gpu_kept_tiles_limit gpu_picture_over_itself gpu_picture_only_places gpu_picture_copies gpu_picture_samples gpu_samples_mean gpu_picture_interpolates gpu_picture_coordinates gpu_picture_formats gpu_picture_depth_and_clip gpu_picture_cut gpu_picture_behind_the_eye gpu_picture_unknown gpu_microkernel gpu_queue_order gpu_picture_apart gpu_picture_apart_textures gpu_picture_apart_small gpu_picture_many_vertices gpu_picture_vertex_texture gpu_picture_vertex_registers gpu_picture_one_colour gpu_picture_unseen_texture gpu_picture_apart_fails ram_gate_waits
@@ -606,7 +610,7 @@ foreach(t
         debug_sdio_short_out debug_sdio_long_out debug_sdio_in debug_sdio_both_ways debug_sdio_interrupts debug_sdio_unknown_stops
         debug_sdio_packets cp_says_down cp_echoes cp_answers_cpup cp_clock_set cp_unknown_cpup_stops cp_takes_notices cp_says_up cp_kit_sleeps cp_passes_packets
         kit_packets_split kit_port_local_only kit_port_connects kit_port_bad_packet kit_tool_text kit_tool_starts_text kit_tool_runs drfp_reads drfp_pieces drfp_stays_inside drfp_writes drfp_read_only drfp_directories drfp_unknown_code loadp_spawn_packet
-        dmac_from_debug_sdio dmac_to_debug_sdio perf_monitor_timebase global_timer_counts global_timer_comparators
+        dmac_from_debug_sdio dmac_to_debug_sdio perf_monitor_timebase perf_monitor_marks global_timer_counts global_timer_comparators
         vip_cores vip_long_turns vip_timer_clocks vip_mailbox vip_dma_plain vip_dma_columns vip_dma_fill vip_turned_view vip_timer_and_kept vip_interrupt_levels vip_timer_interrupt vip_unit_slots vip_rests
         vip_second_firmware vip_second_firmware_broken vip_second_firmware_fields vip_second_firmware_pairs dmac_driver_ciphers dmac_driver_hashes
         vip_scanner vip_bits_reads vip_bits_parameters vip_bits_slice_header vip_bits_slice_data vip_bits_stops

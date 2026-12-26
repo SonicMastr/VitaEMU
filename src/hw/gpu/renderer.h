@@ -40,6 +40,10 @@ public:
     // that is not known. How many clocks it takes the GPU, by gpu_time.h.
     std::uint64_t geometry(Addr directory, const Command& command, const CodeBases& bases);
     std::uint64_t scene(Addr directory, const Command& command, const CodeBases& bases);
+    // The same as the units have it. target: which geometry; details: what the registers of the pixels'
+    // part are set to, in the driver's order; background: what the picture has where nothing is drawn.
+    using Details = std::array<std::uint32_t, 64>;
+    std::uint64_t scene(Addr directory, std::uint32_t target, const std::array<std::uint32_t, 3>& background, const Details& details, const CodeBases& bases);
 
     // Apart: scene() only prepares a picture, and another thread draws it: one the small ones (quick),
     // which geometry is made from, one all others. A picture waits for those before it that it
@@ -87,6 +91,7 @@ private:
         State state;
         UsseMachine::Uniforms uniforms{};  // of the vertices
         std::vector<Draw> draws;
+        std::uint32_t screen = 0, samples = 0, places = 0;
     };
     struct Shading;
     struct Triangle;
@@ -114,7 +119,7 @@ private:
     void draw_tile(const Picture& picture, unsigned x, unsigned y, Tile& tile, KeptTiles* kept) const;
 
     Bus& bus_;
-    std::map<std::uint32_t, Target> targets_;  // by where the render target's own data are
+    std::map<std::array<std::uint32_t, 2>, Target> targets_;  // by the address space and what names it there
     TextureCache textures_;
     ProgramCache programs_;
     // For vertices, on threads of their own: others may be drawing meanwhile. The first is

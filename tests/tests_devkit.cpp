@@ -1027,6 +1027,20 @@ void perf_monitor_timebase() {
     CHECK(throws<UnmappedOffset>([&] { (void)monitor.read(0x88, 2); }));
 }
 
+// Two banks of sixteen registers take marks for a trace: from programs, and from the GPU's
+// microkernel. Nothing is traced, so they go nowhere.
+void perf_monitor_marks() {
+    PerfMonitor monitor([] { return Picoseconds{0}; });
+    for (Addr bank : {0x0u, 0x1000u}) {
+        for (Addr at = bank; at < bank + 0x40; at += 4)
+            monitor.write(at, 4, 0x3400'0001);
+        CHECK(throws<UnmappedOffset>([&] { monitor.write(bank + 0x40, 4, 1); }));  // its status
+        CHECK(throws<UnmappedOffset>([&] { monitor.write(bank + 8, 2, 1); }));
+        CHECK(throws<UnmappedOffset>([&] { monitor.write(bank + 2, 4, 1); }));
+        CHECK(throws<UnmappedOffset>([&] { (void)monitor.read(bank + 8, 4); }));  // what it says is not known
+    }
+}
+
 }  // namespace
 
 void register_devkit_tests(std::map<std::string, std::function<void()>>& tests) {
@@ -1055,6 +1069,7 @@ void register_devkit_tests(std::map<std::string, std::function<void()>>& tests) 
     tests["dmac_to_debug_sdio"] = dmac_to_debug_sdio;
     tests["dmac_from_debug_sdio"] = dmac_from_debug_sdio;
     tests["perf_monitor_timebase"] = perf_monitor_timebase;
+    tests["perf_monitor_marks"] = perf_monitor_marks;
     tests["global_timer_counts"] = global_timer_counts;
     tests["global_timer_comparators"] = global_timer_comparators;
 }

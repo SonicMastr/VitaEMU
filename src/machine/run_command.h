@@ -115,6 +115,8 @@ struct RunRequest {
     std::optional<std::string> sd_adapter;
     // And the firmware gets a driver for it.
     bool sd_driver = false;
+    // A model answers in the place of the GPU's own control program.
+    bool gpu_model = false;
     // What the machine plays (SoundTrack), a little at a time: to a WAV file, and to whoever
     // listens.
     std::optional<std::filesystem::path> sound_file;

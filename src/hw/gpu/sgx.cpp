@@ -40,7 +40,7 @@ constexpr Addr kEachCore[] = {0x090, 0x094, 0x098, 0x09C, 0xA58, 0xA68, 0xA6C, 0
 }  // namespace
 
 Sgx::Sgx(Bus& bus, Diagnostics& diag, Scheduler& scheduler, std::function<Picoseconds()> now)
-    : bus_(bus), diag_(diag), now_(now), parts_(scheduler, std::move(now)), queues_(bus), renderer_(bus) {
+    : bus_(bus), diag_(diag), scheduler_(scheduler), now_(now), parts_(scheduler, std::move(now)), queues_(bus), renderer_(bus) {
     queues_.on_done = [this] { tell_host(); };
     queues_.on_start = [this](GpuPart part, std::uint64_t clocks, std::function<void()> end) {
         parts_.begin(part, clocks, [this, end = std::move(end)] {
@@ -62,6 +62,23 @@ Sgx::Sgx(Bus& bus, Diagnostics& diag, Scheduler& scheduler, std::function<Picose
     reset();
 }
 
+void Sgx::run_microkernel(bool itself) {
+    units_.reset();
+    if (!itself)
+        return;
+    units_ = std::make_unique<GpuUnits>(bus_, scheduler_, parts_, renderer_, now_);
+    units_->on_later = [this](const std::function<void()>& work) {
+        attempt(work);
+        update();
+    };
+}
+
+void Sgx::set_clock(std::uint64_t hz) {
+    parts_.set_clock(hz);
+    if (units_)
+        units_->set_clock(hz);
+}
+
 void Sgx::reset() {
     regs_.clear();
     for (const Addr at : kEveryCore)
@@ -77,6 +94,8 @@ void Sgx::reset() {
     renderer_.reset();
     running_ = waiting_ = false;
     control_ = 0;
+    if (units_)
+        units_->reset();
 }
 
 std::uint32_t& Sgx::reg(Addr offset) {
@@ -89,6 +108,8 @@ std::uint32_t& Sgx::reg(Addr offset) {
 std::uint32_t Sgx::read(Addr offset, unsigned size) {
     if (size != 4)
         throw UnmappedOffset(name(), offset);
+    if (units_)
+        return units_->read(offset);
     const Addr bank = offset / kBankSize;
     // No clock is on while nothing is being done, and the driver does not ask at another time.
     if (offset == kSharedClocks || offset == kSharedClocks2 || (bank >= kFirstCore && bank < kFirstCore + 4 && (offset % kBankSize == kClockStatus || offset % kBankSize == kClocks)))
@@ -107,6 +128,10 @@ std::uint32_t Sgx::read(Addr offset, unsigned size) {
 void Sgx::write(Addr offset, unsigned size, std::uint32_t value) {
     if (size != 4)
         throw UnmappedOffset(name(), offset);
+    if (units_) {
+        attempt([&] { units_->write(offset, value); });
+        return update();
+    }
     switch (offset) {
     case kClear:
         reg(kStatus) &= ~(value & ~kMaster);
@@ -131,7 +156,7 @@ void Sgx::write(Addr offset, unsigned size, std::uint32_t value) {
 
 void Sgx::update() {
     if (on_interrupt)
-        on_interrupt((reg(kStatus) & reg(kEnable)) || (reg(kStatus2) & reg(kEnable2)));
+        on_interrupt(units_ ? units_->interrupt() : (reg(kStatus) & reg(kEnable)) || (reg(kStatus2) & reg(kEnable2)));
 }
 
 void Sgx::tell_host() { reg(kStatus) |= kTold; }

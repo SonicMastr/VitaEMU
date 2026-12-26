@@ -196,7 +196,7 @@ void gpu_time_kick() {
     for (std::uint32_t n = 0; n < 2; n++) {
         Words c(64);
         c[0] = 256;
-        const Words fill{0x4000'0000 | 6 << 16 | 16, to, 0x5000'0000 | 6 << 16 | 16, to, 0x6000'0010, 0x1111'1111 * (n + 1), 0, 4u << 13 | 4};
+        const Words fill{0x4000'0000 | 6 << 16 | 16, to, 0x5000'0000 | 6 << 16 | 16, to, 0x6000'0010, 0x1111'1111 * (n + 1), 0, 4u << 13 | 4, 0x8000'0000};
         c[3] = static_cast<std::uint32_t>(fill.size());
         std::copy(fill.begin(), fill.end(), c.begin() + 4);
         c[55] = 1, c[56] = status + 4 * n, c[57] = 7;

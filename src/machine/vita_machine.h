@@ -156,6 +156,9 @@ public:
     // if it goes in without attach_network, or while the cable to the PC is in.
     void set_network_adapter(bool in);
 
+    // A model answers in the place of the GPU's own control program, its microkernel. Before the first `run`.
+    void model_gpu_microkernel();
+
     // The HDMI transmitter on I2C 1, with its line on GPIO 0's pin 13, and a monitor for its cable.
     // Before the first `run`; without it nobody answers there, and the firmware does without HDMI.
     void attach_hdmi();

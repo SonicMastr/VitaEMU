@@ -14,6 +14,7 @@ namespace {
 // The top byte of a surface's word, of a source position's word and of the control word.
 constexpr std::uint32_t kSource = 0x40, kDestination = 0x50, kSourcePosition = 0x10;
 constexpr std::uint32_t kColourKey = 2;  // the word before a key's value and mask
+constexpr std::uint32_t kEnd = 0x8000'0000;  // the last word, which the driver puts after the library's
 constexpr std::uint32_t kControl = 0x6000'0000, kFill = 0x10, kKeyed = 0x20, kHalve = 0x80, kKeyPass = 0x100;
 enum Layout : unsigned { kLinear = 0, kTiled = 1, kSwizzled = 2 };
 constexpr unsigned kRgba8888 = 6, kRgb2101010 = 13;  // formats
@@ -316,7 +317,11 @@ void fill(GpuView& memory, const Side& to, std::uint32_t colour) {
 // The three forms, after a key's three words if there is one:
 //   copy and halving  source, address, position, size; destination, address; control, position, size
 //   fill              source, address; destination, address; control, colour, position, size
-std::uint64_t transfer(GpuView& memory, const std::vector<std::uint32_t>& words) {
+// and the end.
+std::uint64_t transfer(GpuView& memory, std::vector<std::uint32_t> words) {
+    if (words.empty() || words.back() != kEnd)
+        refuse("without an end");
+    words.pop_back();
     const bool keyed = !words.empty() && words[0] == kColourKey;
     const std::size_t first = keyed ? 3 : 0;
     if (words.size() < first + 8)

@@ -5,11 +5,15 @@ namespace vitaemu {
 namespace {
 constexpr Addr kTraceStatus = 0x0084, kTimebaseLow = 0x0088, kTimebaseHigh = 0x008C, kEventMask0 = 0x1048, kEventMask1 = 0x1050,
                kControl = 0x10BC, kStartLow = 0x10C0, kStartHigh = 0x10C4;
+constexpr Addr kMarksOfUsers = 0x0000, kMarksOfTheKernel = 0x1000, kMarksSize = 0x40;  // two banks of 16
 constexpr std::uint32_t kOn = 1;
 constexpr std::uint64_t kTicksPerMicrosecond = 333;  // ScePamgr tells its users so (docs/STANDINS.md)
 
 bool setting(Addr offset) {
     return offset == kEventMask0 || offset == kEventMask1 || offset == kControl || offset == kStartLow || offset == kStartHigh;
+}
+bool mark(Addr offset) {
+    return offset % 4 == 0 && (offset - kMarksOfUsers < kMarksSize || offset - kMarksOfTheKernel < kMarksSize);
 }
 }  // namespace
 
@@ -35,6 +39,8 @@ std::uint32_t PerfMonitor::read(Addr offset, unsigned size) {
 }
 
 void PerfMonitor::write(Addr offset, unsigned size, std::uint32_t value) {
+    if (size == 4 && mark(offset))
+        return;  // it goes into the trace, and nothing is traced
     // What another bit of the control does is not known.
     if (size != 4 || !setting(offset) || (offset == kControl && value > kOn))
         throw UnmappedOffset(name(), offset);

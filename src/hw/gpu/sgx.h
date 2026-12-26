@@ -1,12 +1,13 @@
 // The GPU, an SGX543MP4+: its registers, and what the driver sees of the program that its
-// shader cores run for it, the microkernel. That program does not run: its commands are
-// answered as it answers them. docs/hardware/gpu.md, STANDINS row 103.
+// shader cores run for it, the microkernel. That program runs if run_microkernel says so; otherwise
+// its commands are answered as it answers them. docs/hardware/gpu.md, STANDINS row 103.
 #pragma once
 
 #include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 
 #include "core/bus.h"
 #include "core/device.h"
@@ -15,6 +16,7 @@
 #include "hw/gpu/gpu_memory.h"
 #include "hw/gpu/gpu_parts.h"
 #include "hw/gpu/gpu_queues.h"
+#include "hw/gpu/gpu_units.h"
 #include "hw/gpu/renderer.h"
 
 namespace vitaemu {
@@ -29,7 +31,9 @@ public:
     void write(Addr offset, unsigned size, std::uint32_t value) override;
     void reset() override;
 
-    void set_clock(std::uint64_t hz) { parts_.set_clock(hz); }  // 111 MHz from the start
+    void set_clock(std::uint64_t hz);  // 111 MHz from the start
+    // The microkernel itself runs, and nothing answers in its place; or the other way round. Before the start.
+    void run_microkernel(bool itself = true);
     std::function<void(bool level)> on_interrupt;
 
     // Pictures may be drawn on another thread while the machine goes on, which it cannot tell
@@ -55,10 +59,12 @@ private:
 
     Bus& bus_;
     Diagnostics& diag_;
+    Scheduler& scheduler_;
     std::function<Picoseconds()> now_;
     GpuParts parts_;
     GpuQueues queues_;
     Renderer renderer_;
+    std::unique_ptr<GpuUnits> units_;  // if the microkernel runs: then all that follows is idle
     std::map<Addr, std::uint32_t> regs_;
     bool running_ = false;
     bool waiting_ = false;  // a command waits until nothing is being done

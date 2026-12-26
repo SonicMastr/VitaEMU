@@ -18,6 +18,7 @@ using Data = std::vector<std::uint8_t>;
 
 constexpr Addr kDram = 0x4000'0000;
 constexpr std::uint32_t kGpu = 0x6000'0000;  // where the GPU sees the memory from kData on
+constexpr std::uint32_t kEnd = 0x8000'0000;  // the driver puts it after the library's words
 constexpr Addr kData = kDram + 0x10'0000, kDirectory = kDram, kTable = kDram + 0x1000;
 
 struct Plane {  // memory that the GPU sees: 4 MiB from kGpu
@@ -32,7 +33,11 @@ struct Plane {  // memory that the GPU sees: 4 MiB from kGpu
             bus.write(kTable + 4 * n, 4, (kData + n * 0x1000) | 1);
     }
     GpuMemory memory() { return GpuMemory(bus, kDirectory); }
-    void run(const Words& words) {
+    void run(Words words) {
+        words.push_back(kEnd);
+        run_just(words);
+    }
+    void run_just(const Words& words) {
         GpuView view(bus, kDirectory);
         transfer(view, words);
     }
@@ -492,6 +497,11 @@ void gpu_transfer_unknown() {
     longer = full;
     longer.push_back(0);
     CHECK(stops(longer));
+    // No end, or two
+    CHECK(throws<GpuUnknown>([&] { p.run_just({}); }) && throws<GpuUnknown>([&] { p.run_just(plain); }) && throws<GpuUnknown>([&] { p.run_just(full); }));
+    longer = plain;
+    longer.push_back(kEnd);
+    CHECK(stops(longer));
     // Control words
     for (const std::uint32_t control : {0x6000'0001u, 0x6000'0040u, 0x6000'0100u, 0x6000'0200u, 0x6000'1000u, 0x6100'0000u, 0x7000'0000u, 0u})
         CHECK(stops(with(plain, 6, control)) && stops(with(half, 6, control | 0x80)));
@@ -549,8 +559,8 @@ struct TransferRing {
     void add(Plane& p, const Words& words, std::uint32_t wait_value, std::uint32_t wait_at, std::uint32_t done_at, std::uint32_t status_at) {
         Words c(64);
         c[0] = 256;
-        c[3] = static_cast<std::uint32_t>(words.size());
-        std::copy(words.begin(), words.end(), c.begin() + 4);
+        c[3] = static_cast<std::uint32_t>(words.size()) + 1;
+        *std::copy(words.begin(), words.end(), c.begin() + 4) = kEnd;
         c[30] = 1;  // one source: this count must be reached, and goes up
         c[31] = wait_value;
         c[32] = wait_at;

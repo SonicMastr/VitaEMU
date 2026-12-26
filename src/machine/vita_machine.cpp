@@ -423,8 +423,11 @@ void VitaMachine::map_vip() {
     };
 }
 
+void VitaMachine::model_gpu_microkernel() { gpu_->run_microkernel(false); }
+
 void VitaMachine::map_gpu() {
     gpu_ = std::make_shared<Sgx>(arm_bus, cmep.diag, scheduler, [this] { return now(); });
+    gpu_->run_microkernel();
     gpu_->on_interrupt = [this](bool level) { gic_->set_line(52, level); };
     gpu_->draw_apart(true);
     cmep.pervasive().on_gpu_clock = [this](unsigned mhz) { gpu_->set_clock(std::uint64_t{mhz} * 1'000'000); };

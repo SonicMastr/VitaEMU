@@ -60,9 +60,9 @@ lists the milestones; 1 to 7 are done and 8 is under way. In the order of a boot
 | ARM, kernel | the kernel's modules, threads and drivers; the boot logo | [kernel-start.md](docs/boot/kernel-start.md) |
 | Shell | `SceShell` and the applications it starts, as user processes, drawing with the GPU | [gpu.md](docs/hardware/gpu.md) |
 
-One part is a *model*: the GPU's microkernel, whose commands are answered as it would, without
-running it. The GPU's shader programs are run for what they are, in software, and what it draws was
-compared bit by bit with a dev kit's ([gpu.md](docs/hardware/gpu.md#what-was-measured)). How long that
+The GPU's microkernel, a program of the firmware's that runs on the GPU itself and takes the driver's
+commands, runs too ([gpu.md](docs/hardware/gpu.md#the-microkernel)). The GPU's shader programs are run for
+what they are, in software, and what it draws was compared bit by bit with a dev kit's ([gpu.md](docs/hardware/gpu.md#what-was-measured)). How long that
 takes the console follows a formula fitted to the same kit
 ([gpu.md](docs/hardware/gpu.md#what-takes-how-long)). Venezia, the media
 processor, runs its own firmware on eight MeP cores with their vector unit
@@ -212,6 +212,7 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--syscon firmware|model] [--window] [--picture <file>] [--sound <file>]
             [--microphone <file>]
             [--seconds <n>] [--input <file>] [--keep-writes [--resume <file>]] [--measure] [--cp-time <seconds>]
+            [--gpu-model]
             [--kit-port <n>] [--usb qcma|<folder>]
             [--network test|internet|<recording> [--network-lan] [--network-imported] [--network-record <file>]
              [--network-adapter smsc|realtek] [--usb-hub]]
@@ -244,6 +245,8 @@ reported as information ("stopped beyond what this build models"). Anything else
 - `--syscon firmware` (the default) runs the system controller's own firmware, on an emulated
   78K0R. The console needs `syscon_update.bin`, which `install` puts there; a console installed
   before that is installed again, or run with `--syscon model`, a stand-in that answers at once.
+- `--gpu-model` lets a model answer in the place of the GPU's microkernel. It knows less than the program
+  does; use it only if a run stops in the program.
 - `--window` shows the panel's picture as it changes. Closing the window ends the run. The console
   keeps to the PC's clock; where the PC is too slow for that, it does not hurry afterwards. The
   keys are the console's: arrows; `X` `C` `V` `Z` cross, circle, triangle, square; `Q` `E`

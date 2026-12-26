@@ -101,6 +101,8 @@ void GpuView::read(std::uint32_t at, void* out, std::size_t size) {
 }
 
 std::uint32_t GpuView::word(std::uint32_t at) {
+    if (at % kPage <= kPage - 4)
+        return little(page(at) + at % kPage);
     std::uint8_t bytes[4];
     read(at, bytes, 4);
     return little(bytes);

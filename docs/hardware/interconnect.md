@@ -28,8 +28,11 @@ Tested by `register_list_kinds` and, from ARM code, `vita_machine_soc_map`.
 ## The performance monitor, `0xE50D0000` (size `0x2000`)
 
 psp2 `perfmon_regs.h`; `PerfMonitor`. A development kit starts `ScePamgr` (switch 212), which sets the trace off and
-switches the timebase on. The first page is the one mapped into processes; only the timebase (`+0x88`, `+0x8C`) is there.
+switches the timebase on. The first page is the one mapped into processes; the timebase (`+0x88`, `+0x8C`) and a bank for marks are there.
 It counts 333 to a microsecond of the machine's time while bit 0 of the control (`+0x10BC`) is set, and starts from
 `+0x10C0` and `+0x10C4` (the lower 32 bits and the 16 above them): 0 at the start of the console, and what the timebase
 said before when it wakes from a sleep. The event masks (`+0x1048`, `+0x1050`) are storage. Nothing is traced, which is
-what the status (`+0x84`) says before a sleep; every other offset, another bit of the control included, stops.
+what the status (`+0x84`) says before a sleep. Two banks of sixteen registers, at `+0` and at `+0x1000`, take marks for the
+trace: writes there go nowhere, and what they read as is not known. The GPU's microkernel writes such marks (`+0x1008`)
+for each piece of work, when the driver has given it this page and not plain memory: on a kit in development mode. Every
+other offset, another bit of the control included, stops. Tested by `perf_monitor_timebase` and `perf_monitor_marks`.

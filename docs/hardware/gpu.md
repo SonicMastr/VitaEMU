@@ -2,9 +2,9 @@
 
 A PowerVR SGX543MP4+: four shader cores and what cuts a picture into tiles, at `0xE8400000`
 (size `0x20000`), interrupt 52. A program of Sony's, the **microkernel**, runs on the cores and
-takes commands from the driver. **VitaEMU does not run it.** `Sgx` and `GpuQueues` take the
-commands as it would (`STANDINS.md`, 103), and `Renderer` does the drawing on the host
-(`STANDINS.md`, 106).
+takes commands from the driver. The driver loads it from the firmware, and VitaEMU runs it
+([below](#the-microkernel)). What it sets to work is `Renderer`, which does the drawing on the host
+(`STANDINS.md`, 106), and the 2D engine.
 
 Sources: runs of the 3.65 firmware, and how its driver and graphics library build their
 commands. What is not listed here is not known, and stops the run.
@@ -23,13 +23,51 @@ Banks of `0x4000` bytes: every core at once, what they share, then each core's o
 | `0xC78`, `0xC84`, `0xC38 + 4n` | which page directory the microkernel uses, and the directories |
 | `0x8AC0`, `0x8AC8` | writing 1 starts the microkernel; tells it of a command |
 
-The rest keep what the driver writes.
+The rest keep what the driver writes. The microkernel uses many more: see `gpu_units.cpp`.
 
 ## Memory
 
 A directory of 1,024 entries, 4 MiB each: bit 0 valid, bits 3:1 the size of its pages (4 KiB to
 4 MiB in steps of four), and where the table of pages is. An entry of that table: bit 0 valid,
 and the page.
+
+## The microkernel
+
+It is not a program that goes round and round. Something happens, a task starts, does what there is to
+do and ends; what has to stay is in registers that all tasks share, and in memory.
+
+- **Events.** Two words have a bit for each thing that can happen: the timer, the end of a geometry, a
+  picture or a copy, the driver writing `0x8AC8`. A small PDS program (`0x8A68`) computes with the two
+  words, branches, and starts the task at one of several places. What happens while a task runs is
+  told to the next one.
+- **`EventCore`** is the processor: 32-bit whole numbers, one lane. A task has 128 temporary and 128
+  primary registers, four predicates, two index registers and a link for calls. It reads and writes
+  memory and the GPU's own registers, takes locks and starts further tasks, also on the other pipe. An
+  instruction that is not known stops the run.
+- **`GpuUnits`** is what lies behind the registers. A request to load, store or forget something is done
+  at once and answered with a bit in a status register. Geometry (`0x200`), a picture (`0x428`) and
+  the words of a copy (`0x4180`) go to the renderer and the 2D engine with what the registers
+  say, and an event tells when the time for them is over. Counters that the microkernel compares
+  with what they were 1 ms ago, to see whether a part hangs, go on while the part works.
+- **Memory** is seen through one of the page directories, by a number for each unit in `0xC78`. The pages
+  are remembered until a write to `0xC34`, as on the chip. A page can be a device's: that is how the microkernel
+  leaves marks in the [performance monitor](interconnect.md#the-performance-monitor-0xe50d0000-size-0x2000).
+
+Checked with the 3.65 firmware for development kits: the start, the home screen, sleep, a film, and the Browser,
+Photos with the camera, Content Manager, Music, Settings, Trophies and Videos. The last picture of the film and of each of
+these applications is the same to the bit as with the model below. With the consumer firmware for kits: the
+start, up to the choice of a language in the first setup. The driver's copies were tried with a fill, a
+copy and a halving that were put into the shell's own ring, since nothing in the firmware copies.
+
+It costs about 2 % of a PC's time. Its own instructions take no time of the console's: that is in the
+fixed parts of the [formulas](#what-takes-how-long).
+
+Tests: `gpu_events_*` for the processor and `gpu_units_*` for the units, with programs of our own.
+
+**The model.** `--gpu-model` answers the driver as the microkernel would, without running it (`Sgx`,
+`GpuQueues`). It knows neither priorities nor contexts that are held in the middle of a scene, and is only
+there for a program that the microkernel stops at here. The next section is what it goes by; the
+layout of the commands is the driver's.
 
 ## Commands
 
@@ -51,14 +89,14 @@ for it is:
 A command in a ring waits until the counters it names have the values it names. When it is done
 they are counted up, its status words are written, and the driver gets an interrupt. The last
 piece of geometry of a scene is followed by the picture. All that takes time: see "What takes how
-long". Power, hold and forget wait until nothing is being done (assumed).
+long". Power, hold and forget wait until nothing is being done (assumed by the model).
 
 The copies, fills and halvings of `0x0C1` are done by `transfer.cpp`: see Transfers.
 
 ## Transfers
 
-The words that libgxm's three calls make, for the 2D engine (PTLA). At most 26. A colour key comes
-first: `2`, the value, the mask. Then:
+The words that libgxm's three calls make, for the 2D engine (PTLA). At most 25, and an end that the
+driver puts after them: `0x80000000`. A colour key comes first: `2`, the value, the mask. Then:
 
 | | |
 |---|---|

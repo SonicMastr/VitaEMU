@@ -24,6 +24,7 @@ public:
     void set_clock(std::uint64_t hz);
     // The part has nothing to do. end: is called when it is done, and may begin something else.
     void begin(GpuPart part, std::uint64_t clocks, std::function<void()> end);
+    bool busy(GpuPart part) const { return static_cast<bool>(parts_[static_cast<unsigned>(part)].end); }
 
     // Pixels come first: geometry beside them gets so far ahead, in clocks from its own start, and
     // then waits until they are done. A transfer beside them takes twice the time.
