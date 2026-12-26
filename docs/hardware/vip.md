@@ -62,7 +62,7 @@ the line's high four at 25-28.
 Both cores: interrupts 0000-0007, the DMA 1000-1006 (a second request can wait behind the first; forms
 with columns, fills and lists), a timer 4000-4007, some words that are only kept.
 
-The timer counts down from `0xFFFFFFFF` at 4004. 4007 is a number of ticks, and writing 1 to 4005 asks for
+The timer counts clocks down from `0xFFFFFFFF` at 4004. 4007 is a number of ticks, and writing 1 to 4005 asks for
 interrupt 4 once so many have gone by; writing 0 takes that back.
 
 | PU0 | What |
@@ -80,6 +80,38 @@ interrupt 4 once so many have gone by; writing 0 takes that back.
 | 7400 | deblocking |
 | 7500 | channels: the addresses of what goes to memory for a macroblock |
 | 7600, 7700 | reference lists, weights |
+
+## Time
+
+An instruction takes **28/16 clocks** (`Vip::kClocksOf16`), whatever it is, at the frequency of the level that the
+ARM chose; the kernel gives the VIP 222 MHz when a film begins. What the units do costs nothing of its own. Tested by
+`vip_timer_clocks` and `vita_machine_vip`.
+
+This is from a dev kit, where a program of our own had the system's decoder show the same films over and over,
+as fast as it could. Such a program gets the first firmware, whose instructions for the same films were counted
+on a bench, where its own periods (below) do not hold it up. "Fitted" is 28/16 clocks at 222 MHz for each instruction and 1.26 ms
+for each picture:
+
+| Film | Instructions a picture | On the kit | Fitted |
+|---|---|---|---|
+| 640x480, I and P pictures of 12.7 KB | 563,000 | 5.74 ms | 5.72 ms |
+| 640x368, I | 447,000 | 4.74 ms | 4.80 ms |
+| 640x368, P | 441,000 | 4.82 ms | 4.76 ms |
+| 320x240, P | 158,000 | 2.56 ms | 2.51 ms |
+| 160x112, P | 54,000 | 1.75 ms | 1.69 ms |
+| 128x96, P | 47,000 | 1.70 ms | 1.63 ms |
+| 128x96, P, noise of 5.8 KB | 70,000 | 1.68 ms | 1.82 ms |
+| 640x368, every other picture B | 432,000 | 5.75 ms | 4.69 ms |
+
+- Only the product is measured. How much of it is the cores' and how much is waiting for the units is not known.
+- B pictures take about 2 ms more than their instructions explain, 500 clocks a macroblock. This must be the units'
+  work: these pictures have no more instructions than P pictures. It is not modelled.
+- Where the 1.26 ms come from is not known. More picture buffers do not change them. They are not modelled
+  either, so small pictures are done too soon here.
+- The first firmware works in periods of 0x200000 ticks of its timer. Films whose pictures are shown in the order
+  they come get two pictures a period, and on the kit those take 4.74 ms each at any size up to 640x368: the
+  timer counts at 222 MHz.
+- The second firmware, the one of Videos, has not been timed.
 
 ## The second firmware
 

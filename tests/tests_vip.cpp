@@ -474,12 +474,37 @@ void vip_rests() {
     RunResult r = c.vip.run(1000);
     CHECK(!c.diag.stopped());
     CHECK(r.reason == StopReason::Budget && r.cycles == 1000 && !c.vip.stays_asleep());
+    // The timer's 5,000 clocks are 2,857 instructions.
     CHECK(c.video->bytes()[0x104] == 0x66);
-    r = c.vip.run(3000);
-    CHECK(r.cycles == 3000 && c.word(0x4000'0104) == 0);
+    r = c.vip.run(1500);
+    CHECK(r.cycles == 1500 && c.word(0x4000'0104) == 0);
     r = c.vip.run(10'000);
     CHECK(!c.diag.stopped() && c.word(0x4000'0104) == 0x5A);
-    CHECK(r.reason == StopReason::Sleep && r.cycles > 900 && r.cycles < 1200 && c.vip.stays_asleep());
+    CHECK(r.reason == StopReason::Sleep && r.cycles > 350 && r.cycles < 700 && c.vip.stays_asleep());
+}
+
+// The timer counts clocks, of which an instruction takes 28/16.
+void vip_timer_clocks() {
+    Asm a(0x0080'0000);
+    a.ldc(r1, c_id); a.srli(r1, 16); a.bnez(r1, "rest");
+    a.li(r1, 0xFFFF'FFFF); a.stcb(r1, 0x4004);
+    a.movi8(r1, 1); a.stcb(r1, 0x4000); a.stcb(r1, 0x4002);
+    a.li(r10, 0x4000'0100);
+    a.ldcb(r2, 0x4004);
+    a.li(r6, 1000); a.label("wait"); a.addi(r6, -1); a.nop(); a.nop(); a.bnei(r6, 0, "wait");
+    a.ldcb(r3, 0x4004);
+    a.sub(r2, r3); a.sw(r2, r10);
+    a.label("rest"); a.halt();
+    for (const std::uint64_t length : {64, 50'000}) {
+        Chip c;
+        c.load(a);
+        c.vip.clock = [&] { return c.vip.instructions(); };
+        c.vip.hold(false);
+        while (!c.vip.stays_asleep())
+            CHECK(c.vip.run(length).reason != StopReason::Fault);
+        const std::uint32_t clocks = c.word(0x4000'0104);
+        CHECK(clocks >= 7000 && clocks < 7020);
+    }
 }
 
 // Whole turns can be of any length, as Venezia's can (venezia_long_turns): each core has a timer
@@ -576,5 +601,6 @@ void register_vip_tests(std::map<std::string, std::function<void()>>& tests) {
     tests["vip_timer_interrupt"] = vip_timer_interrupt;
     tests["vip_unit_slots"] = vip_unit_slots;
     tests["vip_long_turns"] = vip_long_turns;
+    tests["vip_timer_clocks"] = vip_timer_clocks;
     tests["vip_rests"] = vip_rests;
 }

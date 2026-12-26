@@ -27,6 +27,9 @@ class Vip : public Device {
 public:
     static constexpr unsigned kCores = 2;
     static constexpr std::uint64_t kClockHz = 222'000'000;
+    // The clocks that 16 instructions take on average, with what the cores wait for: measured on a dev
+    // kit (docs/hardware/vip.md, "Time").
+    static constexpr std::uint64_t kClocksOf16 = 28;
     struct Memory {
         Addr base = 0;
         std::shared_ptr<Ram> ram;
@@ -40,7 +43,7 @@ public:
     std::function<VipWindows()> windows;                          // asked for as the cores are let go
     std::function<void(unsigned core, bool level)> on_interrupt;  // to the ARM
     std::function<void()> on_work;                                // the cores have something to do
-    std::function<std::uint64_t()> clock;                         // the time in clocks of the cores, as a turn begins
+    std::function<std::uint64_t()> clock;                         // the time as a turn begins, in instructions at kClockHz
 
     void hold(bool held);  // in reset
     bool held() const { return !running_; }

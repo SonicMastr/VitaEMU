@@ -76,7 +76,11 @@ With 21/16 for all of them a call takes between 11 % less and 13 % more than on 
 measured: that the clock is 166 MHz is what the driver asks for, and the frequencies are from the wiki. What makes
 the difference between the calls are mostly the caches: with one of 8 KiB for data (two ways, lines of 64 bytes)
 and about 55 clocks for a miss, the largest error is 10 %, and with one for code as well 7 %. That
-would cost the host time at every access, so it is not modelled. Video has not been timed on the kit.
+would cost the host time at every access, so it is not modelled.
+
+Video was timed afterwards, and 21/16 is too little for it. Encoding H.264 takes 3 to 9 % less time than on the kit with CABAC (14 % at the least rate) and 19 to 26 %
+less with CAVLC. Decoding MPEG-4 takes about 45 % less: 1.9 instead of 3.3 ms for a picture of 128x96, 18.7 instead of
+34 ms for one of 320x240. The kit's times have the library's part in them.
 
 ## What the firmware can do
 

@@ -72,7 +72,9 @@ on it, and the tests check them with that firmware. The sound of MP3, AAC, ATRAC
 H.264 encoder are a dev kit's byte for byte, as is the converter that turns them into colours for the screen ([display.md](docs/hardware/display.md#what-the-converter-does)). The time that
 sound and JPEG calls take is within about 13 % of that kit's ([venezia.md](docs/hardware/venezia.md#time)). An H.264 recording with CABAC that gets larger than its
 level allows stops the run. The VIP, the second video chip, runs its own firmware
-too and decodes H.264 pictures exactly ([vip.md](docs/hardware/vip.md)), interlaced ones too.
+too and decodes H.264 pictures exactly ([vip.md](docs/hardware/vip.md)), interlaced ones too. How fast its cores
+are is fitted to the same kit ([vip.md](docs/hardware/vip.md#time)); pictures predicted from both sides and very small
+ones are still done sooner than there.
 A development kit's communication processor is a model ([debug-sdio.md](docs/hardware/debug-sdio.md)); its network plug is
 a port of this PC, where `vitaemu-kit` shows what the kernel and programs print.
 Sound goes the way it does in the console, through its two mixers to the codec, so the volume keys and mute work.

@@ -102,7 +102,7 @@ constexpr unsigned kUsbPort = 2;
 constexpr unsigned kPspInterrupt = 64;             // of line 0 from the PSP
 constexpr unsigned kPspArmLines = 16;              // from 80 the numbers are Venezia's
 constexpr Picoseconds kSecond = 1'000'000'000'000ull;
-constexpr Picoseconds kVipClock = kSecond / Vip::kClockHz;
+constexpr Picoseconds kVipInstruction = kSecond * Vip::kClocksOf16 / (Vip::kClockHz * 16);
 constexpr std::uint64_t kVipMhz[] = {0, 41, 55, 83, 111, 166, 222};
 constexpr Picoseconds kIdleSyscon = kSecond / 1000;    // how far it may be behind while no frame is open
 constexpr unsigned kCardInterrupt = 60, kMsifInterrupt = 61;  // something went into the memory card slot or came out; its controller
@@ -389,7 +389,7 @@ void VitaMachine::map_vip() {
     Pervasive& p = cmep.pervasive();
     vip_->on_interrupt = [this](unsigned core, bool level) { gic_->set_line(56 + core, level); };
     vip_->on_work = [this] { wake_ends_slice(); };
-    vip_->clock = [this] { return static_cast<std::uint64_t>(now() / kVipClock); };
+    vip_->clock = [this] { return static_cast<std::uint64_t>(now() / kVipInstruction); };
     vip_->windows = [&p] { return VipWindows{p.peek(0x10100), {p.peek(0x10114), p.peek(0x10110)}}; };
     for (unsigned n = 0; n < Vip::kCores; n++)
         cmep.diag.name_processor(kVip0 + n, "vip " + std::to_string(n));
@@ -418,7 +418,7 @@ void VitaMachine::map_vip() {
         venezia_instruction_ = mhz ? kSecond * Venezia::kClocksOf16 / (std::uint64_t{mhz} * 16'000'000) : 0;
     };
     p.on_vip_clock = [this](unsigned level) {
-        vip_instruction_ = level ? kSecond / (kVipMhz[level] * 1'000'000) : 0;
+        vip_instruction_ = level ? kSecond * Vip::kClocksOf16 / (kVipMhz[level] * 16'000'000) : 0;
         time_[kVip] = std::max(time_[kVip], now());
     };
 }
@@ -979,7 +979,7 @@ std::uint64_t VitaMachine::until_event(unsigned processor) const {
 // one, to the end of the turn in which the loop would find something else to do; what wakes another
 // processor ends it at the end of a turn too (wake_ends_slice).
 std::uint64_t VitaMachine::turns_alone(unsigned processor) const {
-    if (frame_open_ || (processor == kVip && vip_instruction_ != kVipClock))  // else its turns begin by the clock
+    if (frame_open_ || (processor == kVip && vip_instruction_ != kVipInstruction))  // else its turns begin by the clock
         return kVeneziaSlice;
     for (unsigned p = 0; p < kProcessors; p++)
         if (p != processor && awake(p))
@@ -991,7 +991,7 @@ std::uint64_t VitaMachine::turns_alone(unsigned processor) const {
         until = std::min(until, motion_->now() + kIdleSyscon - ernie_start_);
     if (until <= time_[processor])
         return kVeneziaSlice;
-    const Picoseconds turn = kVeneziaSlice * (processor == kVip ? kVipClock : venezia_instruction_);
+    const Picoseconds turn = kVeneziaSlice * (processor == kVip ? kVipInstruction : venezia_instruction_);
     return (until - time_[processor] + turn - 1) / turn * kVeneziaSlice;
 }
 

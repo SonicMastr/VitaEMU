@@ -1997,10 +1997,10 @@ void vita_machine_vip() {
         CHECK(get(kLock + 0x2000) == 0);
         return took;
     };
-    // 40,000 instructions at 222 MHz and at 55: 180 and 727 microseconds.
+    // 40,000 instructions of 28/16 clocks at 222 MHz and at 55: 315 and 1,273 microseconds.
     const Picoseconds fast = timed(6), slow = timed(2);
-    CHECK(fast > 170'000'000 && fast < 200'000'000);
-    CHECK(slow > 3 * fast && slow < 5 * fast);
+    CHECK(fast > 312'000'000 && fast < 330'000'000);
+    CHECK(slow > 1'260'000'000 && slow < 1'330'000'000);
 
     // A level that is none, with the cores let go.
     VitaMachine m(small());

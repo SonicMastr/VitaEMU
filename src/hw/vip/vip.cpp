@@ -20,6 +20,8 @@ constexpr std::size_t kBank0Size = 0x4000, kBank1Size = 0x1'0000;
 constexpr std::uint32_t kRamConfiguration = kBank0Size / 1024 << 16 | 4 << 12 | kBank1Size / 1024;
 constexpr unsigned kMailboxInterrupt = 1;
 
+std::uint64_t clocks(std::uint64_t instructions) { return instructions * Vip::kClocksOf16 / 16; }
+
 class Locks : public Device {
 public:
     const char* name() const override { return "the pervasive locks"; }
@@ -169,7 +171,7 @@ Vip::Core::Core(Vip& owner, unsigned number, const VipWindows& w)
     else
         units = std::make_unique<VipUnits>(bus, *bank1, w.work, owner.diag_, raise);
     control.units = units.get();
-    control.clock = [this] { return turn_began + cpu.instructions(); };
+    control.clock = [this] { return clocks(turn_began + cpu.instructions()); };
     cpu.swapped_lanes = cpu.own_vectors = true;
     cpu.control_registers = &control;
     cpu.ctrl[mepreg::id] = number << 16;
@@ -210,6 +212,11 @@ void Vip::set_from(unsigned core, std::uint32_t value) {
 }
 
 RunResult Vip::run(std::uint64_t count) {
+    // How many instructions there are to where a timer is due, from so many on; at least one.
+    const auto until = [](std::uint64_t due, std::uint64_t from) {
+        const std::uint64_t at = (due * 16 + kClocksOf16 - 1) / kClocksOf16;
+        return at > from ? at - from : 1;
+    };
     if (!running_)
         return {0, StopReason::Sleep};
     const unsigned selected = diag_.selected_processor();
@@ -221,7 +228,7 @@ RunResult Vip::run(std::uint64_t count) {
         bool asleep = true;
         for (unsigned n = 0; n < kCores && reason != StopReason::Fault; n++) {
             Core& core = *(*running_)[n];
-            core.control.tick(began + turns_.done());
+            core.control.tick(clocks(began + turns_.done()));
             if (core.cpu.stays_asleep())
                 continue;
             diag_.select_processor(first_processor_ + n);
@@ -231,7 +238,7 @@ RunResult Vip::run(std::uint64_t count) {
             std::uint64_t alone = most == 0 && turns_.may_run_on() && other.cpu.stays_asleep() ? turns_.left() : 0;
             for (const auto& c : *running_)
                 if (const auto due = c->control.due(); due && alone)
-                    alone = *due > began + turns_.done() ? std::min(alone, turns_.left_until(*due - (began + turns_.done()))) : 0;
+                    alone = *due > clocks(began + turns_.done()) ? std::min(alone, turns_.left_until(until(*due, began + turns_.done()))) : 0;
             core.turn_began = began + turns_.done() - core.cpu.instructions();
             const RunResult r = turns_.run(core.cpu, alone ? alone : turns_.step());
             most = std::max(most, r.cycles);
@@ -246,7 +253,7 @@ RunResult Vip::run(std::uint64_t count) {
             std::uint64_t rest = 0;
             for (const auto& core : *running_)
                 if (const auto due = core->control.due())
-                    rest = std::min(rest ? rest : turns_.left(), *due > began + turns_.done() ? *due - (began + turns_.done()) : 1);
+                    rest = std::min(rest ? rest : turns_.left(), until(*due, began + turns_.done()));
             most = std::max(most, rest);
         }
         turns_.pass(most);
