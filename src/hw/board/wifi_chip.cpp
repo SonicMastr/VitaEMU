@@ -5,6 +5,8 @@
 #include <string_view>
 #include <utility>
 
+#include "crypto/crypto.h"
+
 #include "common/numbers.h"
 
 // The text is only made when somebody reads it.
@@ -36,9 +38,10 @@ constexpr std::string_view kName = "VitaEMU";
 constexpr std::uint8_t kChannel = 6;
 constexpr std::array<std::uint8_t, 16> kRates{1,    8,    0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12,
                                               0x18, 0x24, 50,   4,    0x30, 0x48, 0x60, 0x6C};
-constexpr std::uint8_t kCannot = 2;  // an order's result
+constexpr unsigned kCiphers = 0x30, kMasterKey = 0x0144;  // elements
+constexpr std::uint8_t kCannot = 2;                       // an order's result
 constexpr Picoseconds kInquiryUnit = 1'280'000'000'000;
-constexpr std::uint8_t kSleeps = 0x0B;  // an event
+constexpr std::uint8_t kSleeps = 0x0B, kSentAway = 0x08, kLetIn = 0x2B;  // events
 constexpr std::uint8_t kLoadReady = 0x01, kIoReady = 0x08;
 constexpr std::uint16_t kRuns = 0xFEDC;
 constexpr std::uint32_t kHeader = 16, kMostAtOnce = 2048;
@@ -70,6 +73,39 @@ Bytes cis(unsigned function) {
     return out;
 }
 
+// What an element holds, of those that begin at `at`: two bytes of kind and two of length before each. None: nothing
+ByteSpan element(ByteSpan all, std::size_t at, unsigned kind) {
+    while (at + 4 <= all.size()) {
+        const std::size_t size = all[at + 2] | all[at + 3] << 8;
+        if (at + 4 + size > all.size())
+            break;
+        if ((all[at] | all[at + 1] << 8) == kind)
+            return all.subspan(at + 4, size);
+        at += 4 + size;
+    }
+    return {};
+}
+
+// WPA2's of a password for this network: PBKDF2 with HMAC-SHA1, 4096 rounds, 32 bytes
+Bytes master_key(const std::string& password) {
+    const Bytes key(password.begin(), password.end());
+    const HashState begun = hmac_begin(HashKind::Sha1, key);
+    Bytes out;
+    for (std::uint8_t block = 1; block <= 2; block++) {
+        Bytes last(kName.begin(), kName.end());
+        last.insert(last.end(), {0, 0, 0, block});
+        Bytes sum(20);
+        for (unsigned round = 0; round < 4096; round++) {
+            last = hmac_end(HashKind::Sha1, begun, key, last);
+            for (std::size_t at = 0; at < sum.size(); at++)
+                sum[at] ^= last[at];
+        }
+        out.insert(out.end(), sum.begin(), sum.end());
+    }
+    out.resize(32);
+    return out;
+}
+
 std::string words(ByteSpan data, std::size_t most) {
     std::string text;
     for (std::size_t n = 0; n < std::min(data.size(), most); n++)
@@ -78,8 +114,11 @@ std::string words(ByteSpan data, std::size_t most) {
 }
 }  // namespace
 
-WifiChip::WifiChip(Diagnostics& diag, Scheduler& scheduler, const Mac& mac, NetLink* network, NetLink::Turn turn)
+WifiChip::WifiChip(Diagnostics& diag, Scheduler& scheduler, const Mac& mac, NetLink* network, NetLink::Turn turn,
+                   const std::string& password)
     : diag_(diag), scheduler_(scheduler), mac_(mac), network_(network), turn_(std::move(turn)) {
+    if (!password.empty())
+        master_ = master_key(password);
     reset();
 }
 
@@ -113,6 +152,7 @@ void WifiChip::reset() {
         queue.clear();
     shown_.fill(false);
     data_port_ = 1;
+    given_.clear();
     inquiry_++;
     leave();
     line();
@@ -336,17 +376,17 @@ void WifiChip::packet(ByteSpan data) {
 
 void WifiChip::order(ByteSpan data) {
     const unsigned id = data[4] | data[5] << 8, size = data[6] | data[7] << 8;
+    const ByteSpan body = data.subspan(12, std::min<std::size_t>(data.size() - 12, size < 8 ? 0 : size - 8));
     NOTE(std::format("ORDER {:04x} size {} number {:04x}: {}", id, size, data[8] | data[9] << 8,
-                     words(data.subspan(12, std::min<std::size_t>(data.size() - 12, size < 8 ? 0 : size - 8)), 128)));
+                     id == 0xC4 || id == 0x5E ? "a key" : words(body, 128)));
     Bytes answer(data.begin(), data.begin() + 12);
-    const std::optional<Bytes> done =
-        answer_to(id, data.subspan(12, std::min<std::size_t>(data.size() - 12, size < 8 ? 0 : size - 8)));
+    const std::optional<Bytes> done = answer_to(id, body);
     if (diag_.stopped())
         return;
-    const Bytes body = done.value_or(Bytes{});
-    answer.insert(answer.end(), body.begin(), body.end());
-    answer[6] = static_cast<std::uint8_t>(8 + body.size());
-    answer[7] = static_cast<std::uint8_t>((8 + body.size()) >> 8);
+    const Bytes rest = done.value_or(Bytes{});
+    answer.insert(answer.end(), rest.begin(), rest.end());
+    answer[6] = static_cast<std::uint8_t>(8 + rest.size());
+    answer[7] = static_cast<std::uint8_t>((8 + rest.size()) >> 8);
     answer[0] = static_cast<std::uint8_t>(answer.size());
     answer[1] = static_cast<std::uint8_t>(answer.size() >> 8);
     answer[5] |= 0x80;
@@ -355,6 +395,16 @@ void WifiChip::order(ByteSpan data) {
     send(1, std::move(answer));
     if (id == 0xE5)
         send(1, {8, 0, 3, 0, kSleeps, 0, 0, 0});  // it agrees with order E4, and waits 20 s if this does not come
+    // With a password: the chip and the access point have agreed on the keys by themselves, or not
+    if (id == 0x12 && joined_ && !master_.empty()) {
+        if (given_ == master_) {
+            send(1, {8, 0, 3, 0, kLetIn, 0, 0, 0});
+        } else {
+            NOTE("another password");
+            leave();
+            send(1, {10, 0, 3, 0, kSentAway, 0, 0, 0, 15, 0});  // 15: the exchange of keys failed
+        }
+    }
 }
 
 std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
@@ -386,11 +436,15 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
         out.insert(out.end(), kAccessPoint.begin(), kAccessPoint.end());
         out.push_back(45);                                // -45 dBm
         out.insert(out.end(), {0, 0, 0, 1, 0, 0, 0, 0});  // its clock
-        out.insert(out.end(), {100, 0, 0x21, 0x04});      // between beacons; what it can do
+        out.insert(out.end(), {100, 0, static_cast<std::uint8_t>(master_.empty() ? 0x21 : 0x31),
+                               0x04});  // between beacons; what it can do
         out.insert(out.end(), {0, static_cast<std::uint8_t>(kName.size())});
         out.insert(out.end(), kName.begin(), kName.end());
         out.insert(out.end(), kRates.begin(), kRates.end());
         out.insert(out.end(), {3, 1, kChannel});
+        if (!master_.empty())  // WPA2 with a common key, and CCMP
+            out.insert(out.end(),
+                       {0x30, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0});
         half(3, static_cast<unsigned>(out.size() - 5));
         half(0, static_cast<unsigned>(out.size() - 3));
         out.insert(out.end(), {0x13, 0x01, 8, 0, 0, 0, 0, 1, 0, 0, 0, 0});  // when it was heard
@@ -400,7 +454,8 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
     case 0x12:  // to join
         leave();
         out = {0x21, 0x04, 1, 0, 0, 0};
-        if (network_ && std::ranges::equal(body.first(std::min<std::size_t>(body.size(), 6)), kAccessPoint)) {
+        if (network_ && (master_.empty() || !element(body, 13, kCiphers).empty()) &&
+            std::ranges::equal(body.first(std::min<std::size_t>(body.size(), 6)), kAccessPoint)) {
             joined_ = true;
             network_->on_frame = [this](ByteSpan frame) { from_network(frame); };
             network_->attached(scheduler_, turn_);
@@ -417,6 +472,11 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
         }
         break;
     case 0x24: leave(); break;
+    case 0xC4: {  // for the network that it will join: what the kernel made of the password
+        const ByteSpan key = element(body, 4, kMasterKey);
+        given_.assign(key.begin(), key.end());
+        break;
+    }
     // Settings, and what begins and ends its work: they come back as they are
     case 0x10:  // groups to listen to
     case 0x28:  // what it lets through
@@ -437,8 +497,8 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
             leave();
         break;
     case 0x2B:  // ad hoc: begin, join
-    case 0x2C:
-    case 0x5E:  // keys
+    case 0x2C: return std::nullopt;
+    case 0x5E:  // keys: for the older kind of password
         return std::nullopt;
     default: diag_.stop("wifi chip", "order " + hex_number(id) + " is not modelled"); return std::nullopt;
     }

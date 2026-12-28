@@ -573,7 +573,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         if (request.controller)
             on->attach_controller();
         if (request.wifi)
-            on->attach_wifi(mac, network.get());
+            on->attach_wifi(mac, network.get(), request.wifi_password);
         if (request.memory_stick) {
             if (request.memory_card) {
                 on->attach_memory_card(request.memory_stick, *request.memory_card);

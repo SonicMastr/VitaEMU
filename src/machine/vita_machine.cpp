@@ -1008,11 +1008,12 @@ void VitaMachine::set_memory_stick(bool in) {
     cmep.pervasive().set_memory_card(in);
 }
 
-void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network) {
+void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password) {
     if (wifi_ || !ernie_)
         throw std::logic_error("VitaMachine: the Wi-Fi chip needs a syscon, and there is one of it");
-    wifi_ = std::make_unique<WifiChip>(cmep.diag, scheduler, mac, network,
-                                       NetLink::Turn{[this] { return now(); }, [this] { wake_ends_slice(); }});
+    wifi_ =
+        std::make_unique<WifiChip>(cmep.diag, scheduler, mac, network,
+                                   NetLink::Turn{[this] { return now(); }, [this] { wake_ends_slice(); }}, password);
     wifi_->on_interrupt = [slot = wifi_slot_.get()](bool level) { slot->card_interrupt(level); };
     wifi_->on_alarm_set = [this] { wake_ends_slice(); };
     wifi_slot_->attach(wifi_.get());

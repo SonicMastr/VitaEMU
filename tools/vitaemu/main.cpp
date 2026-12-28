@@ -69,7 +69,8 @@ void usage(std::FILE* to) {
         "              [--microphone <file>]\n"
         "              [--seconds <n>] [--input <file>] [--usb usbip[:<port>]|qcma|<folder>]\n"
         "              [--usb-device <0|1|2>:<bus id>[@<port>][,...]]\n"
-        "              [--network test|internet|<recording> [--wifi] [--network-lan] [--network-imported]\n"
+        "              [--network test|internet|<recording> [--wifi [--wifi-password <text>]] [--network-lan] "
+        "[--network-imported]\n"
         "               [--network-record <file>]\n"
         "               [--network-adapter smsc|realtek] [--usb-hub] [--retail-network]]\n"
         "              [--hdmi [<file>]] [--pretend-hdcp]\n"
@@ -149,6 +150,8 @@ void usage(std::FILE* to) {
         "       which the console's own drivers cannot use at that speed.\n"
         "--wifi puts the console's Wi-Fi chip in, made up, and the network behind an access point,\n"
         "       VitaEMU, in place of the adapter. Without --network there is the chip alone.\n"
+        "--wifi-password gives that access point a password (WPA2), of 8 to 63 characters: made up for this,\n"
+        "       not one of yours, for other programs of the PC see it. Without it the access point is open.\n"
         "--retail-network has a shop console's own drivers for the adapter stay, which leave there\n"
         "       otherwise. They are changed in the machine's memory; the storage stays as it is.\n"
         "--sound writes what the machine plays to a WAV file, on the machine's own clock.\n"
@@ -325,6 +328,7 @@ const std::map<std::string, bool> kOptions = {{"console", true},
                                               {"hdmi", true},
                                               {"pretend-hdcp", false},
                                               {"wifi", false},
+                                              {"wifi-password", true},
                                               {"memory-stick", true},
                                               {"sd-card", true},
                                               {"sd-adapter", true},
@@ -721,6 +725,14 @@ int run(const Options& options) {
     request.wifi = options.contains("wifi");
     if (request.wifi && !syscon_firmware)
         throw UsageError("--wifi needs --syscon firmware");
+    if (const auto password = options.find("wifi-password"); password != options.end()) {
+        if (!request.wifi || !options.contains("network"))
+            throw UsageError("--wifi-password needs --network and --wifi");
+        request.wifi_password = password->second;
+        if (request.wifi_password.size() < 8 || request.wifi_password.size() > 63 ||
+            !std::ranges::all_of(request.wifi_password, [](char c) { return c >= 0x20 && c < 0x7F; }))
+            throw UsageError("--wifi-password takes 8 to 63 characters without accents");
+    }
     if (request.wifi &&
         (options.contains("network-adapter") || options.contains("usb-hub") || options.contains("retail-network")))
         throw UsageError(

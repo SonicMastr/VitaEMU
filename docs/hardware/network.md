@@ -191,10 +191,14 @@ a Marvell 88W878S, of the family that Linux's `mwifiex` calls SD8787; registers 
 * **Frames.** They go up as they are: 24 bytes before them, kind 2, and no header of 802.2, which Linux would take off. Several can be sent at once
   (bit `0x1000` of the port's address), each from the beginning of a block of 256 bytes.
 
-Seen: the network in Settings, joined by a touch, an address, and in the Browser the test host's page and `http://info.cern.ch/`. Not there:
-passwords (WPA) and other consoles (ad hoc), which the chip refuses, more than one access point, and Bluetooth devices. An order or a command
-that the chip does not know stops the run with its number. How fast it is was not measured.
+Seen: the network in Settings of a handheld and a PS TV, joined by a touch, an address, and in the Browser the test host's page and
+`http://info.cern.ch/`. Not there: other consoles (ad hoc) and WEP, which the chip refuses, more than one access point, and Bluetooth devices. An
+order or a command that the chip does not know stops the run with its number.
 
+* **A password.** With `--wifi-password` the search's answer has the bit for privacy and the element of WPA2 (RSN, CCMP, a common key). The kernel makes the
+  key itself (PBKDF2) and gives it to the chip with order `C4` (elements 0, the name, and `0x0144`, 32 bytes) before `12`; the rest is the chip's
+  work. If it is right the kernel is told with event `0x2B`; if not, the access point sends the console away, event `0x08` with reason 15, and
+  Settings say that the WPA password may be wrong (`NW-3158-7`). `--trace` never shows the key.
 * **Sleep.** The syscon takes the chip's supply and holds its reset ([pins](ernie.md)), before the console sleeps and for half a second as it wakes, so the
   program is sent again. Before that the kernel sends `93` and `E5`, and after the answer to `E5` it waits up to 20 s for the event `0x0B`, which it
   confirms with `E4`. Awake again, the console joins by itself: seen in Settings and with the Browser.
@@ -202,5 +206,7 @@ that the chip does not know stops the run with its number. How fast it is was no
   by what `0x63` has; with 0 there the kernel never reads it, and after waking applications stay at their first picture. The maker's own
   commands `FC5B`, `FC23` and `FC5A` want two answers: the standard one, or no other command is sent, and the maker's event (`FF`, packet type `0xFE`), or the kernel does not go on.
   Airplane mode waits for them. Settings, Devices, Bluetooth Devices searches and finds nobody.
-* **Off and on.** After Wi-Fi is switched off and on in Settings, the console searches but does not join by itself, for as long as that was watched (about
-  25 s); why is not known. "Connect" in the access point's menu joins it.
+* **Off and on.** After Wi-Fi is switched off and on in Settings, or airplane mode, the console does not join by itself: 190 s were waited after the former, 40 s after the latter. It does as
+  soon as an application wants the network, the Browser for one; it joins unasked only as it starts and as it wakes. That is the
+  firmware's way.
+* **A PS TV** with the chip asks its controller for report `0xEF` too, for its Bluetooth is there then ([usb.md](usb.md)).

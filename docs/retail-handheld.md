@@ -103,7 +103,8 @@ What it writes is in [network.md](hardware/network.md#a-saved-connection). Seen 
 the test host's page and `http://info.cern.ch/`; with SMSC's also a second start. "Internet Connection Test" in Settings stays grey, as on a kit.
 
 **Wi-Fi.** `--network test|internet --wifi`, without `--retail-network`, needs no saved connection: Settings, Network, Wi-Fi Settings shows the
-access point `VitaEMU`, and a touch joins it. After a sleep the console joins again by itself; after switching Wi-Fi off and on, touch it and choose "Connect". "Internet Connection Test" works there. [What the chip does and does not](hardware/network.md#wi-fi).
+access point `VitaEMU`, and a touch joins it. It joins again by itself as it starts and wakes, and after Wi-Fi was off
+as soon as an application wants the network. `--wifi-password <text>` gives the access point a password (WPA2): make one up, for other programs of the PC see it. A PS TV has it under Settings, Network, Internet Connection Settings. "Internet Connection Test" works there. [What the chip does and does not](hardware/network.md#wi-fi).
 
 ## A PS TV
 

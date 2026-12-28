@@ -9,6 +9,7 @@
 #include <deque>
 #include <functional>
 #include <optional>
+#include <string>
 
 #include "common/bytes.h"
 #include "core/diagnostics.h"
@@ -21,8 +22,9 @@ namespace vitaemu {
 class WifiChip final : public SdifCard {
 public:
     using Mac = std::array<std::uint8_t, 6>;
-    // `network` is behind the one access point in reach, an open one; none: there is no access point.
-    WifiChip(Diagnostics& diag, Scheduler& scheduler, const Mac& mac, NetLink* network, NetLink::Turn turn);
+    // `network` is behind the one access point in reach; none: there is no access point. It is open without a password.
+    WifiChip(Diagnostics& diag, Scheduler& scheduler, const Mac& mac, NetLink* network, NetLink::Turn turn,
+             const std::string& password = {});
     ~WifiChip() override { leave(); }
     WifiChip(const WifiChip&) = delete;
     WifiChip& operator=(const WifiChip&) = delete;
@@ -74,6 +76,8 @@ private:
     Mac mac_;
     NetLink* network_;
     NetLink::Turn turn_;
+    // What the access point's password makes, none if it is open, and what the kernel gave the chip
+    Bytes master_, given_;
     bool joined_ = false;
     unsigned inquiry_ = 0;  // for Bluetooth devices, the last one; its end comes only if there is no other since
     bool level_ = false;

@@ -30,9 +30,9 @@ struct Rig {
     std::unique_ptr<WifiChip> chip;
     bool asks = false;
 
-    explicit Rig(bool with_network = true) {
+    explicit Rig(bool with_network = true, const std::string& password = {}) {
         chip = std::make_unique<WifiChip>(diag, scheduler, mac, with_network ? &wire : nullptr,
-                                          NetLink::Turn{[this] { return scheduler.now(); }, [] {}});
+                                          NetLink::Turn{[this] { return scheduler.now(); }, [] {}}, password);
         chip->on_interrupt = [this](bool level) { asks = level; };
         chip->set_power(true);
     }
@@ -284,6 +284,35 @@ TEST(wifi_bluetooth_finds_nobody) {
     CHECK(t.said().size() == 10);
     t.scheduler.advance(3000 * kMs);
     CHECK(!(t.r(2, 3) & 1));
+}
+
+// The kernel makes the key of the password, and the chip agrees on the rest with the access point by itself
+TEST(wifi_password) {
+    // PBKDF2-HMAC-SHA1("emulador", "VitaEMU", 4096, 32), by Python's hashlib
+    const Bytes key = hex("41899d4d3f75c3af8dc369529060c7c7f772b7bc1dd34f5d64bcfe4eec95b9ad");
+    for (const bool right : {true, false}) {
+        Rig t(true, "emulador");
+        t.wake();
+        t.load();
+        const Bytes found = t.order(0x06, Bytes(110));
+        CHECK(found[22] == 0x31);  // it wants a password
+        const Bytes rsn{0x30, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0};
+        CHECK(!std::ranges::search(found, rsn).empty());
+        CHECK(t.join()[2] == 1 && !t.wire.in);  // without a cipher it does not let anybody in
+        Bytes give{1, 0, 0, 0, 0, 0, 7, 0, 'V', 'i', 't', 'a', 'E', 'M', 'U', 0x44, 0x01, 32, 0};
+        give.insert(give.end(), key.begin(), key.end());
+        give.back() ^= right ? 0 : 1;
+        CHECK(t.order(0xC4, give) == give);
+        Bytes wish(found.begin() + 5, found.begin() + 11);
+        wish.resize(13);
+        wish.insert(wish.end(), {0, 0, 7, 0, 'V', 'i', 't', 'a', 'E', 'M', 'U', 0x30, 0, 20, 0});
+        wish.insert(wish.end(), rsn.begin() + 2, rsn.end());
+        CHECK(t.order(0x12, wish)[2] == 0 && t.wire.in == right);
+        t.scheduler.advance(kMs);
+        CHECK(t.asks && t.get(1, 0, 40)[3] == 1);
+        const Bytes news = t.get(1, 0x10000, 256, true);
+        CHECK(news[2] == 3 && news[4] == (right ? 0x2B : 0x08) && (right || news[8] == 15));
+    }
 }
 
 // The syscon takes its supply away before the console sleeps and whenever the kernel begins anew. If it answered as

@@ -209,7 +209,7 @@ public:
     void exact_psp();
 
     // A chip for Wi-Fi and Bluetooth on the third SD controller. Before the first `run`.
-    void attach_wifi(const WifiChip::Mac& mac, NetLink* network);
+    void attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password = {});
     // The HDMI transmitter on I2C 1, with its line on GPIO 0's pin 13, and a monitor for its cable.
     // Before the first `run`; without it nobody answers there, and the firmware does without HDMI.
     // `pretend_hdcp` is HdmiTransmitter::pretends_hdcp.

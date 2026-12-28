@@ -93,7 +93,7 @@ Bytes DualShock3::report() const {
 
 Bytes DualShock3::feature(unsigned number) const {
     switch (number) {
-    // docs/STANDINS.md, 411: 0xF7 and 0xF8 are no real one's.
+    // docs/STANDINS.md, 411: 0xEF, 0xF7 and 0xF8 are no real one's.
     case 0x01:
         return {0x00, 0x01, 0x04, 0x00, 0x07, 0x0C, 0x01, 0x02, 0x18, 0x18, 0x18, 0x18, 0x09, 0x0A, 0x10, 0x11,
                 0x12, 0x13, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x02, 0x02, 0x02, 0x02, 0x00, 0x00, 0x00, 0x04,
@@ -103,6 +103,11 @@ Bytes DualShock3::feature(unsigned number) const {
         Bytes r = {0xF2, 0xFF, 0xFF, 0x00};
         r.insert(r.end(), kAddress.begin(), kAddress.end());
         r.insert(r.end(), {0x00, 0x03, 0x50, 0x81, 0xD8, 0x01, 0x8A, 0x13});
+        return r;
+    }
+    case 0xEF: {  // one page of two with what its motion sensors were measured to give: nothing here
+        Bytes r = {0x00, 0xEF, 0x04, 0x00, 0x08, 0x03, 0x01, page_};
+        r.resize(49);
         return r;
     }
     case 0xF7: return {0x02, 0x01, 0xF8, 0x02, 0xE2, 0x01, 0x05, 0xFF, 0x04, 0x10, 0x00, 0x03, 0x00};
@@ -127,7 +132,7 @@ bool DualShock3::take_report(unsigned type, unsigned number, ByteSpan data) {
         return true;
     }
     if (type == 3 && number == 0xEF) {
-        page_ = data.size() > 5 ? data[5] : 0;
+        page_ = data.size() > 6 ? data[6] : 0;
         return true;
     }
     return type == 2 && number == 0x01;  // its lamps and motors, which nobody sees
