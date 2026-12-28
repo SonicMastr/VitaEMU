@@ -3,7 +3,7 @@
 A development kit gets a wired network through its multi connector: a USB Ethernet adapter there makes USB port 2 a host.
 The 3.65 update for kits has drivers for two adapters, SMSC's LAN9500 and Realtek's RTL8152; VitaEMU
 has both. `--network-adapter realtek` takes the second, and SMSC's is the default except for a PS TV.
-The Wi-Fi chip is not there: it runs firmware that the kernel sends it on top of a ROM nobody has published. The design with
+The Wi-Fi chip is not there unless `--wifi` puts [a made-up one](#wi-fi) in: the real one runs firmware that the kernel sends it on top of a ROM nobody has published. The design with
 the ways that were compared is `docs/superpowers/specs/2026-12-24-network-design.md`.
 
 ```
@@ -170,3 +170,27 @@ SMSC's driver asks for 0x1EC0 bytes at that speed, which is one transfer. The tr
 (`kernel_finds_realtek_hub`), and `vitaemu` refuses `--usb-hub` with `--network-adapter realtek`.
 
 Assumptions are rows 218 to 227 and 274 to 279 of [STANDINS](../STANDINS.md).
+
+## Wi-Fi
+
+`--wifi` puts the chip on the third SD controller (`0xE0C10000`, interrupt 222) and the network of `--network` behind an access point. It is
+a Marvell 88W878S, of the family that Linux's `mwifiex` calls SD8787; registers and messages are as there. Seen with 3.74's `SceSdif` and
+`SceWlanBt`, on a handheld and as far as the orders on a PS TV:
+
+* **Finding it.** The kernel first sends `CMD3`. A card that answers is taken for one that it knows from before, and it is asked no more; so the
+  chip is silent until `CMD5`. Then the kernel reads the descriptions of the functions and wants vendor `0x02DF` with products `0x9119`
+  (Wi-Fi, function 1) and `0x911A` (Bluetooth, function 2).
+* **Its program.** The kernel waits for 9 in `0x30`, reads how much the chip wants from `0x40`, and writes that to the port, whose address is in
+  `0x78`-`0x7A`: a header of 16 bytes (kind, address, size), then the size, 397,660 bytes in all. After kind 4 both functions have to show
+  `0xFEDC` in `0x60`.
+* **Registers.** The kernel reads the 40 bytes from 0 with the bit for one fixed address, and wants them one after the other all the same.
+  Reading `0x03` ends the interrupt.
+* **Orders.** Port 0 has orders and answers, ports 1 to 15 frames, in turn. The answer has the order's id with `0x8000`, its number, and 0 for
+  success. At the start: `4D`, `03`, `A9`, `D9`, `E4`, `83`, `DF`, `8A`, `75`, `E0`. A search is `06`; to join, `E4`, `06`, `F7`, `12`, `D6`,
+  `28` and `A4`, whose answer has to have 30 bytes, though the question has 32, or the console leaves again (`NW-3172-3`).
+* **Frames.** They go up as they are: 24 bytes before them, kind 2, and no header of 802.2, which Linux would take off. Several can be sent at once
+  (bit `0x1000` of the port's address), each from the beginning of a block of 256 bytes.
+
+Seen: the network in Settings, joined by a touch, an address, and in the Browser the test host's page and `http://info.cern.ch/`. Not there:
+passwords (WPA), other consoles (ad hoc), more than one access point, and anything over Bluetooth. How fast it is was not measured. The console goes to
+sleep with it and wakes, and then sends the program again; whether it joins again by itself was not looked at.

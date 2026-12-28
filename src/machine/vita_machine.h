@@ -34,6 +34,7 @@
 #include "hw/board/card_auth.h"
 #include "hw/board/hdmi_transmitter.h"
 #include "hw/board/oled_panel.h"
+#include "hw/board/wifi_chip.h"
 #include "hw/devkit/cp.h"
 #include "hw/devkit/debug_sdio.h"
 #include "hw/display/dsi.h"
@@ -207,6 +208,8 @@ public:
     // `run`.
     void exact_psp();
 
+    // A chip for Wi-Fi and Bluetooth on the third SD controller. Before the first `run`.
+    void attach_wifi(const WifiChip::Mac& mac, NetLink* network);
     // The HDMI transmitter on I2C 1, with its line on GPIO 0's pin 13, and a monitor for its cable.
     // Before the first `run`; without it nobody answers there, and the firmware does without HDMI.
     // `pretend_hdcp` is HdmiTransmitter::pretends_hdcp.
@@ -510,6 +513,8 @@ private:
     std::shared_ptr<AudioPath> sound_;
     std::function<void()> catch_up_sound_;  // all that has been heard until now is made
     std::unique_ptr<HdmiTransmitter> hdmi_;
+    std::shared_ptr<Sdif> wifi_slot_;
+    std::unique_ptr<WifiChip> wifi_;
     std::shared_ptr<Msif> msif_;
     void slot_is_free() const;  // std::logic_error if it is not
     void let_sd_card_in();

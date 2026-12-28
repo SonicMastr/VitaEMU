@@ -9,29 +9,17 @@
 #include "common/bytes.h"
 #include "core/diagnostics.h"
 #include "core/scheduler.h"
+#include "hw/emmc/sdif_card.h"
 #include "storage/block_device.h"
 
 namespace vitaemu {
 
-class EmmcCard {
+class EmmcCard final : public SdifCard {
 public:
     EmmcCard(BlockDevice& device, Diagnostics& diag);
 
-    enum class Kind { None, R1, R1b, R2, R3 };
-    struct Reply {
-        Kind kind = Kind::None;
-        std::uint32_t word = 0;               // R1, R1b: card status. R3: the OCR
-        std::array<std::uint8_t, 16> wide{};  // R2: the 128-bit register, byte k = bits 8k+7..8k
-        Bytes data;                           // what the card then sends on the data lines
-        std::size_t wants = 0;                // or the bytes it waits for: give them to `take`
-        // What the card needs until its data begin, and then for all of them, or for writing all it gets.
-        Picoseconds access = 0, reading = 0, writing = 0;
-    };
-    // False when the card does not answer: a command it does not accept in its present
-    // state. A command that is not modelled at all stops the run and also returns false.
-    bool command(unsigned index, std::uint32_t argument, Reply& reply);
-
-    void take(ByteSpan data);  // the whole of what the last command wants
+    bool command(unsigned index, std::uint32_t argument, Reply& reply) override;
+    void take(ByteSpan data) override;
 
     void power_on();  // back to the state before CMD0
     // Writing takes time too. Without it only the bus does.

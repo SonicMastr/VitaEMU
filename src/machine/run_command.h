@@ -118,6 +118,7 @@ struct RunRequest {  // NOLINT(bugprone-exception-escape): MSVC's std::map alloc
     std::optional<std::filesystem::path> picture_file;
     // A DualShock 3 in the USB socket of a PS TV has the buttons and sticks (VitaMachine::attach_controller).
     bool controller = false;
+    bool wifi = false;  // VitaMachine::attach_wifi
     // A monitor on HDMI, in from the start. Without it there is no transmitter either, and the firmware
     // finds none. It needs `syscon`. And where the last picture on it goes, if anywhere.
     bool hdmi = false;

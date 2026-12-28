@@ -329,6 +329,7 @@ add_library(vitaemu_hw STATIC
     src/hw/display/picture.cpp
     src/hw/display/pixel_clock.cpp
     src/hw/display/pixel_rows.cpp
+    src/hw/board/wifi_chip.cpp
     src/hw/emmc/card.cpp
     src/hw/register_list.cpp
     src/hw/soc/audio_mixer.cpp
@@ -633,6 +634,7 @@ add_executable(vitaemu_tests
     tests/tests_gpu_units.cpp
     tests/tests_h264.cpp
     tests/tests_hdmi.cpp
+    tests/tests_wifi.cpp
     tests/tests_hw.cpp
     tests/tests_ivc2.cpp
     tests/tests_jit.cpp

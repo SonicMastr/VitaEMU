@@ -82,7 +82,7 @@ this page, it is a bug.
 | 76 | The compatibility RAM is 2 MiB at `0x1C000000`, on the ARM's bus only, and is there from power-on | Whatever turns it on, and the PSP-side processor it belongs to | `VitaMachine` (`src/machine/vita_machine.cpp`) | The compatibility processor |
 | 77 | Every console has the gigabyte of STANDINS 41, whatever its DIP switches, unless `--retail-memory` gives it a shop console's: 512 MiB, no second bank, revision word `0x80000042`, which the wiki has for the first model's chip | What follows from the kind of console by itself | `MachineOptions::have_retail_memory` (`src/machine/cmep_machine.h`), `Ddrc`; `vita_machine_retail_memory` | A console file that says which board it is |
 | 78 | Mailbox words 2 and 3 are only cleared: `+0x48`, `+0x4C`, `+0x58`, `+0x5C` take all ones and `+0x18`, `+0x1C` take 0, with no effect; a value in any of them stops the run | Two more channels, presumably with interrupts of their own | `Mailbox` | Software that uses them |
-| 79 | The second and third SD controllers (`0xE0C00000`, `0xE0C10000`) have nothing in them | A game card, and the Wi-Fi chip, which every console has | `VitaMachine` (`src/machine/vita_machine.cpp`) | Models of the two |
+| 79 | The second and third SD controllers (`0xE0C00000`, `0xE0C10000`) have nothing in them; the third has 421 with `--wifi` | A game card, and the Wi-Fi chip, which every console has | `VitaMachine` (`src/machine/vita_machine.cpp`) | Models of the two |
 | 80 | Without `--arm-watch` the VFP interrupt registers (`0xE3320000`, a page for each core) take what the kernel writes and trap nothing, and the record of the core's last 32 branches (from `+0x200`), which the kernel puts into the report of a crash, is empty. With it both work by what the kernel makes of them. Guessed: that the first word of a branch is CONTEXTIDR, that every exception ends the record, that beginning anew forgets it, and that the last flags stay until they are cleared | A crash report of a kit with its branches | `CoreWatch` (`src/hw/arm/core_watch.cpp`); `docs/hardware/cortex-a9.md` | A program that relies on such a trap |
 | 82 | Of DMA controller 4's gates the first word shows only the channels its mask lets through, and the four that TrustZone sets (`+0x920`) keep what is written and do nothing | Whether a shut gate shows its channels as well; what TrustZone's gates are for: channels that are secure, presumably, which nothing here uses | `Dmac::lines` (`src/hw/soc/dmac.cpp`); `docs/hardware/dmac.md` | Software that makes a channel secure, or a program on a console that shuts a gate |
 | 83 | The syscon's flash holds the blocks the update has. The rest is erased (0xFF): the resident updater at `0x1000`-`0xBFFF`, and what lies between and behind the update's blocks | What a real chip has there | `syscon_flash_image` (`src/firmware/syscon_update.cpp`); `docs/hardware/ernie.md`. Three instructions of it run so far (`k0r_real_start`) | A dump of a development kit's syscon |
@@ -357,6 +357,7 @@ this page, it is a bug.
 | 418 | A stencil beside a depth of 24 bits lies in the upper eight bits of the depth's word if bit 0 of its address is clear. If it is set, the stencil has its own plane, and those eight bits are written as zeros | Only scenes with the bit set were seen, and of those only the plane is known, from a program that passes on a console | `src/hw/gpu/surface.cpp`; `gpu_picture_stencil_apart` | Such scenes on a console, and the depth's words in memory |
 | 419 | A texture with more smaller copies than it has sizes ends with that of a single pixel | What a program says that has 14 for every such texture, and runs on a Vita; what is read further down was not measured | `src/hw/gpu/texture.cpp`; `gpu_texture_copies` | A program on a dev kit with such a texture and something else behind it |
 | 420 | The tasks of the GPU's microkernel on one pipe run one after another, however long one takes | How many the chip lets run at a time (`0xA74` may say it). The microkernel changes what its tasks share without a lock, and with two at a time it started one picture twice. On a dev kit its tasks were held up by pixels on the first pipe of the first core and on no other, so that is where they run; how many at a time cannot be seen from outside | `EventCore::its_turn` in `src/hw/gpu/event_core.cpp`; `gpu_events_one_after_another` | A program on a dev kit whose two tasks tell when they begin and end |
+| 421 | Only with `--wifi`: the Wi-Fi and Bluetooth chip does not run the program that the kernel sends it. It takes the upload, answers most orders with what they said, and has one open access point, `VitaEMU`, with the emulator's network behind it. Its times, its signal and its address are made up; Bluetooth answers every command with success and finds nothing | The chip's ROM and that program | `WifiChip`; `docs/hardware/network.md`, "Wi-Fi"; `tests/tests_wifi.cpp` | Its own program on a model of its processor |
 
 ## What the open ones wait for
 
@@ -389,9 +390,9 @@ the owner's decision; a trace that no tool reads (164); a way of the network ada
 driver does not take (279). Each stops the run or says so if something does ask.
 164, 223, 269, 279.
 
-**Needs a decision by the owner** (6). An activation, a model of the radio
+**Needs a decision by the owner** (7). An activation, a model of the radio
 chip, a game card or a card's certificate.
-79, 115, 194, 257, 386, 406.
+79, 115, 194, 257, 386, 406, 421.
 
 **Chosen, or of the PC's side, or nothing correct software can notice** (54). These stay unless a
 reason turns up.

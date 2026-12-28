@@ -69,7 +69,7 @@ void usage(std::FILE* to) {
         "              [--microphone <file>]\n"
         "              [--seconds <n>] [--input <file>] [--usb usbip[:<port>]|qcma|<folder>]\n"
         "              [--usb-device <0|1|2>:<bus id>[@<port>][,...]]\n"
-        "              [--network test|internet|<recording> [--network-lan] [--network-imported]\n"
+        "              [--network test|internet|<recording> [--wifi] [--network-lan] [--network-imported]\n"
         "               [--network-record <file>]\n"
         "               [--network-adapter smsc|realtek] [--usb-hub] [--retail-network]]\n"
         "              [--hdmi [<file>]] [--pretend-hdcp]\n"
@@ -147,6 +147,8 @@ void usage(std::FILE* to) {
         "--usb-hub puts a USB 1.1 hub between the console and the network adapter, which then runs\n"
         "       at full speed, 12 Mbit/s, over the console's other host controller. Not with realtek,\n"
         "       which the console's own drivers cannot use at that speed.\n"
+        "--wifi puts the console's Wi-Fi chip in, made up, and the network behind an access point,\n"
+        "       VitaEMU, in place of the adapter. Without --network there is the chip alone.\n"
         "--retail-network has a shop console's own drivers for the adapter stay, which leave there\n"
         "       otherwise. They are changed in the machine's memory; the storage stays as it is.\n"
         "--sound writes what the machine plays to a WAV file, on the machine's own clock.\n"
@@ -322,6 +324,7 @@ const std::map<std::string, bool> kOptions = {{"console", true},
                                               {"battery", true},
                                               {"hdmi", true},
                                               {"pretend-hdcp", false},
+                                              {"wifi", false},
                                               {"memory-stick", true},
                                               {"sd-card", true},
                                               {"sd-adapter", true},
@@ -571,7 +574,8 @@ RunRequest request_from(const Options& options) {
     }
     if (const auto it = options.find("input"); it != options.end()) {
         Controls start;
-        start.network_adapter = Plugs(options.contains("usb"), options.contains("network")).network_at_first();
+        start.network_adapter =
+            Plugs(options.contains("usb"), options.contains("network") && !options.contains("wifi")).network_at_first();
         start.hdmi_cable = options.contains("hdmi") || options.contains("retail-tv");
         start.memory_stick =
             options.count("memory-stick") + options.count("sd-card") + options.count("sd-adapter") != 0;
@@ -714,6 +718,13 @@ int run(const Options& options) {
     if (percent > 100)
         throw UsageError("--battery takes a percentage, from 1 to 100");
     request.pretend_hdcp = options.contains("pretend-hdcp");
+    request.wifi = options.contains("wifi");
+    if (request.wifi && !syscon_firmware)
+        throw UsageError("--wifi needs --syscon firmware");
+    if (request.wifi &&
+        (options.contains("network-adapter") || options.contains("usb-hub") || options.contains("retail-network")))
+        throw UsageError(
+            "--network-adapter, --usb-hub and --retail-network are for the adapter, which --wifi replaces");
     if (request.pretend_hdcp && !request.hdmi)
         throw UsageError("--pretend-hdcp needs --hdmi or --retail-tv");
     if (!syscon_firmware && request.hdmi)

@@ -15,7 +15,7 @@
 #include "core/device.h"
 #include "core/diagnostics.h"
 #include "core/scheduler.h"
-#include "hw/emmc/card.h"
+#include "hw/emmc/sdif_card.h"
 
 namespace vitaemu {
 
@@ -23,7 +23,8 @@ class Sdif : public Device {  // 0xE0B00000 (the eMMC), 0xE0C00000, 0xE0C10000; 
 public:
     // `name` is a literal: there are three of these.
     Sdif(Bus& bus, Diagnostics& diag, const char* name = "sdif0");
-    void attach(EmmcCard* card) { card_ = card; }
+    void attach(SdifCard* card) { card_ = card; }
+    void card_interrupt(bool level);  // that an SDIO card asks for with a data line, for as long as it does
     std::function<void(bool)> on_interrupt;
     // From now on data are only there after the time that the card and the bus need for them.
     // `now` is where the machine is inside its slice, which `scheduler` learns at the end;
@@ -56,7 +57,8 @@ private:
     Bus& bus_;
     Diagnostics& diag_;
     const char* name_;
-    EmmcCard* card_ = nullptr;
+    SdifCard* card_ = nullptr;
+    bool card_asks_ = false;
 
     std::uint16_t block_size_ = 0, block_count_ = 0, transfer_mode_ = 0;
     std::uint32_t argument_ = 0, adma_address_ = 0;

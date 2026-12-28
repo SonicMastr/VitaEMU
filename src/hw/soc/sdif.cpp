@@ -14,7 +14,7 @@ namespace {
 
 // Normal status bits.
 constexpr std::uint16_t kCommandComplete = 0x0001, kTransferComplete = 0x0002, kBufferWriteReady = 0x0010,
-                        kBufferReadReady = 0x0020;
+                        kBufferReadReady = 0x0020, kCardInterrupt = 0x0100;
 constexpr std::uint16_t kErrorSummary = 0x8000;
 // Error status bits.
 constexpr std::uint16_t kCommandTimeout = 0x0001;
@@ -34,10 +34,10 @@ unsigned data_lines(std::uint32_t host_control) {
     return host_control & 0x02 ? 4 : 1;
 }
 
-unsigned answer_bits(EmmcCard::Kind kind) {
-    if (kind == EmmcCard::Kind::None)
+unsigned answer_bits(SdifCard::Kind kind) {
+    if (kind == SdifCard::Kind::None)
         return 0;
-    return kind == EmmcCard::Kind::R2 ? kLongBits : kCommandBits;
+    return kind == SdifCard::Kind::R2 ? kLongBits : kCommandBits;
 }
 
 }  // namespace
@@ -125,7 +125,16 @@ void Sdif::raise(std::uint16_t normal, std::uint16_t errors) {
     line();
 }
 
+void Sdif::card_interrupt(bool level) {
+    card_asks_ = level;
+    line();
+}
+
 void Sdif::line() {
+    // Unlike the others this one follows the card, and writing a one does not end it.
+    normal_status_ &= static_cast<std::uint16_t>(~kCardInterrupt);
+    if (card_asks_)
+        normal_status_ |= kCardInterrupt & enables_[0];
     const bool level = (normal_status_ & enables_[2]) || (error_status_ & enables_[3]);
     if (level != std::exchange(level_, level) && on_interrupt)
         on_interrupt(level);
@@ -314,7 +323,7 @@ void Sdif::run_command(std::uint16_t command) {
         return;
     }
 
-    EmmcCard::Reply reply;
+    SdifCard::Reply reply;
     if (!card_ || !card_->command(index, argument_, reply)) {
         answer_after(timed ? clocks(kCommandBits + kNoAnswer) : 0, [this] { raise(0, kCommandTimeout); });
         return;  // nobody answered
@@ -325,7 +334,7 @@ void Sdif::run_command(std::uint16_t command) {
     // The response registers. A long response arrives without its checksum byte, so it
     // sits eight bits down from where the card's register has it.
     std::array<std::uint32_t, 4> response = response_;
-    if (reply.kind == EmmcCard::Kind::R2) {
+    if (reply.kind == SdifCard::Kind::R2) {
         for (unsigned i = 0; i < 4; i++) {
             std::uint32_t word = 0;
             for (unsigned k = 0; k < 4; k++) {
@@ -335,7 +344,7 @@ void Sdif::run_command(std::uint16_t command) {
             }
             response[i] = word;
         }
-    } else if (reply.kind != EmmcCard::Kind::None) {
+    } else if (reply.kind != SdifCard::Kind::None) {
         response[0] = reply.word;
     }
     std::uint16_t raised = kCommandComplete;

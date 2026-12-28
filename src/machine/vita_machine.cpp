@@ -214,6 +214,7 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         sdif[n]->on_interrupt = [this, n](bool level) { gic_->set_line(220 + n, level); };
     arm_bus.map_device(armmap::sdif1, 0x100, sdif[1]);
     arm_bus.map_device(armmap::sdif2, 0x100, sdif[2]);
+    wifi_slot_ = sdif[2];
     map_msif();
     arm_bus.map_device(armmap::gic_cpu, 0x100, gic_->cpu_interface());
     private_timers_ = std::make_shared<PrivateTimers>(scheduler, [this] { return now(); });
@@ -1005,6 +1006,16 @@ void VitaMachine::set_memory_stick(bool in) {
     msif_->plug(in ? stick_.get() : nullptr);
     msif_->plug_adapter(in ? sd_adapter_.get() : nullptr);
     cmep.pervasive().set_memory_card(in);
+}
+
+void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network) {
+    if (wifi_)
+        throw std::logic_error("VitaMachine: there is a Wi-Fi chip already");
+    wifi_ = std::make_unique<WifiChip>(cmep.diag, scheduler, mac, network,
+                                       NetLink::Turn{[this] { return now(); }, [this] { wake_ends_slice(); }});
+    wifi_->on_interrupt = [slot = wifi_slot_.get()](bool level) { slot->card_interrupt(level); };
+    wifi_->on_alarm_set = [this] { wake_ends_slice(); };
+    wifi_slot_->attach(wifi_.get());
 }
 
 void VitaMachine::attach_hdmi(bool pretend_hdcp) {

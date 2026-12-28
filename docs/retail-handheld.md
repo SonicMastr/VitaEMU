@@ -102,6 +102,9 @@ From then on the console connects by itself as it starts, and shows the sign of 
 What it writes is in [network.md](hardware/network.md#a-saved-connection). Seen with 3.74 and both adapters: an address, and in the Browser
 the test host's page and `http://info.cern.ch/`; with SMSC's also a second start. "Internet Connection Test" in Settings stays grey, as on a kit.
 
+**Wi-Fi.** `--network test|internet --wifi`, without `--retail-network`, needs no saved connection: Settings, Network, Wi-Fi Settings shows the
+access point `VitaEMU`, and a touch joins it. "Internet Connection Test" works there. [What the chip does and does not](hardware/network.md#wi-fi).
+
 ## A PS TV
 
 ```sh
