@@ -1025,6 +1025,12 @@ void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network, const 
     wifi_->set_power(ernie_->wifi_power());
 }
 
+void VitaMachine::attach_keyboard() {
+    if (!wifi_)
+        throw std::logic_error("VitaMachine: a Bluetooth keyboard needs the chip");
+    wifi_->bluetooth.add_keyboard();
+}
+
 void VitaMachine::attach_hdmi(bool pretend_hdcp) {
     if (hdmi_)
         throw std::logic_error("VitaMachine: there is an HDMI transmitter already");
@@ -1420,6 +1426,10 @@ void VitaMachine::set_controls(const Controls& controls) {
     set_hdmi_cable(controls.hdmi_cable);
     set_memory_stick(controls.memory_stick);
     set_jack(controls.jack);
+    if (wifi_ && std::exchange(keys_, controls.keys) != controls.keys) {
+        scheduler.schedule(now() - scheduler.now(), [this, keys = keys_] { wifi_->bluetooth.set_keys(keys); });
+        wake_ends_slice();
+    }
 }
 
 void VitaMachine::set_jack(Jack jack) { codec_->plug(jack); }

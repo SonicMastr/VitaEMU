@@ -14,6 +14,7 @@
 #include "common/bytes.h"
 #include "core/diagnostics.h"
 #include "core/scheduler.h"
+#include "hw/board/bluetooth_half.h"
 #include "hw/emmc/sdif_card.h"
 #include "hw/usb/net_link.h"
 
@@ -38,6 +39,8 @@ public:
     bool command(unsigned index, std::uint32_t argument, Reply& reply) override;
     void take(ByteSpan data) override;
 
+    BluetoothHalf bluetooth;
+
 private:
     static constexpr unsigned kFunctions = 4;  // the card's own registers, Wi-Fi, Bluetooth, and its second radio
     static constexpr std::uint32_t kPort = 0x1'0000;
@@ -50,8 +53,7 @@ private:
     void to_port(unsigned function, std::uint32_t at, ByteSpan data);
     void packet(ByteSpan data);
     void load(ByteSpan data);
-    void order(ByteSpan data);      // a command of the kernel's to the Wi-Fi half
-    void bluetooth(ByteSpan data);  // and one to the other half
+    void order(ByteSpan data);  // a command of the kernel's to the Wi-Fi half
     // What follows the header; none: this chip cannot do it, and says so. One that it does not know stops the run.
     std::optional<Bytes> answer_to(unsigned id, ByteSpan body);
     void from_network(ByteSpan frame);
@@ -79,7 +81,6 @@ private:
     // What the access point's password makes, none if it is open, and what the kernel gave the chip
     Bytes master_, given_;
     bool joined_ = false;
-    unsigned inquiry_ = 0;  // for Bluetooth devices, the last one; its end comes only if there is no other since
     bool level_ = false;
 };
 

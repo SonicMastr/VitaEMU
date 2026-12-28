@@ -28,19 +28,19 @@ constexpr unsigned kAskMask = 0x02, kAsks = 0x03, kLoadLength = 0x40, kCardStatu
 constexpr std::uint32_t kSeveral = 0x1000;  // in a port's address
 constexpr std::size_t kBlock = 256;
 constexpr unsigned kCanRead = 0x04, kCanWrite = 0x06, kLength = 0x08;  // a bit and a length for each port
-constexpr unsigned kBluetoothLength = 0x62;                            // of the other half: shifted by what 0x63 has, 0
-constexpr std::uint8_t kSent = 0x01, kTaken = 0x02;                    // in kAsks
-constexpr Picoseconds kThinks = 200'000'000;                           // before it answers: made up
-constexpr Picoseconds kPasses = 50'000'000;                            // a frame: made up too
+constexpr unsigned kBluetoothLength = 0x62,
+                   kBluetoothUnit = 0x63;            // of the other half: rounded up to 16 bytes, by a shift
+constexpr std::uint8_t kSent = 0x01, kTaken = 0x02;  // in kAsks
+constexpr Picoseconds kThinks = 200'000'000;         // before it answers: made up
+constexpr Picoseconds kPasses = 50'000'000;          // a frame: made up too
 // The access point, which there is not
 constexpr std::array<std::uint8_t, 6> kAccessPoint{0x02, 0x56, 0x49, 0x54, 0x41, 0x01};
 constexpr std::string_view kName = "VitaEMU";
 constexpr std::uint8_t kChannel = 6;
 constexpr std::array<std::uint8_t, 16> kRates{1,    8,    0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12,
                                               0x18, 0x24, 50,   4,    0x30, 0x48, 0x60, 0x6C};
-constexpr unsigned kCiphers = 0x30, kMasterKey = 0x0144;  // elements
-constexpr std::uint8_t kCannot = 2;                       // an order's result
-constexpr Picoseconds kInquiryUnit = 1'280'000'000'000;
+constexpr unsigned kCiphers = 0x30, kMasterKey = 0x0144;                 // elements
+constexpr std::uint8_t kCannot = 2;                                      // an order's result
 constexpr std::uint8_t kSleeps = 0x0B, kSentAway = 0x08, kLetIn = 0x2B;  // events
 constexpr std::uint8_t kLoadReady = 0x01, kIoReady = 0x08;
 constexpr std::uint16_t kRuns = 0xFEDC;
@@ -116,7 +116,17 @@ std::string words(ByteSpan data, std::size_t most) {
 
 WifiChip::WifiChip(Diagnostics& diag, Scheduler& scheduler, const Mac& mac, NetLink* network, NetLink::Turn turn,
                    const std::string& password)
-    : diag_(diag), scheduler_(scheduler), mac_(mac), network_(network), turn_(std::move(turn)) {
+    : diag_(diag),
+      scheduler_(scheduler),
+      bluetooth(diag, scheduler, mac),
+      mac_(mac),
+      network_(network),
+      turn_(std::move(turn)) {
+    bluetooth.on_say = [this](Bytes packet) { send(2, std::move(packet)); };
+    bluetooth.on_alarm_set = [this] {
+        if (on_alarm_set)
+            on_alarm_set();
+    };
     if (!password.empty())
         master_ = master_key(password);
     reset();
@@ -153,7 +163,7 @@ void WifiChip::reset() {
     shown_.fill(false);
     data_port_ = 1;
     given_.clear();
-    inquiry_++;
+    bluetooth.reset();
     leave();
     line();
 }
@@ -355,9 +365,11 @@ void WifiChip::to_port(unsigned function, std::uint32_t at, ByteSpan data) {
             packet(data.first(size));
             data = data.subspan(std::min(data.size(), (size + kBlock - 1) / kBlock * kBlock));
         } while (at & kSeveral);
-    } else if (function == 2 && data.size() >= 7 && (data[3] == 1 || data[3] == 0xFE)) {
-        NOTE("bluetooth: " + words(data, 32));
-        bluetooth(data);
+    } else if (function == 2 && data.size() >= 7) {
+        // Not a pairing's number or key
+        NOTE("bluetooth: " +
+             words(data, data[3] == 1 && (data[4] == 0x0B || data[4] == 0x0D) && data[5] == 4 ? 7 : 48));
+        bluetooth.take(data);
     }
     regs_[function][kAsks] |= kTaken;
     line();
@@ -526,73 +538,6 @@ void WifiChip::from_network(ByteSpan frame) {
     send(1, std::move(out));
 }
 
-// Commands as Bluetooth has them. There is nobody else around.
-void WifiChip::bluetooth(ByteSpan data) {
-    const unsigned id = data[4] | data[5] << 8;
-    const auto event = [&](std::uint8_t kind, std::uint8_t packet, std::initializer_list<unsigned> head,
-                           const Bytes& rest = {}) {
-        Bytes out{0, 0, 0, packet, kind, static_cast<std::uint8_t>(head.size() + rest.size())};
-        for (const unsigned byte : head)
-            out.push_back(static_cast<std::uint8_t>(byte));
-        out.insert(out.end(), rest.begin(), rest.end());
-        out[0] = static_cast<std::uint8_t>(out.size());
-        send(2, std::move(out));
-    };
-    constexpr std::uint8_t kStandard = 0x04, kMakers = 0xFE;
-    const auto done = [&](const Bytes& rest = {}) { event(0x0E, kStandard, {1, data[4], data[5], 0}, rest); };
-    // The kernel goes on with the maker's event, but sends its next command only after the standard one.
-    const auto makers = [&](std::initializer_list<unsigned> body) {
-        done();
-        event(0xFF, kMakers, body);
-    };
-    const unsigned first = data.size() > 7 ? data[7] : 0;
-    switch (id) {
-    case 0x0401: {  // who is there? For as many times 1.28 s
-        event(0x0F, kStandard, {0, 1, data[4], data[5]});
-        const unsigned length = data.size() > 10 ? data[10] : 0;
-        scheduler_.schedule(length * kInquiryUnit, [this, now = ++inquiry_] {
-            if (now == inquiry_)
-                send(2, {7, 0, 0, 4, 0x01, 1, 0});  // it has ended, without a single answer
-        });
-        if (on_alarm_set)
-            on_alarm_set();
-        break;
-    }
-    case 0x0402:  // enough
-        inquiry_++;
-        done();
-        break;
-    case 0x1009: done(Bytes(mac_.rbegin(), mac_.rend())); break;  // its address, from the last byte
-    case 0x1003: done(Bytes(8)); break;                           // what it can do: nothing beyond the least
-    case 0x1004: done(Bytes(10)); break;
-    case 0x1005: done({0xFD, 0x03, 0x40, 7, 0, 6, 0}); break;  // its buffers: 7 of 1021 bytes, 6 of 64
-    case 0xFC5B:                                               // begin
-    case 0xFC23: makers({id & 0xFF, first, 0}); break;         // sleep by itself
-    case 0xFC5A:
-        makers({0x5A, 0});
-        break;  // the console sleeps
-    // Settings
-    case 0x0C01:  // events to tell of
-    case 0x0C05:  // whom to let in
-    case 0x0C12:  // forget a key
-    case 0x0C13:  // its name
-    case 0x0C16:  // how long to wait for the other side
-    case 0x0C18:
-    case 0x0C1A:  // whether it can be found
-    case 0x0C1C:  // how often it listens
-    case 0x0C1E:
-    case 0x0C24:  // what kind of device it is
-    case 0x0C43:
-    case 0x0C45:
-    case 0x0C47:
-    case 0x080F:
-    case 0xFC06:
-    case 0xFC59:  // how to wake the console
-    case 0xFC69: done(); break;
-    default: diag_.stop("wifi chip", "Bluetooth command " + hex_number(id) + " is not modelled");
-    }
-}
-
 void WifiChip::send(unsigned function, Bytes data) {
     out_[function].push_back(std::move(data));
     if (out_[function].size() == 1)
@@ -618,7 +563,7 @@ void WifiChip::show(unsigned function) {
         regs[kLength + 2 * port] = static_cast<std::uint8_t>(size);
         regs[kLength + 2 * port + 1] = static_cast<std::uint8_t>(size >> 8);
         if (function == 2)
-            regs[kBluetoothLength] = static_cast<std::uint8_t>(size);
+            regs[kBluetoothLength] = static_cast<std::uint8_t>((size + 15) >> regs[kBluetoothUnit]);
         regs[kAsks] |= kSent;
         line();
     });
@@ -645,6 +590,7 @@ void WifiChip::load(ByteSpan data) {
         if (!left_) {
             runs_ = true;
             next = 0;
+            regs_[2][kBluetoothUnit] = 4;
             for (unsigned f = 1; f < kFunctions; f++) {
                 regs_[f][kScratch] = kRuns & 0xFF;
                 regs_[f][kScratch + 1] = kRuns >> 8;

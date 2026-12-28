@@ -120,6 +120,7 @@ struct RunRequest {  // NOLINT(bugprone-exception-escape): MSVC's std::map alloc
     bool controller = false;
     bool wifi = false;          // VitaMachine::attach_wifi
     std::string wifi_password;  // of its access point; empty: an open one
+    bool keyboard = false;      // with wifi: VitaMachine::attach_keyboard
     // A monitor on HDMI, in from the start. Without it there is no transmitter either, and the firmware
     // finds none. It needs `syscon`. And where the last picture on it goes, if anywhere.
     bool hdmi = false;

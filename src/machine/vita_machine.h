@@ -210,6 +210,8 @@ public:
 
     // A chip for Wi-Fi and Bluetooth on the third SD controller. Before the first `run`.
     void attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password = {});
+    // A Bluetooth keyboard in reach of that chip, to be paired in Settings; Controls::keys are its.
+    void attach_keyboard();
     // The HDMI transmitter on I2C 1, with its line on GPIO 0's pin 13, and a monitor for its cable.
     // Before the first `run`; without it nobody answers there, and the firmware does without HDMI.
     // `pretend_hdcp` is HdmiTransmitter::pretends_hdcp.
@@ -515,6 +517,7 @@ private:
     std::unique_ptr<HdmiTransmitter> hdmi_;
     std::shared_ptr<Sdif> wifi_slot_;
     std::unique_ptr<WifiChip> wifi_;
+    Controls::Keys keys_{};
     std::shared_ptr<Msif> msif_;
     void slot_is_free() const;  // std::logic_error if it is not
     void let_sd_card_in();

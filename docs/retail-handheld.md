@@ -56,6 +56,10 @@ lock screen goes dark when nobody touches it for some seconds, and the console t
 broken off begins again at the next start. Controllers that macOS knows work beside the keys;
 this has not been tried with a real one.
 
+**A keyboard.** `--wifi --bluetooth-keyboard`: once, Settings, Devices, Bluetooth Devices, and a touch on `VitaEMU Keyboard`; the number that the console
+may show need not be typed. From then on Cmd and K gives it the Mac's keys, and back to the console's; the title says so. The first key after a start
+makes the link and may be lost. With `--input`: `9400 type info.cern.ch`, `9500 key enter`.
+
 ## Sleep
 
 A short press on `P` darkens the panel, and 15 s later on the machine's clock the console sleeps with only its memory powered. `P` wakes it.
@@ -104,7 +108,7 @@ the test host's page and `http://info.cern.ch/`; with SMSC's also a second start
 
 **Wi-Fi.** `--network test|internet --wifi`, without `--retail-network`, needs no saved connection: Settings, Network, Wi-Fi Settings shows the
 access point `VitaEMU`, and a touch joins it. It joins again by itself as it starts and wakes, and after Wi-Fi was off
-as soon as an application wants the network. `--wifi-password <text>` gives the access point a password (WPA2): make one up, for other programs of the PC see it. A PS TV has it under Settings, Network, Internet Connection Settings. "Internet Connection Test" works there. [What the chip does and does not](hardware/network.md#wi-fi).
+as soon as an application wants the network. `--wifi-password <text>` gives the access point a password (WPA2): make one up, for other programs of the PC see it. A PS TV has it under Settings, Network, Internet Connection Settings. "Internet Connection Test" gets an address there and then fails (`NW-9741-1`), for the names of PlayStation Network are refused. [What the chip does and does not](hardware/network.md#wi-fi).
 
 ## A PS TV
 

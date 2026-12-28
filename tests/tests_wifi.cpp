@@ -119,7 +119,11 @@ struct Rig {
     Bytes said() {
         scheduler.advance(kMs);
         CHECK(r(2, 3) & 1);
-        return get(2, 0x10000, r(2, 0x62));
+        Bytes all = get(2, 0x10000, r(2, 0x62) << r(2, 0x63));
+        const std::size_t size = all[0] | all[1] << 8;
+        CHECK(size > all.size() - 16 && size <= all.size());
+        all.resize(size);
+        return all;
     }
     Bytes join() {
         const Bytes found = order(0x06, Bytes(110));
@@ -315,6 +319,105 @@ TEST(wifi_password) {
     }
 }
 
+// Found, linked, paired, described; then its keys. The console's side is as 3.74's SceBt does it.
+TEST(wifi_bluetooth_keyboard) {
+    Rig t;
+    t.chip->bluetooth.add_keyboard();
+    t.wake();
+    t.load();
+    t.w(2, 0x02, 3);
+    const Bytes who{0x4B, 0, 0, 0x45, 0x56, 2};  // from the last byte
+    const auto ask = [&](unsigned id, const Bytes& body) {
+        Bytes out{0,
+                  0,
+                  0,
+                  1,
+                  static_cast<std::uint8_t>(id),
+                  static_cast<std::uint8_t>(id >> 8),
+                  static_cast<std::uint8_t>(body.size())};
+        out.insert(out.end(), body.begin(), body.end());
+        out[0] = static_cast<std::uint8_t>(out.size());
+        t.put(2, 0x10000, out);
+        return t.said();
+    };
+    const auto about = [&](Bytes rest) {
+        rest.insert(rest.begin(), who.begin(), who.end());
+        return rest;
+    };
+    const auto has = [](const Bytes& all, const Bytes& part) { return !std::ranges::search(all, part).empty(); };
+    CHECK(ask(0x0401, {0x33, 0x8B, 0x9E, 0x30, 0})[4] == 0x0F);
+    t.scheduler.advance(300 * kMs);
+    const Bytes found = t.said();
+    CHECK(found[4] == 0x02 && has(found, who) && has(found, {0x40, 0x25, 0}));
+    CHECK(ask(0x0402, {})[4] == 0x0E);
+    CHECK(ask(0x0419, about({1, 0, 0, 0}))[4] == 0x0F);
+    const Bytes name = t.said();  // more than one byte says how long
+    CHECK(name.size() == 261 && name[4] == 0x07 && has(name, {'V', 'i', 't', 'a', 'E', 'M', 'U', ' ', 'K'}));
+    CHECK(ask(0x0405, {1, 2, 3, 4, 5, 6, 0x18, 0x33, 1, 0, 0, 0, 0})[4] == 0x0F);
+    CHECK(t.said()[6] == 0x04);  // nobody of that name
+    CHECK(ask(0x0405, about({0x18, 0x33, 1, 0, 0, 0, 0}))[4] == 0x0F);
+    CHECK(t.said() == Bytes({17, 0, 0, 4, 3, 11, 0, 1, 0, 0x4B, 0, 0, 0x45, 0x56, 2, 1, 0}));
+    CHECK(ask(0xFC2B, {1, 0, 0}) == Bytes({12, 0, 0, 4, 0x0E, 6, 1, 0x2B, 0xFC, 0, 1, 0}));
+    CHECK(ask(0x0411, {1, 0})[4] == 0x0F);
+    CHECK(t.said()[4] == 0x17);
+    CHECK(ask(0x040C, who)[4] == 0x0E);
+    CHECK(t.said()[4] == 0x16);
+    CHECK(ask(0x040D, about(Bytes(17)))[4] == 0x0E);
+    CHECK(t.said()[4] == 0x18 && t.said() == Bytes({9, 0, 0, 4, 6, 3, 0, 1, 0}));
+    // Data: a channel's packet, and what comes back after the word that there is room for another
+    const auto say = [&](unsigned channel, const Bytes& body) {
+        const auto size = static_cast<std::uint8_t>(body.size());
+        Bytes out{
+            static_cast<std::uint8_t>(12 + size), 0, 0, 2, 1, 0x20, static_cast<std::uint8_t>(4 + size), 0, size, 0,
+            static_cast<std::uint8_t>(channel),   0};
+        out.insert(out.end(), body.begin(), body.end());
+        t.put(2, 0x10000, out);
+        CHECK(t.said() == Bytes({11, 0, 0, 4, 0x13, 5, 1, 1, 0, 1, 0}));
+    };
+    const auto heard = [&] {
+        const Bytes all = t.said();
+        CHECK(all[3] == 2 && all[4] == 1);
+        return Bytes(all.begin() + 10, all.end());  // from the channel on
+    };
+    const auto open = [&](std::uint8_t service, std::uint8_t mine) {
+        say(1, {2, 1, 4, 0, service, 0, mine, 0});
+        const Bytes yes = heard();
+        CHECK(yes[2] == 3 && yes[8] == mine && yes[10] == 0);
+        const std::uint8_t theirs = yes[6];
+        CHECK(heard()[2] == 4);
+        say(1, {5, 1, 6, 0, theirs, 0, 0, 0, 0, 0});
+        say(1, {4, 2, 4, 0, theirs, 0, 0, 0});
+        CHECK(heard()[2] == 5);
+        return theirs;
+    };
+    const unsigned sdp = open(1, 0x50);
+    say(sdp, {6, 0, 1, 0, 15, 0x35, 3, 0x19, 0x11, 0x24, 0, 40, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0});
+    const Bytes part = heard();  // in parts of 40 bytes
+    CHECK(part[0] == 0x50 && part[2] == 7 && part[8] == 40 && Bytes(part.end() - 3, part.end()) == Bytes({2, 0, 40}));
+    open(0x11, 0x51);
+    t.chip->bluetooth.set_keys({2, {4}});
+    t.scheduler.advance(kMs);
+    CHECK(!(t.r(2, 3) & 1));  // there is no channel for it yet
+    open(0x13, 0x52);
+    CHECK(heard() == Bytes({0x52, 0, 0xA1, 1, 2, 0, 4, 0, 0, 0, 0, 0}));
+    t.chip->bluetooth.set_keys({});
+    CHECK(heard() == Bytes({0x52, 0, 0xA1, 1, 0, 0, 0, 0, 0, 0, 0, 0}));
+    CHECK(ask(0x0406, {1, 0, 0x13})[4] == 0x0F);
+    CHECK(t.said()[4] == 0x05);
+    // Later a key calls the console, if that listens
+    t.chip->bluetooth.set_keys({0, {5}});
+    t.scheduler.advance(kMs);
+    CHECK(!(t.r(2, 3) & 1));
+    CHECK(ask(0x0C1A, {2})[4] == 0x0E);
+    t.chip->bluetooth.set_keys({0, {6}});
+    const Bytes calls = t.said();
+    CHECK(calls[4] == 0x04 && has(calls, who));
+    CHECK(ask(0x0409, about({0}))[4] == 0x0F);
+    CHECK(t.said()[4] == 0x12 && t.said()[4] == 0x03);
+    const Bytes wish = heard();
+    CHECK(wish[0] == 1 && wish[2] == 2 && wish[6] == 0x11 && !t.diag.stopped());
+}
+
 // The syscon takes its supply away before the console sleeps and whenever the kernel begins anew. If it answered as
 // before, the kernel would not send the program again, and every application that asks for the network would wait.
 TEST(wifi_forgets_its_program_without_power) {
@@ -359,7 +462,7 @@ TEST(wifi_does_not_pretend_to_know) {
     Rig other;
     other.wake();
     other.load();
-    other.put(2, 0x10000, {7, 0, 0, 1, 5, 4, 0});  // to connect
+    other.put(2, 0x10000, {7, 0, 0, 1, 0x28, 4, 0});  // for sound
     CHECK(other.diag.stopped() && other.diag.report().detail.find("Bluetooth") != std::string::npos);
 }
 

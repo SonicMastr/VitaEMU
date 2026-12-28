@@ -61,6 +61,13 @@ struct Controls {
     bool hdmi_cable = false;    // to a monitor; it has a socket of its own
     bool memory_stick = false;  // in the memory card slot
     Jack jack = Jack::empty;
+    // A Bluetooth keyboard's, as USB numbers them: shift and the like a bit each, and up to six others.
+    struct Keys {
+        std::uint8_t held = 0;
+        std::array<std::uint8_t, 6> down{};
+        bool operator==(const Keys&) const = default;
+    };
+    Keys keys{};
     Motion motion{};
     bool operator==(const Controls&) const = default;
 };

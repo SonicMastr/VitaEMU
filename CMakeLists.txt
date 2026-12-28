@@ -329,6 +329,8 @@ add_library(vitaemu_hw STATIC
     src/hw/display/picture.cpp
     src/hw/display/pixel_clock.cpp
     src/hw/display/pixel_rows.cpp
+    src/hw/board/bluetooth_half.cpp
+    src/hw/board/bluetooth_keyboard.cpp
     src/hw/board/wifi_chip.cpp
     src/hw/emmc/card.cpp
     src/hw/register_list.cpp

@@ -69,9 +69,8 @@ void usage(std::FILE* to) {
         "              [--microphone <file>]\n"
         "              [--seconds <n>] [--input <file>] [--usb usbip[:<port>]|qcma|<folder>]\n"
         "              [--usb-device <0|1|2>:<bus id>[@<port>][,...]]\n"
-        "              [--network test|internet|<recording> [--wifi [--wifi-password <text>]] [--network-lan] "
-        "[--network-imported]\n"
-        "               [--network-record <file>]\n"
+        "              [--network test|internet|<recording> [--wifi [--wifi-password <text>] [--bluetooth-keyboard]]\n"
+        "               [--network-lan] [--network-imported] [--network-record <file>]\n"
         "               [--network-adapter smsc|realtek] [--usb-hub] [--retail-network]]\n"
         "              [--hdmi [<file>]] [--pretend-hdcp]\n"
         "              [--sd-card <file or folder> | --memory-stick <file> [--memory-card <file>] |\n"
@@ -152,6 +151,9 @@ void usage(std::FILE* to) {
         "       VitaEMU, in place of the adapter. Without --network there is the chip alone.\n"
         "--wifi-password gives that access point a password (WPA2), of 8 to 63 characters: made up for this,\n"
         "       not one of yours, for other programs of the PC see it. Without it the access point is open.\n"
+        "--bluetooth-keyboard puts a keyboard in reach of that chip. Pair it once in Settings, Devices, Bluetooth\n"
+        "       Devices; the number shown there need not be typed. In a Mac's window Cmd and K gives it the\n"
+        "       Mac's keys, and back; --input has \"type\" and \"key\" for it.\n"
         "--retail-network has a shop console's own drivers for the adapter stay, which leave there\n"
         "       otherwise. They are changed in the machine's memory; the storage stays as it is.\n"
         "--sound writes what the machine plays to a WAV file, on the machine's own clock.\n"
@@ -329,6 +331,7 @@ const std::map<std::string, bool> kOptions = {{"console", true},
                                               {"pretend-hdcp", false},
                                               {"wifi", false},
                                               {"wifi-password", true},
+                                              {"bluetooth-keyboard", false},
                                               {"memory-stick", true},
                                               {"sd-card", true},
                                               {"sd-adapter", true},
@@ -725,6 +728,9 @@ int run(const Options& options) {
     request.wifi = options.contains("wifi");
     if (request.wifi && !syscon_firmware)
         throw UsageError("--wifi needs --syscon firmware");
+    request.keyboard = options.contains("bluetooth-keyboard");
+    if (request.keyboard && !request.wifi)
+        throw UsageError("--bluetooth-keyboard needs --wifi, whose chip has Bluetooth too");
     if (const auto password = options.find("wifi-password"); password != options.end()) {
         if (!request.wifi || !options.contains("network"))
             throw UsageError("--wifi-password needs --network and --wifi");
@@ -897,8 +903,8 @@ int run(const Options& options) {
     std::unique_ptr<Speaker> speaker;
     if (options.contains("window")) {
         // Nobody touches the panel of a kit that does as a PS TV, and the monitor is where one looks.
-        window =
-            std::make_unique<Window>(request.hdmi, request.hdmi && (console.plays_ps_tv() || console.television()));
+        window = std::make_unique<Window>(request.hdmi, request.hdmi && (console.plays_ps_tv() || console.television()),
+                                          request.keyboard);
         request.monitor_wanted = [&window] { return window->monitor(); };
         request.picture_wanted = [&window] { return window->wants_more(); };
         request.show = [&window](const Picture& picture) { window->show(picture); };
