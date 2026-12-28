@@ -192,5 +192,15 @@ a Marvell 88W878S, of the family that Linux's `mwifiex` calls SD8787; registers 
   (bit `0x1000` of the port's address), each from the beginning of a block of 256 bytes.
 
 Seen: the network in Settings, joined by a touch, an address, and in the Browser the test host's page and `http://info.cern.ch/`. Not there:
-passwords (WPA), other consoles (ad hoc), more than one access point, and anything over Bluetooth. How fast it is was not measured. The console goes to
-sleep with it and wakes, and then sends the program again; whether it joins again by itself was not looked at.
+passwords (WPA) and other consoles (ad hoc), which the chip refuses, more than one access point, and Bluetooth devices. An order or a command
+that the chip does not know stops the run with its number. How fast it is was not measured.
+
+* **Sleep.** The syscon takes the chip's supply and holds its reset ([pins](ernie.md)), before the console sleeps and for half a second as it wakes, so the
+  program is sent again. Before that the kernel sends `93` and `E5`, and after the answer to `E5` it waits up to 20 s for the event `0x0B`, which it
+  confirms with `E4`. Awake again, the console joins by itself: seen in Settings and with the Browser.
+* **Bluetooth.** Commands and events are those of the standard, after 4 bytes. The length of what function 2 has to say is in `0x62` of its registers, shifted
+  by what `0x63` has; with 0 there the kernel never reads it, and after waking applications stay at their first picture. The maker's own
+  commands `FC5B`, `FC23` and `FC5A` want two answers: the standard one, or no other command is sent, and the maker's event (`FF`, packet type `0xFE`), or the kernel does not go on.
+  Airplane mode waits for them. Settings, Devices, Bluetooth Devices searches and finds nobody.
+* **Off and on.** After Wi-Fi is switched off and on in Settings, the console searches but does not join by itself, for as long as that was watched (about
+  25 s); why is not known. "Connect" in the access point's menu joins it.

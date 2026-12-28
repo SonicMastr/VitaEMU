@@ -159,6 +159,8 @@ struct ErnieBoard::Parts {
     bool motion_power = false, motion_reset = true;
     std::function<void(bool)> on_card_power;
     bool card_power = false;
+    std::function<void(bool)> on_wifi_power;
+    bool wifi_power = false;
     Controls controls;
 
     Parts(ErnieConfig c, Diagnostics& d) : diag(d), config(checked(std::move(c))) {
@@ -360,6 +362,8 @@ struct ErnieBoard::Parts {
 
     void outputs_changed() {
         motion_changed();
+        if (std::exchange(wifi_power, drives_high(14, 0) && drives_high(13, 1)) != wifi_power && on_wifi_power)
+            on_wifi_power(wifi_power);
         for (unsigned n = 0; n < 2; n++)  // P0.1 the front one, P0.0 the back one, low
             touch[n].select(!(registers.value(kMode) & 2u >> n) && !(registers.value(kPort) & 2u >> n));
         if (drives_high(9, 5) != power) {
@@ -660,6 +664,7 @@ void ErnieBoard::on_motion(std::function<void(bool, bool)> lines) { parts_->on_m
 bool ErnieBoard::motion_power() const { return parts_->motion_power; }
 void ErnieBoard::on_card_power(std::function<void(bool)> line) { parts_->on_card_power = std::move(line); }
 bool ErnieBoard::card_power() const { return parts_->card_power; }
+void ErnieBoard::on_wifi_power(std::function<void(bool)> line) { parts_->on_wifi_power = std::move(line); }
 void ErnieBoard::request(bool level) { parts_->request(level); }
 void ErnieBoard::set_controls(const Controls& controls) { parts_->set_controls(controls); }
 void ErnieBoard::set_battery(const Battery& battery) {

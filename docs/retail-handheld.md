@@ -103,7 +103,7 @@ What it writes is in [network.md](hardware/network.md#a-saved-connection). Seen 
 the test host's page and `http://info.cern.ch/`; with SMSC's also a second start. "Internet Connection Test" in Settings stays grey, as on a kit.
 
 **Wi-Fi.** `--network test|internet --wifi`, without `--retail-network`, needs no saved connection: Settings, Network, Wi-Fi Settings shows the
-access point `VitaEMU`, and a touch joins it. "Internet Connection Test" works there. [What the chip does and does not](hardware/network.md#wi-fi).
+access point `VitaEMU`, and a touch joins it. After a sleep the console joins again by itself; after switching Wi-Fi off and on, touch it and choose "Connect". "Internet Connection Test" works there. [What the chip does and does not](hardware/network.md#wi-fi).
 
 ## A PS TV
 
@@ -159,5 +159,5 @@ a second at the home screen takes 0.8 to 1.1 s. Not tried: a real game controlle
   home screen and 0.5 to 0.97 in the welcome application, its animations included. Two seconds take longer: one while the console
   starts (1.15), and the one in which that application is loaded (1.3). The ordinary build takes about a tenth more.
 * The motion sensors: the retail update has no firmware for their chip.
-* What the README names for kits: Wi-Fi, PlayStation Network, Sony's memory cards, games.
+* What the README names for kits: Wi-Fi without `--wifi`, PlayStation Network, Sony's memory cards, games.
 * One test fails on macOS, `drfp_stays_inside`: it makes a file whose name the file system does not take.

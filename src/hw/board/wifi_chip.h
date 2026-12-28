@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <optional>
 
 #include "common/bytes.h"
 #include "core/diagnostics.h"
@@ -25,6 +26,9 @@ public:
     ~WifiChip() override { leave(); }
     WifiChip(const WifiChip&) = delete;
     WifiChip& operator=(const WifiChip&) = delete;
+
+    // From the syscon. Without it nothing answers, as before the first time.
+    void set_power(bool on);
 
     std::function<void(bool)> on_interrupt;  // the card's own, to the controller
     std::function<void()> on_alarm_set;      // an event was scheduled
@@ -44,9 +48,10 @@ private:
     void to_port(unsigned function, std::uint32_t at, ByteSpan data);
     void packet(ByteSpan data);
     void load(ByteSpan data);
-    void order(ByteSpan data);                    // a command of the kernel's to the Wi-Fi half
-    void bluetooth(ByteSpan data);                // and one to the other half
-    Bytes answer_to(unsigned id, ByteSpan body);  // what follows the header
+    void order(ByteSpan data);      // a command of the kernel's to the Wi-Fi half
+    void bluetooth(ByteSpan data);  // and one to the other half
+    // What follows the header; none: this chip cannot do it, and says so. One that it does not know stops the run.
+    std::optional<Bytes> answer_to(unsigned id, ByteSpan body);
     void from_network(ByteSpan frame);
     void leave();                              // the access point
     void send(unsigned function, Bytes data);  // to the kernel, in a while
@@ -58,7 +63,7 @@ private:
     std::uint32_t writes_ = 0;  // the command whose data are to come
     std::array<std::uint8_t, 0x200> common_{};
     std::array<std::array<std::uint8_t, 0x100>, kFunctions> regs_{};
-    bool awake_ = false, selected_ = false;
+    bool powered_ = false, awake_ = false, selected_ = false;
     // The program's upload: a header of 16 bytes, then as many as that says
     std::uint32_t kind_ = 0, left_ = 0;
     std::size_t taken_ = 0;
@@ -70,6 +75,7 @@ private:
     NetLink* network_;
     NetLink::Turn turn_;
     bool joined_ = false;
+    unsigned inquiry_ = 0;  // for Bluetooth devices, the last one; its end comes only if there is no other since
     bool level_ = false;
 };
 

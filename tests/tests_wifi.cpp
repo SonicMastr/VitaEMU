@@ -34,6 +34,7 @@ struct Rig {
         chip = std::make_unique<WifiChip>(diag, scheduler, mac, with_network ? &wire : nullptr,
                                           NetLink::Turn{[this] { return scheduler.now(); }, [] {}});
         chip->on_interrupt = [this](bool level) { asks = level; };
+        chip->set_power(true);
     }
     bool cmd(unsigned index, std::uint32_t argument) {
         SdifCard::Reply reply;
@@ -84,7 +85,7 @@ struct Rig {
         w(1, 0x02, 0xFF);
     }
     // The answer's message, without the four bytes before it
-    Bytes order(unsigned id, const Bytes& body) {
+    Bytes order(unsigned id, const Bytes& body, unsigned result = 0) {
         const std::size_t size = 8 + body.size();
         Bytes out{0,
                   0,
@@ -110,9 +111,15 @@ struct Rig {
         const Bytes in = get(1, 0x10000, 256, true);
         const std::size_t whole = in[0] | in[1] << 8;
         CHECK(whole == static_cast<std::size_t>(regs[8] | regs[9] << 8) && in[2] == 1);
-        CHECK(in[4] == id && in[5] == 0x80 && in[8] == 7 && in[10] == 0);
+        CHECK(in[4] == id && in[5] == 0x80 && in[8] == 7 && in[10] == result);
         CHECK(static_cast<std::size_t>(in[6] | in[7] << 8) == whole - 4);
         return {in.begin() + 12, in.begin() + static_cast<std::ptrdiff_t>(whole)};
+    }
+    // What the Bluetooth half has to say next
+    Bytes said() {
+        scheduler.advance(kMs);
+        CHECK(r(2, 3) & 1);
+        return get(2, 0x10000, r(2, 0x62));
     }
     Bytes join() {
         const Bytes found = order(0x06, Bytes(110));
@@ -243,16 +250,88 @@ TEST(wifi_carries_frames) {
     CHECK(t.get(1, 0, 40)[3] == 0);
 }
 
+// The kernel sends its next command only after the standard answer, goes on to it with the maker's, and learns how long
+// either is from a register that the Wi-Fi half does not have.
 TEST(wifi_bluetooth_answers) {
     Rig t;
     t.wake();
     t.load();
     t.w(2, 0x02, 3);
     t.put(2, 0x10000, {8, 0, 0, 0xFE, 0x5B, 0xFC, 1, 0xF1});
+    CHECK(t.said() == Bytes({10, 0, 0, 4, 0x0E, 4, 1, 0x5B, 0xFC, 0}));
+    CHECK(t.said() == Bytes({9, 0, 0, 0xFE, 0xFF, 3, 0x5B, 0xF1, 0}));
+    t.put(2, 0x10000, {7, 0, 0, 1, 0x09, 0x10, 0});
+    CHECK(t.said() == Bytes({16, 0, 0, 4, 0x0E, 10, 1, 0x09, 0x10, 0, 5, 4, 3, 2, 1, 2}));
+    t.put(2, 0x10000, {10, 0, 0, 0xFE, 0x23, 0xFC, 3, 2, 0, 0});  // airplane mode waits for this
+    CHECK(t.said().size() == 10 && t.said() == Bytes({9, 0, 0, 0xFE, 0xFF, 3, 0x23, 2, 0}));
+}
+
+TEST(wifi_bluetooth_finds_nobody) {
+    Rig t;
+    t.wake();
+    t.load();
+    t.w(2, 0x02, 3);
+    const Bytes look{12, 0, 0, 1, 0x01, 0x04, 5, 0x33, 0x8B, 0x9E, 2, 0};  // for 2.56 s
+    t.put(2, 0x10000, look);
+    CHECK(t.said() == Bytes({10, 0, 0, 4, 0x0F, 4, 0, 1, 0x01, 0x04}));
+    t.scheduler.advance(2500 * kMs);
+    CHECK(!(t.r(2, 3) & 1));
+    t.scheduler.advance(100 * kMs);
+    CHECK(t.said() == Bytes({7, 0, 0, 4, 0x01, 1, 0}));
+    t.put(2, 0x10000, look);
+    CHECK(t.said().size() == 10);
+    t.put(2, 0x10000, {7, 0, 0, 1, 0x02, 0x04, 0});  // enough
+    CHECK(t.said().size() == 10);
+    t.scheduler.advance(3000 * kMs);
+    CHECK(!(t.r(2, 3) & 1));
+}
+
+// The syscon takes its supply away before the console sleeps and whenever the kernel begins anew. If it answered as
+// before, the kernel would not send the program again, and every application that asks for the network would wait.
+TEST(wifi_forgets_its_program_without_power) {
+    Rig t;
+    t.wake();
+    t.load();
+    t.join();
+    CHECK(t.wire.in);
+    t.chip->set_power(false);
+    CHECK(!t.wire.in && !t.cmd(5, 0) && !t.cmd(3, 0));
+    t.chip->set_power(true);
+    CHECK(!t.cmd(3, 0) && t.cmd(5, 0) && t.cmd(3, 0) && t.cmd(7, 0x10000));
+    CHECK(t.r(1, 0x60) == 0 && t.r(1, 0x61) == 0);
+}
+
+// After the order that says that the console sleeps, the chip tells that it does too. The kernel waits for that.
+TEST(wifi_sleeps_with_the_console) {
+    Rig t;
+    t.wake();
+    t.load();
+    CHECK(t.order(0xE5, {1, 0, 0, 0, 0, 0, 0x10, 0}).size() == 8);
     t.scheduler.advance(kMs);
-    CHECK(t.r(0, 5) == 4 && (t.r(2, 3) & 1));
-    const Bytes in = t.get(2, 0x10000, 256, true);
-    CHECK(in[0] == 10 && in[3] == 4 && in[4] == 0x0E && in[7] == 0x5B && in[8] == 0xFC && in[9] == 0);
+    CHECK(t.asks && t.get(1, 0, 40)[3] == 1);
+    const Bytes in = t.get(1, 0x10000, 256, true);
+    CHECK(in[0] == 8 && in[2] == 3 && in[4] == 0x0B && in[5] == 0);
+    CHECK(t.order(0xE4, {5, 0, 1, 0}).size() == 4);
+}
+
+// What it cannot do it refuses, and what nobody has looked at yet ends the run instead of passing for done.
+TEST(wifi_does_not_pretend_to_know) {
+    Rig t;
+    t.wake();
+    t.load();
+    for (const unsigned id : {0x2Bu, 0x2Cu, 0x5Eu})
+        CHECK(t.order(id, Bytes(20), 2).empty());
+    CHECK(!t.diag.stopped());
+    t.join();
+    CHECK(t.order(0xAA, {}).empty() && !t.wire.in);
+    t.put(1, 0x10000, {12, 0, 1, 0, 0x99, 0, 8, 0, 1, 0, 0, 0});
+    CHECK(t.diag.stopped() && t.diag.report().kind == "wifi chip");
+    CHECK(t.diag.report().detail.find("99") != std::string::npos);
+    Rig other;
+    other.wake();
+    other.load();
+    other.put(2, 0x10000, {7, 0, 0, 1, 5, 4, 0});  // to connect
+    CHECK(other.diag.stopped() && other.diag.report().detail.find("Bluetooth") != std::string::npos);
 }
 
 // The card's interrupt is not like the others: it lasts while the card asks, and writing a one does not end it.

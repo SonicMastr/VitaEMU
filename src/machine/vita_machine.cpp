@@ -1009,13 +1009,19 @@ void VitaMachine::set_memory_stick(bool in) {
 }
 
 void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network) {
-    if (wifi_)
-        throw std::logic_error("VitaMachine: there is a Wi-Fi chip already");
+    if (wifi_ || !ernie_)
+        throw std::logic_error("VitaMachine: the Wi-Fi chip needs a syscon, and there is one of it");
     wifi_ = std::make_unique<WifiChip>(cmep.diag, scheduler, mac, network,
                                        NetLink::Turn{[this] { return now(); }, [this] { wake_ends_slice(); }});
     wifi_->on_interrupt = [slot = wifi_slot_.get()](bool level) { slot->card_interrupt(level); };
     wifi_->on_alarm_set = [this] { wake_ends_slice(); };
     wifi_slot_->attach(wifi_.get());
+    ernie_->on_wifi_power([this](bool on) {
+        // when no core is running
+        scheduler.schedule(now() - scheduler.now(), [this, on] { wifi_->set_power(on); });
+        wake_ends_slice();
+    });
+    wifi_->set_power(ernie_->wifi_power());
 }
 
 void VitaMachine::attach_hdmi(bool pretend_hdcp) {
@@ -1239,6 +1245,7 @@ std::unique_ptr<ErnieBoard> VitaMachine::take_ernie() {
         ernie_->on_frame_done([](bool) {});
         ernie_->on_soc([](bool) {});
         ernie_->on_card_power([](bool) {});
+        ernie_->on_wifi_power([](bool) {});
         ernie_->on_motion([](bool, bool) {});
         ernie_->request(false);
         cmep.on_syscon_request = nullptr;
