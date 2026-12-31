@@ -151,7 +151,7 @@ Not modelled: that the core, the graphics engine, copies and the ARM slow each o
 
 ### With `--psp-exact`
 
-`vitaemu` and `vitaemu-psp` have it; `--accurate` includes it. It is for the graphics engine and for the core's vector unit. Without it both calculate in the PC's floats, and a picture may be off by a little: the lowest bits of a colour, a pixel at the rim of a texel. With it numbers, rounding and order are a PSP's, as far as others measured and published them: [PPSSPP's pages on the PSP's graphics](https://www.ppsspp.org/docs/psp-hardware/gpu/) and its software renderer (`GPU/Software`, "Copyright (c) 2012- PPSSPP Project", GPL 2.0 or later), from which the tables of the reciprocals, roots and slopes and some test values are; [uofw](https://github.com/uofw/uofw) says how the driver sets the order of depth buffers. The code is ours. It has not been compared with a picture of a console, nor with a game, and that the PSP inside a Vita calculates like a PSP is an assumption.
+`vitaemu` and `vitaemu-psp` have it; `--accurate` includes it. It is for the graphics engine and for the core's vector unit. Without it both calculate in the PC's floats, and a picture may be off by a little: the lowest bits of a colour, a pixel at the rim of a texel. With it numbers, rounding and order are a PSP's, as far as others measured and published them: [PPSSPP's pages on the PSP's graphics](https://www.ppsspp.org/docs/psp-hardware/gpu/) and its software renderer (`GPU/Software`, "Copyright (c) 2012- PPSSPP Project", GPL 2.0 or later), from which the tables of the reciprocals, roots and slopes and some test values are; [uofw](https://github.com/uofw/uofw) says how the driver sets the order of depth buffers. The code is ours. What was compared with a Vita is below; that the PSP inside it calculates like a PSP in the rest is an assumption.
 
 Code: `ge_exact` (numbers), `ge_exact_vertex`, `ge_exact_draw`; the rest is where the other way is. Tests: `ge_exact_*`, `psp_mirrors`, `psp_bench_exact`. A picture takes the PC up to two and a half times as long to draw.
 
@@ -175,6 +175,13 @@ Code: `ge_exact` (numbers), `ge_exact_vertex`, `ge_exact_draw`; the rest is wher
 | A third CALL inside two | passed over | stops the run |
 
 Both ways: textures larger than 512 (what is past it is not there), a palette for each level, and colours and fog that go straight across a triangle, not in perspective. Until 2026-12-27 they went in perspective.
+
+**Measured on a Vita (2026-12-31)**, with a program on its MIPS that sends lists and keeps the pictures, and the same in both ways here:
+
+- The five texture functions with and without the texture's alpha and doubling, 5-bit textures and frame buffers, and blending with fixed colours, by the source's alpha and with all six equations: 48 pictures, each with 256 lights or colours by 256 texels or colours that are there; and fog, 8 pictures with every amount by every colour. The published formulas give all of them bit for bit (`ge_as_on_a_vita`). Until then the way without `--psp-exact` had formulas of its own, up to 3 of 255 off; as the PlayStation's emulator draws the last picture again with a little fog in 5 bits, colours went a step darker with each picture until spots were left.
+- Copies whose rows are 8 to 2,040 pixels apart, from and to main memory and video RAM: 80 cases, all as the register says (`ge_copies_wide_rows`). Until then `--psp-exact` took more than 1,024 as 0, as was published for a PSP; the Vita's PlayStation emulator copies its picture to rows of 1,280, of which only one was left.
+
+Not compared: light, the vertex numbers, triangles' edges and slopes, where fog begins, dither, filters and the choice of level.
 
 **Ours, as nobody has published it:** the reciprocal of 0 (2^127); the fog along a line, and lines cut at the near plane (floats); where a sprite with two kinds of fog changes (its middle); which way the corners go of a sprite with a texture matrix; whether a vertex that is only read for the bounding box changes what the next ones leave out; smooth edges on anything but lines (drawn as others); lights of a kind that has no name (a stop); the points and lines of a curve's third kind.
 

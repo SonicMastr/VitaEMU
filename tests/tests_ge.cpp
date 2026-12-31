@@ -900,11 +900,11 @@ TEST(ge_sampling) {
     };
     CHECK(function(0) == 0x002060);
     CHECK(function(1) == 0x0040C0);
-    CHECK(function(1 | 1 << 8) == 0x3F5FA0);
-    CHECK(function(2) == 0x805F1F);
+    CHECK(function(1 | 1 << 8) == 0x4060A0);
+    CHECK(function(2) == 0x806020);
     CHECK(function(3) == 0x0040C0);
     CHECK(function(4) == 0x80C0FF);
-    CHECK(function(0 | 1 << 16) == 0x0040C0);
+    CHECK(function(0 | 1 << 16) == 0x0040C1);
 }
 
 TEST(ge_pixels) {

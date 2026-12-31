@@ -19,6 +19,7 @@ using ge::kVideoRamSize;
 using ge::Primitive;
 using ge::Screen;
 using ge::State;
+using ge_draw::blend;
 using ge_draw::both;
 using ge_draw::bytes_of;
 using ge_draw::compare;
@@ -29,6 +30,8 @@ using ge_draw::exact_reach;
 using ge_draw::logic;
 using ge_draw::mix;
 using ge_draw::pack_pixel;
+using ge_draw::put_fog;
+using ge_draw::put_texel;
 using ge_draw::read_raw;
 using ge_draw::Rect;
 using ge_draw::tell;
@@ -157,22 +160,6 @@ unsigned stencil_op(unsigned op, unsigned old, const State& s) {
     }
 }
 
-int factor(unsigned code, bool source, int i, const int* src, const int* dst, std::uint32_t fix) {
-    switch (code) {
-    case 0: return source ? dst[i] : src[i];
-    case 1: return 255 - (source ? dst[i] : src[i]);
-    case 2: return src[3];
-    case 3: return 255 - src[3];
-    case 4: return dst[3];
-    case 5: return 255 - dst[3];
-    case 6: return std::min(2 * src[3], 255);
-    case 7: return 255 - std::min(2 * src[3], 255);
-    case 8: return std::min(2 * dst[3], 255);
-    case 9: return 255 - std::min(2 * dst[3], 255);
-    default: return static_cast<int>(fix >> (8 * i) & 0xFF);
-    }
-}
-
 int byte_of(float v) {
     // NOLINTNEXTLINE(bugprone-incorrect-roundings): std::lround differs just below a half
     return std::clamp(static_cast<int>(v + 0.5f), 0, 255);
@@ -187,51 +174,16 @@ void pixel(const State& s, std::uint8_t* video, int x, int y, const Fragment& f)
         c[i] = byte_of(f.color[i]);
 
     if (s.textured) {
-        const std::uint32_t t = sample(s, f.u, f.v, f.lod);
-        const int k[4] = {int(t & 0xFF), int(t >> 8 & 0xFF), int(t >> 16 & 0xFF), int(t >> 24)};
-        const auto times = [](int a, int b) { return a * (b + 1) >> 8; };
-        const int alpha = s.texture_alpha ? k[3] : 255;
-        switch (s.function) {
-        case 0:  // modulate
-            for (int i = 0; i < 3; i++)
-                c[i] = times(c[i], k[i]);
-            c[3] = times(c[3], alpha);
-            break;
-        case 1:  // decal
-            for (int i = 0; i < 3; i++)
-                c[i] = s.texture_alpha ? (c[i] * (255 - k[3]) + k[i] * k[3]) / 255 : k[i];
-            break;
-        case 2:  // blend with the environment colour
-            for (int i = 0; i < 3; i++)
-                c[i] = (c[i] * (255 - k[i]) + static_cast<int>(s.env >> (8 * i) & 0xFF) * k[i]) / 255;
-            c[3] = times(c[3], alpha);
-            break;
-        case 3:  // replace
-            for (int i = 0; i < 3; i++)
-                c[i] = k[i];
-            if (s.texture_alpha)
-                c[3] = k[3];
-            break;
-        default:  // add
-            for (int i = 0; i < 3; i++)
-                c[i] = std::min(c[i] + k[i], 255);
-            c[3] = times(c[3], alpha);
-            break;
-        }
-        if (s.doubled) {
-            for (int i = 0; i < 3; i++)
-                c[i] = std::min(2 * c[i], 255);
-        }
+        put_texel(s, sample(s, f.u, f.v, f.lod), c);
+        for (int i = 0; i < 3; i++)
+            c[i] = std::min(c[i], 255);
     }
     if (s.specular) {
         for (int i = 0; i < 3; i++)
             c[i] = std::min(c[i] + byte_of(f.second[i]), 255);
     }
-    if (s.fogged) {
-        const int part = byte_of(f.fog * 255);
-        for (int i = 0; i < 3; i++)
-            c[i] = (c[i] * part + static_cast<int>(s.fog_color >> (8 * i) & 0xFF) * (255 - part)) / 255;
-    }
+    if (s.fogged)
+        put_fog(s, byte_of(f.fog * 255), c);
     const auto packed = [&] {
         return static_cast<std::uint32_t>(c[0]) | static_cast<std::uint32_t>(c[1]) << 8 |
                static_cast<std::uint32_t>(c[2]) << 16;
@@ -280,21 +232,9 @@ void pixel(const State& s, std::uint8_t* video, int x, int y, const Fragment& f)
 
     if (s.blended) {
         const int d[4] = {int(old & 0xFF), int(old >> 8 & 0xFF), int(old >> 16 & 0xFF), int(old >> 24)};
-        int out[3];
-        for (int i = 0; i < 3; i++) {
-            const int a = c[i] * factor(s.source_factor, true, i, c, d, s.fix_a);
-            const int b = d[i] * factor(s.dest_factor, false, i, c, d, s.fix_b);
-            switch (s.equation) {
-            case 0: out[i] = (a + b) / 255; break;
-            case 1: out[i] = (a - b) / 255; break;
-            case 2: out[i] = (b - a) / 255; break;
-            case 3: out[i] = std::min(c[i], d[i]); break;
-            case 4: out[i] = std::max(c[i], d[i]); break;
-            default: out[i] = std::abs(c[i] - d[i]); break;
-            }
-        }
+        blend(s, d, c);
         for (int i = 0; i < 3; i++)
-            c[i] = std::clamp(out[i], 0, 255);
+            c[i] = std::clamp(c[i], 0, 255);
     }
     if (s.dithered) {
         const std::int8_t offset = dither_at(s, x, y);

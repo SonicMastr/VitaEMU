@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "hw/psp/ge.h"
+#include "hw/psp/ge_exact.h"
 
 namespace vitaemu::ge_draw {
 
@@ -148,6 +149,85 @@ inline std::uint32_t logic(unsigned op, std::uint32_t s, std::uint32_t d) {
     case 14: return ~(s & d);
     default: return 0xFFFFFF;
     }
+}
+
+// ---- the arithmetic of a pixel, bit for bit that of a Vita in 56 pictures (`ge_as_on_a_vita`)
+
+// Puts the texel `t` onto the colour `c`, which may be above 255 after it.
+inline void put_texel(const ge::State& s, std::uint32_t t, int* c) {
+    const int k[4] = {int(t & 0xFF), int(t >> 8 & 0xFF), int(t >> 16 & 0xFF), int(t >> 24)};
+    const int twice = s.doubled ? 1 : 0;
+    const int alpha = s.texture_alpha ? (c[3] + 1) * k[3] >> 8 : c[3];
+    switch (s.function) {
+    case 0:  // modulate
+        for (int i = 0; i < 3; i++)
+            c[i] = (c[i] + 1) * k[i] * (1 + twice) >> 8;
+        c[3] = alpha;
+        break;
+    case 1:  // decal
+        for (int i = 0; i < 3; i++)
+            c[i] = s.texture_alpha ? ((c[i] + 1) * (255 - k[3]) + (k[i] + 1) * k[3]) >> (8 - twice) : k[i] << twice;
+        break;
+    case 2:  // blend with the environment colour
+        for (int i = 0; i < 3; i++)
+            c[i] = ((255 - k[i]) * c[i] + k[i] * static_cast<int>(s.env >> (8 * i) & 0xFF) + 255) >> (8 - twice);
+        c[3] = alpha;
+        break;
+    case 3:  // replace
+        for (int i = 0; i < 3; i++)
+            c[i] = k[i] << twice;
+        if (s.texture_alpha)
+            c[3] = k[3];
+        break;
+    default:  // add
+        for (int i = 0; i < 3; i++)
+            c[i] = (c[i] + k[i]) << twice;
+        c[3] = alpha;
+        break;
+    }
+}
+
+// `part` of 255 of the colour, the rest of the fog.
+inline void put_fog(const ge::State& s, int part, int* c) {
+    for (int i = 0; i < 3; i++)
+        c[i] = (c[i] * part + static_cast<int>(s.fog_color >> (8 * i) & 0xFF) * (255 - part) + 255) >> 8;
+}
+
+// Twice an alpha is not held to 255, so that 255 less that may be below 0.
+inline int factor(unsigned code, int other, const int* src, const int* dst, int fix) {
+    switch (code) {
+    case 0: return other;
+    case 1: return 255 - other;
+    case 2: return src[3];
+    case 3: return 255 - src[3];
+    case 4: return dst[3];
+    case 5: return 255 - dst[3];
+    case 6: return 2 * src[3];
+    case 7: return 255 - 2 * src[3];
+    case 8: return 2 * dst[3];
+    case 9: return 255 - 2 * dst[3];
+    default: return fix;
+    }
+}
+
+inline int part(int color, int f) { return f < 0 ? -ge_exact::times(color, -f) : ge_exact::times(color, f); }
+
+// Blends `c` with what is there, `d`; it may be below 0 or above 255 after it.
+inline void blend(const ge::State& s, const int* d, int* c) {
+    int out[3];
+    for (int i = 0; i < 3; i++) {
+        const int a = part(c[i], factor(s.source_factor, d[i], c, d, static_cast<int>(s.fix_a >> (8 * i) & 0xFF)));
+        const int b = part(d[i], factor(s.dest_factor, c[i], c, d, static_cast<int>(s.fix_b >> (8 * i) & 0xFF)));
+        switch (s.equation) {
+        case 0: out[i] = a + b; break;
+        case 1: out[i] = a - b; break;
+        case 2: out[i] = b - a; break;
+        case 3: out[i] = std::min(c[i], d[i]); break;
+        case 4: out[i] = std::max(c[i], d[i]); break;
+        default: out[i] = std::abs(c[i] - d[i]); break;
+        }
+    }
+    std::copy_n(out, 3, c);
 }
 
 }  // namespace vitaemu::ge_draw

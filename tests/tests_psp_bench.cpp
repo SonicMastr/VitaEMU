@@ -152,7 +152,7 @@ void check_cube(const PspBench& bench) {
 
 // The pictures as looked at (VITAEMU_PSP_OUT writes them): a cube with three faces seen, the
 // checks and the F on each straight in perspective and not mirrored.
-constexpr std::uint64_t kCubeHash = 0x28ec830258b1d099, kCubeVfpuHash = 0x73470bf7d2645b95;
+constexpr std::uint64_t kCubeHash = 0x60bc3c6234a7f8f1, kCubeVfpuHash = 0x18722a977fb9aa57;
 
 TEST(psp_bench_cube) {
     const auto bench = start(cube(false));
