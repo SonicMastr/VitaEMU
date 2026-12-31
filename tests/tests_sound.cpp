@@ -637,6 +637,10 @@ TEST(sound_rates) {
     CHECK((rate(w, 0xE04B'0100) == SoundRate{147, 160}) && (rate(w, 0xE04B'0140) == SoundRate{}));
     w.clock(3, 1 << 16 | 768, 1 << 16 | 768);
     CHECK((rate(w, 0xE04B'0100) == SoundRate{2, 3}));
+    w.clock(3, 70 << 16 | 557, 249 << 16 | 556);  // PlayStation games: 44,184
+    CHECK((rate(w, 0xE04B'0100) == SoundRate{81'664, 88'717}));
+    w.clock(3, 511 << 16 | 600, 2 << 16 | 601);  // a fraction finer than any that is used
+    CHECK(!rate(w, 0xE04B'0100));
     w.clock(3, 1 << 16 | 511, 1 << 16 | 511);  // faster than the output
     CHECK(!rate(w, 0xE04B'0100));
     w.path->run_programs(true);  // the driver's program can bring that down

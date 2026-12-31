@@ -11,6 +11,7 @@ constexpr Addr kI2s0 = 0xE0420000, kPort = 0x10000, kI2sData = 0x100, kCodecPort
 constexpr Addr kSpeakers = kI2s0 + kCodecPort * kPort + kI2sData;
 constexpr std::uint32_t kMasterClock = 512;  // of the clocks' source for one sample at 48,000 a second
 constexpr std::uint32_t kFastest = 4;  // times the output's rate: the most that the driver's program can bring down
+constexpr std::uint32_t kFinest = 100'000;  // PlayStation games take 81,664 frames for 88,717 of the output
 constexpr std::uint64_t kBehind = kSoundRate / 10;
 
 bool is_i2s(Addr at) { return at >= kI2s0 && at < kMixer0 && at % kPort == kI2sData && (at - kI2s0) / kPort != 6; }
@@ -76,7 +77,7 @@ std::optional<SoundRate> AudioPath::clock(unsigned mixer, unsigned input) const 
         return std::nullopt;
     const std::uint32_t frames = periods * kMasterClock;
     const std::uint32_t common = std::gcd(frames, ticks);
-    if (frames / common > (programs_ ? kFastest : 1) * (ticks / common) || ticks / common > 1000)
+    if (frames / common > (programs_ ? kFastest : 1) * (ticks / common) || ticks / common > kFinest)
         return std::nullopt;  // too fast, or a fraction that no rate of the driver's has
     return SoundRate{frames / common, ticks / common};
 }

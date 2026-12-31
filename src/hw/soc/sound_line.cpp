@@ -30,8 +30,10 @@ void SoundLine::put(std::uint64_t at, SoundRate rate, bool goes_on, const std::v
         // One between two frames needs those after it, so such a sound comes a little later.
         piece.at = at + (rate.of == 1 ? 0 : (kReach + 1) * std::uint64_t{rate.of} / rate.frames + 2);
         piece.rate = rate;
-        // A sinc under a cosine window; the weights of each place add up to one.
-        for (std::uint32_t place = 0; rate.of != 1 && place < rate.of; place++) {
+        // A sinc under a cosine window; the weights of each place add up to one. A fine fraction has many.
+        std::vector<std::int32_t> weights;
+        const bool known = !pieces_.empty() && pieces_.back().rate == rate;
+        for (std::uint32_t place = 0; !known && rate.of != 1 && place < rate.of; place++) {
             std::array<double, 2 * kReach> w{};
             double sum = 0;
             for (std::size_t n = 0; n < w.size(); n++) {
@@ -41,8 +43,10 @@ void SoundLine::put(std::uint64_t at, SoundRate rate, bool goes_on, const std::v
                 sum += w[n];
             }
             for (const double each : w)
-                piece.weights.push_back(static_cast<std::int32_t>(std::lround(each / sum * kUnity)));
+                weights.push_back(static_cast<std::int32_t>(std::lround(each / sum * kUnity)));
         }
+        piece.weights =
+            known ? pieces_.back().weights : std::make_shared<const std::vector<std::int32_t>>(std::move(weights));
         pieces_.push_back(std::move(piece));
         if (pieces_.size() > kPieces)
             pieces_.pop_front();
@@ -73,7 +77,7 @@ SoundFrame SoundLine::Piece::at_place(std::uint64_t place) const {
         if (which < first + kReach || which - kReach - first >= frames.size())
             continue;
         const SoundFrame& f = frames[static_cast<std::size_t>(which - kReach - first)];
-        const std::int64_t weight = weights[static_cast<std::size_t>(part * 2 * kReach + n)];
+        const std::int64_t weight = (*weights)[static_cast<std::size_t>(part * 2 * kReach + n)];
         sum[0] += weight * f[0];
         sum[1] += weight * f[1];
     }
