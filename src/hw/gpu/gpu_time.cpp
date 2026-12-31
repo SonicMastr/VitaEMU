@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <deque>
+#include <utility>
 
 namespace vitaemu {
 
@@ -21,6 +23,9 @@ struct Memory {
     double texel, shape;
 };
 constexpr Memory kKit{0.26, 5.1}, kShop{0.39, 42};
+
+// What programs write to memory: for each line of it clocks and nanoseconds, and nanoseconds for each byte
+constexpr double kLineClocks = 1.9, kLine = 51, kWritten = 0.66;
 
 double in_clocks(double nanoseconds, double mhz) { return nanoseconds * mhz / 1000; }
 
@@ -84,10 +89,11 @@ GpuWork GeometryTime::work(unsigned width, unsigned height, unsigned samples, do
 
 void PictureTime::draw(const Draw& draw) {
     // While some pixels wait for memory the cores go on with others, so the slower of the two counts.
-    const double program = draw.instructions + 1.2 * draw.asked + (draw.late ? 1.5 : 0) + (draw.opaque ? 0 : 0.2);
+    const double instructions = draw.instructions * (draw.branches ? kApart : 1);
+    const double program = instructions + 1.2 * draw.asked + (draw.late ? 1.5 : 0) + (draw.opaque ? 0 : 0.2);
     const double each = std::max({1.55, program, 1.9 * draw.textures, kLoaded * kPipes * draw.loads});
-    work_.push_back({draw.pixels, draw.pixels * each / kPipes, draw.texels,
-                     draw.pixels * program / kPipes * draw.instructions / (1 + draw.asked), draw.opaque});
+    work_.push_back({draw.pixels, draw.pixels * each / kPipes, draw.texels, draw.written, draw.lines,
+                     draw.pixels * program / kPipes * instructions / (1 + draw.asked), draw.opaque});
     main_texels_ += draw.main_texels;
     shapes_ += draw.shapes;
     drawn_ += draw.pixels > 0 ? draw.shapes : 0;
@@ -103,7 +109,12 @@ GpuWork PictureTime::work(const Picture& p, double mhz) const {
     double all_shapes = 0;  // pixels
     double shading = 0;
     for (const Work& w : work_) {
-        const double took = std::hypot(w.clocks, in_clocks(memory.texel * w.texels, mhz));
+        double took = std::hypot(w.clocks * p.uneven, in_clocks(memory.texel * w.texels, mhz));
+        // The cores hardly wait for what is written: nearly the slower of the two
+        if (w.written > 0) {
+            const double writes = kLineClocks * w.lines + in_clocks(kLine * w.lines + kWritten * w.written, mhz);
+            took = std::pow(std::pow(took, 4) + std::pow(writes, 4), 0.25);
+        }
         (w.opaque ? opaque_clocks : shading) += took;
         opaque += w.opaque ? w.pixels : 0;
         all_shapes += w.pixels;
@@ -135,6 +146,64 @@ GpuWork PictureTime::work(const Picture& p, double mhz) const {
     return {.clocks = static_cast<std::uint64_t>(all),
             .holds = 100 + 75 * program / all,
             .memory = std::min(1.0, in_clocks(memory.texel * texels + kColour * touched, mhz) / all)};
+}
+
+double busiest_core(std::span<const double> work, std::size_t across) {
+    // The cores take turns, tile by tile in columns of eight, and where nothing is drawn is a turn as well. So tiles
+    // below each other are one core's, whether or not others are free, until that one has as many to do as it can hold.
+    constexpr std::size_t kColumn = 8, kHeld = 8;
+    struct Core {
+        std::deque<double> ends;  // of the tiles that it has
+        double last = 0, all = 0;
+    };
+    std::array<Core, 4> cores;
+    double now = 0, all = 0;
+    std::size_t turn = 0;
+    const std::size_t down = across ? work.size() / across : 0;
+    const auto give = [&](double what) {
+        for (;;) {
+            for (std::size_t n = 0; n < cores.size(); n++) {
+                Core& core = cores[(turn + n) % cores.size()];
+                while (!core.ends.empty() && core.ends.front() <= now)
+                    core.ends.pop_front();
+                if (core.ends.size() == kHeld)
+                    continue;
+                core.last = std::max(core.last, now) + what;
+                core.ends.push_back(core.last);
+                core.all += what;
+                return;
+            }
+            now = std::ranges::min(cores, {}, [](const Core& c) { return c.ends.front(); }).ends.front();
+        }
+    };
+    for (std::size_t column = 0; column < across; column += kColumn) {
+        for (std::size_t y = 0; y < down; y++) {
+            for (std::size_t x = column; x < std::min(across, column + kColumn); x++, turn++) {
+                if (const double what = work[y * across + x]; what > 0) {
+                    all += what;
+                    give(what);
+                }
+            }
+        }
+    }
+    const double most = std::ranges::max(cores, {}, &Core::all).all;
+    return all > 0 ? most * cores.size() / all : 1;
+}
+
+bool WrittenLines::comes(std::uint32_t address) {
+    any_ = true;
+    const std::uint32_t line = address / kLine + 1;
+    auto& set = sets_[std::uint64_t{line * 0x9E37'79B1u} * kSets >> 32];
+    const auto held = std::ranges::find(set, line);
+    const bool there = held != set.end();
+    std::rotate(set.begin(), there ? held : set.end() - 1, there ? held + 1 : set.end());
+    set[0] = line;
+    return !there;
+}
+
+void WrittenLines::clear() {
+    if (std::exchange(any_, false))
+        sets_ = {};
 }
 
 std::uint64_t TransferTime::clocks(double mhz) const {
