@@ -24,6 +24,7 @@
 #include "cpu/arm/arm_monitor.h"
 #include "cpu/arm/arm_preload.h"
 #include "cpu/arm/arm_step.h"
+#include "cpu/arm/arm_waits.h"
 
 namespace vitaemu {
 
@@ -106,6 +107,8 @@ struct ArmCore::Impl {
         bool counting = false;  // and it does
         ArmCost cost = nullptr, cost_in_code = nullptr;  // set_cost, and what is translated has it
         ArmCaches* caches = nullptr;
+        ArmWaits *waits = nullptr, *learnt = nullptr;  // set_waits, and what is translated goes by it,
+        bool learns = false;                           // or tells it how often it runs
         bool watch = false, watch_in_code = false;  // set_watch
         Shared() = default;
         ~Shared() {
@@ -488,12 +491,29 @@ struct ArmCore::Impl {
         touch.at = s.time(t->left);
         if (s.preload.works())
             s.preload.settle(touch.at);
-        return s.caches->touch(s.index, touch);
+        const unsigned waited = s.caches->touch(s.index, touch);
+        if (s.shared->learns && waited)
+            s.learn(waited, false);
+        return waited;
     }
     static std::uint32_t on_branch(uc_vita_branch what, std::uint32_t from, std::uint32_t next, std::uint32_t to,
                                    void* user) {
         Impl& s = *static_cast<Impl*>(user);
-        return s.caches->branch(s.index, static_cast<ArmBranch>(what), from, next, to);
+        const unsigned waited = s.caches->branch(s.index, static_cast<ArmBranch>(what), from, next, to);
+        if (s.shared->learns && waited)
+            s.learn(waited, true);  // it is told as the next block begins
+        return waited;
+    }
+    void learn(unsigned waited, bool before) const {
+        std::uint64_t *in = nullptr, *last = nullptr;
+        must(uc_vita_blocks(get(), &in, &last), "blocks");
+        shared->learnt->waited(before ? last : in, waited);
+    }
+    static std::uint64_t* on_block(const uc_vita_instruction_t* first, void* user) {
+        return static_cast<const Shared*>(user)->learnt->begin(instruction(first, nullptr));
+    }
+    static ArmInstruction instruction(const uc_vita_instruction_t* it, const ArmWaits* waits) {
+        return {it->instruction, written_as(it->code), it->address, it->privileged != 0, it->page, waits};
     }
     std::uint64_t time(std::int64_t left) const {
         return spent + waited_now + budget - static_cast<std::uint64_t>(left);
@@ -515,9 +535,11 @@ struct ArmCore::Impl {
     }
 
     static std::uint32_t on_cost(const uc_vita_instruction_t* it, void* user) {
-        const ArmCost cost = static_cast<const Shared*>(user)->cost_in_code;
-        const ArmCode written = written_as(it->code);
-        return cost ? cost({it->instruction, written, it->address, it->privileged != 0, it->page}) : kParts;
+        const Shared& shared = *static_cast<const Shared*>(user);
+        const ArmInstruction at = instruction(it, shared.learns ? nullptr : shared.learnt);
+        if (shared.learns)
+            shared.learnt->add(at);
+        return shared.cost_in_code ? shared.cost_in_code(at) : kParts;
     }
 
     static std::uint32_t on_way(const uc_vita_instruction_t* it, std::uint32_t* target, void* /*unused*/) {
@@ -907,6 +929,12 @@ struct ArmCore::Impl {
             drop({ArmMaintenance::What::Translations, {}});
         }
 
+        const bool learns = shared->waits && shared->caches;
+        if (shared->waits != shared->learnt || learns != shared->learns) {
+            shared->learnt = shared->waits;
+            shared->learns = learns;
+            must(uc_vita_set_blocks(get(), learns ? &on_block : nullptr, shared.get()), "blocks");
+        }
         if (shared->cost != shared->cost_in_code) {
             shared->cost_in_code = shared->cost;
             must(uc_vita_set_cost(get(), &on_cost, shared.get()), "costs");
@@ -1107,6 +1135,7 @@ void ArmCore::set_cost(ArmCost each, unsigned device_read) {
     impl_->read_cost = device_read;
 }
 void ArmCore::set_caches(ArmCaches* caches) { impl_->shared->caches = caches; }
+void ArmCore::set_waits(ArmWaits* waits) { impl_->shared->waits = waits; }
 void ArmCore::set_watch(bool on) { impl_->shared->watch = on; }
 void ArmCore::watch_ways(bool on) { must(uc_vita_watch_ways(impl_->get(), on ? 1 : 0), "branches"); }
 

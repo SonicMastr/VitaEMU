@@ -265,6 +265,21 @@ which is why most cost a look at one word. A console's home screen still takes t
 repeats as any other does, and does not depend on how long the turns are. The performance monitor's counters for misses, wrong guesses and
 waits, and those of the level 2 cache's controller, then count. Tested by `arm_caches_*`.
 
+### Waits that are learnt
+
+To ask the caches at every access makes a run several times slower, too slow for playing a game on it. So `--arm-waits <file>`
+with `--arm-caches` notes what each instruction waited for on the average (`ArmWaits`, `src/cpu/arm/arm_waits.cpp`), and without
+`--arm-caches` that is added to `arm_work` in place of the flat share, as the code is translated. The run is then as fast as any other.
+
+- The translated code counts how often each block runs (patch 0051); what the core waits in a block is shared by its instructions, and
+  what a wrong guess costs goes to the block with the branch.
+- An instruction is known by its code and that of the five after it, without the constants of `movw` and `movt` and the
+  distances of calls. So it is found again when the program is loaded elsewhere, and most of it when the program was built again. One that is
+  not in the file waits like the mean of all in user code, or in the kernel.
+- It is a mean. A routine that waits long for one caller's data and not for another's has the same wait for both, and what
+  the four cores do to each other is in it as it was then. Where that matters, measure with `--arm-caches`.
+- The memory's share of a wait goes by the time, not by the clock. Learn at the clock that the program uses.
+
 ## The preload engine
 
 Each core has one (`ArmPreload`, `src/cpu/arm/arm_preload.h`; the manual is ARM DDI 0388, chapters 4 and 9). A 64-bit write to

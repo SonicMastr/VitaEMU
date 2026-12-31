@@ -1,10 +1,14 @@
 // What the ARM cores wait for: ArmCaches by itself, a core with it, and the level 2 cache's controller.
 //
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -14,6 +18,7 @@
 #include "cpu/arm/arm_core.h"
 #include "cpu/arm/arm_cost.h"
 #include "cpu/arm/arm_monitor.h"
+#include "cpu/arm/arm_waits.h"
 #include "hw/arm/pl310.h"
 #include "machine/vita_machine.h"
 #include "test_util.h"
@@ -473,6 +478,124 @@ TEST(arm_caches_on_a_core) {
               true, [](std::uint32_t& s) -> std::uint64_t { return (s = s * 1'103'515'245 + 12'345) >> 16 & 255; }, 1)
               .when == with.when);
     CHECK(run(true, [](std::uint32_t&) -> std::uint64_t { return 1; }, 0).when == with.when);
+}
+
+// What the caches cost is learnt in one run, and another one without them then takes nearly as long: also when the
+// program is somewhere else, and after a way through a file.
+TEST(arm_waits_learnt) {
+    const auto rounds = [](ArmCaches* caches, ArmWaits* waits, Addr at, std::uint64_t instructions,
+                           std::uint64_t without = 0) {  // so many of them are done before it has the caches
+        constexpr std::uint32_t kSize = 0x80'0000;
+        Bus bus;
+        Diagnostics diag;
+        const auto ram = std::make_shared<Ram>(kSize);
+        bus.map_ram(0, ram, 0, kSize, "ram");
+        ArmCore core(0, bus, diag);
+        core.map_ram(0, ram->bytes().data(), kSize);
+        const auto put = [&](Addr to, std::initializer_list<std::uint32_t> words) {
+            for (const std::uint32_t w : words) {
+                CHECK(bus.write(to, 4, w));
+                to += 4;
+            }
+        };
+        for (std::uint32_t n = 0; n < 8; n++)
+            put(0x4000 + 4 * n, {n << 20 | 0x1'1C0E});  // sections, kept in both caches
+        put(0, {0xE3A0'0901u /* mov r0, #0x4000 */, 0xEE02'0F10u /* TTBR0 */, 0xE3E0'0000u /* mvn r0, #0 */,
+                0xEE03'0F10u /* DACR */, 0xEE11'0F10u /* mrc SCTLR */, 0xE380'0B06u /* orr r0, #0x1800 */,
+                0xE380'0005u /* orr r0, #5 */, 0xEE01'0F10u, 0xF57F'F06Fu /* isb */,
+                0xEA00'0000u | ((at - 0x24 - 8) >> 2 & 0xFF'FFFF) /* b at */});
+        put(at, {0xE3A0'2601u /* mov r2, #0x100000 */, 0xE282'3601u /* add r3, r2, #0x100000 */,
+                 0xE492'4020u /* ldr r4, [r2], #32 */, 0xE086'6004u /* add r6, r6, r4 */, 0xE152'0003u /* cmp r2, r3 */,
+                 0x3AFF'FFFBu /* blo the ldr */, 0xE3A0'5A01u /* mov r5, #0x1000 */, 0xE255'5001u /* subs r5, #1 */,
+                 0x1AFF'FFFDu /* bne the subs */, 0xEAFF'FFF5u /* b at */});
+        core.set_cost(&arm_cost, 50);
+        while (core.instructions() < without)
+            core.run(10'000);
+        const std::uint64_t before = core.clocks();
+        instructions += without;
+        core.set_cost(caches ? &arm_work_hinted : &arm_cost, 50);
+        if (caches)
+            caches->set_shared(true);
+        core.set_caches(caches);
+        core.set_waits(waits);
+        while (core.instructions() < instructions)
+            core.run(10'000);
+        CHECK(!diag.stopped());
+        core.set_caches(nullptr);
+        return core.clocks() - before;
+    };
+    constexpr std::uint64_t kLong = 3'000'000;
+    const auto near = [](std::uint64_t a, std::uint64_t b) { return a * 100 > b * 97 && a * 100 < b * 103; };
+    ArmCaches caches, others;
+    ArmWaits learnt;
+    const std::uint64_t plain = rounds(nullptr, nullptr, 0x100, kLong);
+    const std::uint64_t slow = rounds(&caches, &learnt, 0x100, kLong);
+    CHECK(slow == rounds(&others, nullptr, 0x100, kLong));  // to learn takes no time
+    ArmCaches late;
+    CHECK(near(rounds(&late, nullptr, 0x100, kLong, kLong / 2), slow));  // had while it runs
+    CHECK(learnt.size() == 0);
+    learnt.learn();
+    const ArmWaits::Mean all = learnt.all(true);
+    CHECK(slow > plain * 5 / 4 && learnt.size() > 10 && near(all.ran, kLong) && !learnt.all(false).ran);
+    CHECK(near(rounds(nullptr, &learnt, 0x100, kLong), slow) && near(rounds(nullptr, &learnt, 0x50'0980, kLong), slow));
+
+    const std::filesystem::path file = scratch_dir("arm_waits") / "waits";
+    learnt.save(file);
+    ArmWaits read;
+    read.load(file);
+    CHECK(near(rounds(nullptr, &read, 0x100, kLong), slow));  // what ran a few times only is not in it
+    std::filesystem::resize_file(file, std::filesystem::file_size(file) - 1);
+    CHECK(throws<std::runtime_error>([&] { read.load(file); }));
+    CHECK(read.size() > 5 && throws<std::runtime_error>([&] { read.load(file / "none"); }));
+
+    // One that nobody has seen waits like the mean of its kind.
+    ArmWaits few;
+    const std::array<std::uint8_t, 4096> page{};
+    ArmInstruction one{0xE1A0'0000, ArmCode::Arm, 0x1000, true, page.data()};
+    CHECK(few.share(one) == 0);
+    std::uint64_t* const runs = few.begin(one);
+    few.add(one);
+    *runs = 1000;
+    few.waited(runs, 2500);
+    few.waited(nullptr, 7);
+    few.learn();
+    unsigned here = 0, elsewhere = 0;
+    for (std::uint32_t n = 0; n < 512; n += 2) {
+        one.address = 0x1000 + n;
+        one.code = 0xE1A0'0000;
+        one.page = nullptr;
+        elsewhere += few.share(one);
+        one.privileged = false;
+        CHECK(few.share(one) == 0);
+        one.privileged = true;
+    }
+    CHECK(elsewhere == 640);  // 2.5 each
+    one = {0xE1A0'0000, ArmCode::Arm, 0x1000, true, page.data()};
+    here = few.share(one);
+    CHECK(here == 2 || here == 3);
+}
+
+// What moves with a program is no part of an instruction's key; what it does is.
+TEST(arm_waits_keys) {
+    std::array<std::uint8_t, 4096> page{};
+    const auto thumb = [&](std::initializer_list<std::uint16_t> halves, std::uint32_t at) {
+        page = {};
+        std::uint32_t to = at % 4096;
+        for (const std::uint16_t h : halves) {
+            page[to++] = static_cast<std::uint8_t>(h);
+            page[to++] = static_cast<std::uint8_t>(h >> 8);
+        }
+        const std::uint16_t first = *halves.begin();
+        const bool wide = first >= 0xE800;
+        return ArmWaits::key({wide ? std::uint32_t{first} << 16 | halves.begin()[1] : first,
+                              wide ? ArmCode::Thumb32 : ArmCode::Thumb16, at, false, page.data()});
+    };
+    // movw r0, #0x1234; movt r0, #0x8104; bl; ldr r1, [r0]
+    const std::uint64_t it = thumb({0xF241, 0x2034, 0xF2C8, 0x1004, 0xF000, 0xF810, 0x6801}, 0x81041100);
+    CHECK(it == thumb({0xF645, 0x70CC, 0xF2C8, 0x2017, 0xF7FF, 0xFE00, 0x6801}, 0x81234562));
+    CHECK(it != thumb({0xF645, 0x71CC, 0xF2C8, 0x2017, 0xF7FF, 0xFE00, 0x6801}, 0x81234562));  // another register
+    CHECK(it != thumb({0xF241, 0x2034, 0xF2C8, 0x1004, 0xF000, 0xF810, 0x6841}, 0x81041100));  // another word loaded
+    CHECK(thumb({0x6801}, 0x81041FFE) == thumb({0x6801}, 0x80000FFE));  // nothing is looked at beyond the page
 }
 
 // A core that goes takes its caches from the translator, which would still clear what they keep for it when it ends.

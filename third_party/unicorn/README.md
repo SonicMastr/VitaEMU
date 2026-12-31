@@ -575,3 +575,12 @@ other.
 
 QEMU's decoder has Thumb's `pld` and `pldw` with the hints that do nothing. They now go to the hook of patch 0031 as ARM's do, so that
 a program's preloads are known where the caches are.
+
+### 0051-blocks-that-run.patch
+
+| Function | What it does |
+|---|---|
+| `uc_err uc_vita_set_blocks(uc_engine*, uc_vita_block_t ask, void *user_data)` | As a block is translated, `ask` is told its first instruction and answers with where a number is, which goes up by 1 each time the block runs. |
+| `uc_err uc_vita_blocks(uc_engine*, uint64_t **now, uint64_t **before)` | The numbers of the block that the current core is in, and of the one before it. |
+
+The generated code counts by itself. Without `ask` it is what it was.

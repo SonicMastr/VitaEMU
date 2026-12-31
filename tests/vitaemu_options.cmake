@@ -13,6 +13,7 @@ foreach(case
         "--until;0x1ff"
         "--arm-slice;0"
         "--arm-slice"
+        "--arm-waits"
         "--syscon;yes"
         "--scene;garden"
         "--trace;mmio,keys"

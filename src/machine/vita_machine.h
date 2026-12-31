@@ -24,6 +24,7 @@
 #include "cpu/arm/arm_caches.h"
 #include "cpu/arm/arm_core.h"
 #include "cpu/arm/arm_cost.h"
+#include "cpu/arm/arm_waits.h"
 #include "host/usb/usb_host.h"
 #include "hw/arm/core_watch.h"
 #include "hw/arm/gic.h"
@@ -186,6 +187,8 @@ public:
     // (ArmCaches), instead of a flat share for each instruction. They start empty: at any time between two runs, or
     // from what the scheduler calls.
     void time_arm_caches();
+    // What the cores wait is learnt with that, and known beforehand without it (ArmWaits). Before the first `run`.
+    void have_arm_waits(std::shared_ptr<ArmWaits> waits);
     const ArmCaches* arm_caches() const { return arm_caches_.get(); }  // null without that
     // The ARM cores remember their last branches, and their floating-point exceptions interrupt, as the
     // kernel's crash reports have them (CoreWatch). Before the first `run`.
@@ -492,6 +495,7 @@ private:
     std::unique_ptr<BusErrors> bus_errors_;
     std::vector<Dmac*> dmacs_;
     std::unique_ptr<ArmCaches> arm_caches_;  // the cores go before it
+    std::shared_ptr<ArmWaits> arm_waits_;    // and before it
     std::unique_ptr<Gic> gic_;
     std::shared_ptr<PrivateTimers> private_timers_;
     std::shared_ptr<Ram> dram2_, compat_ram_, video_ram_;  // the first is null where there is no second bank

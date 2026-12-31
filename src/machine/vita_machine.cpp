@@ -567,6 +567,7 @@ void VitaMachine::price_arm() {
     for (const auto& core : cores_) {
         core->set_cost(arm_caches_ ? &arm_work_hinted : &arm_cost, static_cast<unsigned>(kDeviceRead / arm_clock_));
         core->set_caches(arm_caches_.get());
+        core->set_waits(arm_waits_.get());
     }
 }
 
@@ -586,6 +587,8 @@ void VitaMachine::time_arm_caches() {
         price_arm();
     }
 }
+
+void VitaMachine::have_arm_waits(std::shared_ptr<ArmWaits> waits) { arm_waits_ = std::move(waits); }
 
 void VitaMachine::watch_arm() {
     for (std::size_t n = 0; n < cores_.size(); n++) {
