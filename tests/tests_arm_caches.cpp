@@ -69,12 +69,12 @@ struct Caches : ArmCaches {
 TEST(arm_caches_levels) {
     Caches c;
     const unsigned memory = c.load(kMain);
-    CHECK(memory > 100 * kClock && memory < 130 * kClock && c.now().data_misses == 1);  // about 350 ns at 333 MHz
+    CHECK(memory > 90 * kClock && memory < 105 * kClock && c.now().data_misses == 1);  // about 295 ns at 333 MHz
     CHECK(c.load(kMain) == 0 && c.load(kMain + 28) == 0 && c.now().data_misses == 1 && c.at_once(Access::Load, kMain));
     CHECK(!c.at_once(Access::Store, kMain));
-    c.set_clock(6000);  // the memory does not go with the clock
+    c.set_clock(6000);  // what the memory takes of it does not go with the clock
     const unsigned slower = c.load(kMain + 0x1'0000);
-    CHECK(slower > memory * 45 / 100 && slower < memory * 55 / 100);
+    CHECK(slower > memory * 55 / 100 && slower < memory * 65 / 100);
     c.set_clock(3000);
 
     // Four ways: four lines that share a set stay, and of five one has to go, which nobody finds by itself any longer.
@@ -98,10 +98,10 @@ TEST(arm_caches_levels) {
           c.shared(2) == 1);
     c.go(Access::Drop, kMain);
     c.drop_shared_line(kMain + 4);
-    CHECK(c.load(kMain) > 100 * kClock);
+    CHECK(c.load(kMain) > 75 * kClock);
     c.go(Access::Drop, kMain);
     c.drop_shared(0xFFFF);
-    CHECK(c.load(kMain) > 100 * kClock);
+    CHECK(c.load(kMain) > 75 * kClock);
 
     // What has been written is brought to the memory as another line takes its place, unless it was cleaned before.
     const auto in_place_of_written = [](bool cleaned) {
@@ -126,13 +126,13 @@ TEST(arm_caches_levels) {
     c.reset();
     CHECK(c.go(Access::Load, kMain, 4, kKept, memory * 2) == 0);
     CHECK(c.go(Access::Preload, kMain + 0x20, 4, kKept, 0, 0) == 0);
-    CHECK(c.load(kMain + 0x20) > 90 * kClock);  // the line is on its way, and the core waits for the rest
+    CHECK(c.load(kMain + 0x20) > 75 * kClock);  // the line is on its way, and the core waits for the rest
     CHECK(c.go(Access::Preload, kMain + 0x40) == 0 && c.load(kMain + 0x40) == 0);
 
     // What is not kept is fetched each time, and the video memory is the slower one.
     const unsigned plain = c.go(Access::Load, kMain + 0x100, 4, kPlain);
     const unsigned video = c.go(Access::Load, 0x2000'0000, 4, kPlain);
-    CHECK(plain > 90 * kClock && c.go(Access::Load, kMain + 0x100, 4, kPlain) > 90 * kClock && video > plain);
+    CHECK(plain > 75 * kClock && c.go(Access::Load, kMain + 0x100, 4, kPlain) > 75 * kClock && video > plain);
     CHECK(!c.at_once(Access::Load, kMain + 0x100));
 }
 
@@ -204,6 +204,68 @@ TEST(arm_caches_cores) {
     for (std::uint32_t way = 0; way < 4; way++)
         c.go(Access::Way, way << 30 | 0x40, 4, 0, 2);
     CHECK(!c.at_once(Access::Load, kMain + 0x40) && c.load(kMain + 0x40) > 0);
+}
+
+// The level 2 cache and the memory are one for all: what the others write holds a core up, as programs of our own
+// measured on a dev kit at 444 MHz.
+TEST(arm_caches_others_write) {
+    constexpr std::uint64_t kPicoseconds = 2250;
+    constexpr std::uint64_t kTurn = 1000 * std::uint64_t{kClock};
+    constexpr std::uint32_t kLines = 0x4'0000;  // bytes that the level 2 cache holds, and the first one does not
+    struct Work {
+        Access what;
+        std::uint32_t from, bytes, memory;
+        unsigned size;
+    };
+    constexpr Work kLoads{Access::Load, kMain, kLines, kKept, 4};
+    constexpr Work kPlainStores{Access::Store, kMain + 0x10'0000, kLines, kPlain, 32};
+    constexpr Work kLoadsFar{Access::Load, kMain + 0x80'0000, 0x20'0000, kKept, 32};
+    constexpr Work kStores{Access::Store, kMain + 0x80'0000, kLines, kKept, 32};
+    constexpr Work kStoresFar{Access::Store, kMain + 0x80'0000, 0x40'0000, kKept, 32};
+    // How many clocks a line takes core 0 while so many others do the same thing again and again, each elsewhere.
+    const auto clocks = [&](const Work& mine, const Work& theirs, unsigned others) {
+        Caches c;
+        c.set_shared(true);
+        c.set_clock(kPicoseconds);
+        std::array<std::uint64_t, 3> at{};
+        std::array<std::uint32_t, 3> lines{};
+        std::uint64_t began = 0;
+        std::uint32_t before = 0;
+        constexpr unsigned kTurns = 2400;  // the first half fills the caches
+        for (unsigned turn = 1; turn <= kTurns; turn++) {
+            for (unsigned n = 0; n <= others; n++) {
+                const Work& w = n == 0 ? mine : theirs;
+                c.core = n;
+                c.at = at[n];
+                while (c.at < turn * kTurn) {
+                    const std::uint32_t line = lines[n]++ * ArmCaches::kLine % w.bytes;
+                    c.go(w.what, w.from + n * 0x100'0000 + line, w.size, w.memory, 0, 6 * std::uint64_t{kClock});
+                }
+                at[n] = c.at;
+            }
+            c.reach(turn * kTurn * kPicoseconds / kClock);
+            if (turn == kTurns / 2) {
+                began = at[0];
+                before = lines[0];
+            }
+        }
+        return static_cast<double>(at[0] - began) / kClock / (lines[0] - before);
+    };
+    const double loads = clocks(kLoads, kStores, 0);
+    CHECK(loads > 20 && loads < 30);
+    CHECK(clocks(kLoads, kLoadsFar, 2) < loads * 1.3);  // what they read hardly matters
+    CHECK(clocks(kLoads, kStores, 2) < loads * 1.1);    // nor what they write if it stays in the cache
+    const double beside_one = clocks(kLoads, kStoresFar, 1);
+    CHECK(beside_one > 75 && beside_one < 135);               // measured: 101 and 106
+    CHECK(clocks(kLoads, kStoresFar, 2) < beside_one * 1.5);  // measured: no more than with one
+
+    // What is not kept in the caches gets through between what one other core writes, and hardly between that of two.
+    const double stores = clocks(kPlainStores, kStores, 0);
+    CHECK(stores > 11 && stores < 18);
+    const double stores_beside_one = clocks(kPlainStores, kStores, 1);
+    CHECK(stores_beside_one > 26 && stores_beside_one < 38);  // measured: 31.5
+    const double stores_beside_two = clocks(kPlainStores, kStores, 2);
+    CHECK(stores_beside_two > 170 && stores_beside_two < 280);  // measured: 217
 }
 
 // 32 pages at once, 128 behind them. Of a large page one entry is enough.
@@ -298,8 +360,6 @@ TEST(arm_caches_branches) {
     CHECK(c.counts(1).mispredicted == 0);
 }
 
-// A core with an MMU, caches and a program that reads and writes more than they hold. What it computes is the
-// same as without them, it takes longer, and what comes when does not depend on how long the runs are.
 // What the preload engine asks for is in the level 2 cache then, once the memory has given it.
 TEST(arm_caches_preloaded) {
     Caches c;
@@ -328,18 +388,10 @@ TEST(arm_caches_preloaded) {
     CHECK(c.load(kMain + 0x30'0000) > memory * 9 / 10 && c.at > from);
 }
 
-// A retail console's memory answers sooner. What no cache keeps comes in pieces of 8 bytes, four at a time, and what
+// What no cache keeps comes in pieces of 8 bytes, four at a time, and what
 // one instruction loads beyond 32 bytes comes with them.
-TEST(arm_caches_retail_memory) {
-    Caches kit;
+TEST(arm_caches_plain_memory) {
     Caches c;
-    c.have_retail_memory();
-    const unsigned kept = c.load(kMain);
-    CHECK(kept < kit.load(kMain) * 90 / 100 && kept > 80 * kClock);
-    c.set_clock(6000);  // stays so at another clock
-    CHECK(c.load(kMain + 0x1'0000) < kit.load(kMain + 0x1'0000) * 60 / 100);
-    c.set_clock(3000);
-
     // `count` instructions, one right after the other, that load so many words each
     const auto loads = [](Caches& from, std::uint32_t at, unsigned count, unsigned words) {
         from.at += 100'000;
@@ -352,7 +404,7 @@ TEST(arm_caches_retail_memory) {
         return static_cast<unsigned>(from.at - begin);
     };
     const unsigned one = loads(c, kMain, 1, 1);  // about 245 ns at 333 MHz
-    CHECK(one > 75 * kClock && one < 90 * kClock && one < loads(kit, kMain, 1, 1));
+    CHECK(one > 75 * kClock && one < 90 * kClock);
     CHECK(loads(c, kMain + 0x1000, 1, 2) == one);
     CHECK(loads(c, kMain + 0x2000, 1, 8) < one * 12 / 10 && loads(c, kMain + 0x3000, 1, 16) < one * 12 / 10);
     const unsigned many = loads(c, kMain + 0x4000, 16, 8);  // each is as many as can be on their way
@@ -430,6 +482,8 @@ TEST(arm_caches_thumb_preloads) {
     CHECK(run(0xF0C0'F8B2 /* pldw [r2, #192] */) < without * 6 / 10);
 }
 
+// A core with an MMU, caches and a program that reads and writes more than they hold. What it computes is the
+// same as without them, it takes longer, and what comes when does not depend on how long the runs are.
 TEST(arm_caches_on_a_core) {
     struct Clock : Device {
         std::function<void()> on_read;

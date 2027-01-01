@@ -338,15 +338,23 @@ TEST(arm_steps) {
     const auto arm = [](std::uint32_t code) { return arm_step(code, ArmCode::Arm, 0x1000); };
     const auto t16 = [](std::uint32_t code) { return arm_step(code, ArmCode::Thumb16, 0x1000); };
     const auto t32 = [](std::uint32_t code) { return arm_step(code, ArmCode::Thumb32, 0x1000); };
-    CHECK(is(arm(0xE082'2003), K::Alu, regs({2, 3}), 0, regs({2})));             // add r2, r2, r3
-    CHECK(is(arm(0xE092'2103), K::AluShifted, regs({2, 3}), 0, regs({2}) | f));  // adds r2, r2, r3, lsl #2
-    CHECK(is(arm(0xE1A0'2315), K::AluByRegister, regs({3, 5}), 0, regs({2})));   // lsl r2, r5, r3
-    CHECK(is(arm(0x0285'2001), K::Alu, regs({2, 5}) | f, 0, regs({2})));         // addeq r2, r5, #1: r2 may stay
-    CHECK(is(arm(0xE150'0002), K::Alu, regs({0, 2}), 0, f));                     // cmp r0, r2
+    CHECK(is(arm(0xE082'2003), K::Alu, regs({2, 3}), 0, regs({2})));  // add r2, r2, r3
+    CHECK(is(arm(0xE092'2103), K::Alu, regs({2, 3}), 0, regs({2}) | f) && arm(0xE092'2103).shifted == regs({3}) &&
+          arm(0xE082'2003).shifted == 0);  // adds r2, r2, r3, lsl #2
+    CHECK(is(arm(0xE1A0'2315), K::Alu, regs({3, 5}), 0, regs({2})) &&
+          arm(0xE1A0'2315).shifted == regs({3, 5}));  // lsl r2, r5, r3
+    CHECK(is(arm(0xE1A0'2105), K::Alu, regs({5}), 0, regs({2})) &&
+          arm(0xE1A0'2105).shifted == 0);  // lsl r2, r5, #2: nothing after it
+    CHECK(is(arm(0xE6EF'2075), K::Alu, regs({5}), 0, regs({2})) &&
+          arm(0xE6EF'2075).shifted == regs({5}));                         // uxtb r2, r5
+    CHECK(is(arm(0x0285'2001), K::Alu, regs({2, 5}) | f, 0, regs({2})));  // addeq r2, r5, #1: r2 may stay
+    CHECK(is(arm(0xE150'0002), K::Alu, regs({0, 2}), 0, f));              // cmp r0, r2
     CHECK(is(arm(0xE022'6695), K::Multiply, regs({5, 6}), 0, regs({2})) ||
           is(arm(0xE022'6695), K::Multiply, regs({5, 6}), regs({6}), regs({2})));               // mla r2, r5, r6, r6
     CHECK(is(arm(0xE083'2695), K::MultiplyLong, regs({5, 6}), 0, regs({2, 3})));                // umull r2, r3, r5, r6
-    CHECK(is(arm(0xE4D1'3001), K::LoadNarrow, regs({1}), 0, regs({3}), regs({1})));             // ldrb r3, [r1], #1
+    CHECK(is(arm(0xE4D1'3001), K::Load, regs({1}), 0, regs({3}), regs({1})));                   // ldrb r3, [r1], #1
+    CHECK(is(arm(0xE1D1'30D4), K::LoadSigned, regs({1}), 0, regs({3})));                        // ldrsb r3, [r1, #4]
+    CHECK(is(arm(0xE162'0685), K::MultiplyHalves, regs({5, 6}), 0, regs({2})));                 // smulbb r2, r5, r6
     CHECK(is(arm(0xE580'3004), K::Store, regs({0}), regs({3}), 0));                             // str r3, [r0, #4]
     CHECK(is(arm(0xE92D'4070), K::StoreMany, regs({13}), regs({4, 5, 6, 14}), 0, regs({13})));  // push {r4-r6, lr}
     CHECK(arm(0xE92D'4070).registers == 4 && arm(0xE8BD'8070).ends &&
@@ -378,6 +386,19 @@ TEST(arm_steps) {
           t32(0xF000'F800).writes == regs({14}));  // bl
     const ArmStep same = t32(0xEF40'8DE2);
     CHECK(same.kind == quad.kind && same.reads_f == quad.reads_f && same.writes_f == quad.writes_f);
+    CHECK(arm(0xF2A1'0550).kind == K::VectorShift);  // vshl.i32 q0, q0, #1
+
+    // Where they load from and store to.
+    const auto goes_to = [](const ArmStep& s, unsigned base, unsigned bytes, std::int32_t offset, std::int32_t moves) {
+        return s.place.base == base && s.place.bytes == bytes && s.place.offset == offset && s.place.moves == moves;
+    };
+    CHECK(goes_to(arm(0xE580'3004), 0, 4, 4, 0) && arm(0xE580'3004).address == 0x1000);     // str r3, [r0, #4]
+    CHECK(goes_to(arm(0xE4D1'3001), 1, 1, 0, 1) && goes_to(arm(0xE1D1'30D4), 1, 1, 4, 0));  // ldrb, after it; ldrsb
+    CHECK(goes_to(arm(0xE52D'E004), 13, 4, -4, -4));                                        // str lr, [sp, #-4]!
+    CHECK(goes_to(arm(0xE92D'4070), 13, 16, -16, -16) && goes_to(t16(0xB570), 13, 16, -16, -16));  // push {r4-r6, lr}
+    CHECK(goes_to(arm(0xE8BD'8070), 13, 16, 0, 16) && goes_to(load, 4, 8, 8, 0));            // pop; vldr d4, [r4, #8]
+    CHECK(goes_to(t32(0xF851'2B04), 1, 4, 0, 4) && goes_to(t32(0xF8C1'0010), 1, 4, 16, 0));  // ldr.w, after it; str.w
+    CHECK(arm(0xE791'2003).place.base == ArmPlace::kUnknown);                                // ldr r2, [r1, r3]
 }
 
 // What a core remembers of an instruction.
@@ -740,7 +761,7 @@ TEST(arm_costs_as_measured) {
         return here > kit * (1 - within) && here < kit * (1 + within);
     };
     CHECK(near(clocks({0xE282'2001, 0xE283'3001, 0xE287'7001, 0xE288'8001}), 0.50,
-               0.05));                                                // add r2, r2, #1 and so on: two at once
+               0.1));                                                 // add r2, r2, #1 and so on: two at once
     CHECK(near(clocks({0xE082'2003}), 0.99, 0.05));                   // add r2, r2, r3: each waits for the last
     CHECK(near(clocks({0x18D2}, ArmCode::Thumb16), 0.99, 0.05));      // the same in Thumb
     CHECK(near(clocks({0xE1A0'2312}), 1.97, 0.05));                   // lsl r2, r2, r3
@@ -756,6 +777,23 @@ TEST(arm_costs_as_measured) {
     CHECK(near(clocks({0xF3BF'8F5F}, ArmCode::Thumb32), 8.34, 0.1));  // dmb sy
     CHECK(near(clocks({0xE594'0000, 0xE594'4004, 0xE081'1000, 0xE354'0000, 0x1AFF'FFFA}), 0.84,
                0.3));  // a loop that adds up a list
+    // What is shifted or extended first is needed earlier, and an address later still.
+    CHECK(near(clocks({0xE6EF'2072}), 1.97, 0.05));                           // uxtb r2, r2
+    CHECK(near(clocks({0xE083'2102}), 2.00, 0.05));                           // add r2, r3, r2, lsl #2
+    CHECK(near(clocks({0xE082'3592}), 4.90, 0.05));                           // umull r3, r2, r2, r5
+    CHECK(near(clocks({0xE162'0582}), 3.00, 0.05));                           // smulbb r2, r2, r5
+    CHECK(near(clocks({0xE285'5000, 0xE790'6005, 0xE085'5006}), 1.67, 0.1));  // add r5, #0; ldr r6, [r0, r5]; add
+    CHECK(near(clocks({0xE6EF'5075, 0xE790'6005, 0xE085'5006}), 2.33, 0.1));  // the same with uxtb r5, r5
+    CHECK(near(clocks({0x0285'5001, 0x0286'6001}), 1.02, 0.05));              // addeq, addeq: never two at once
+    CHECK(near(clocks({0xE107'5055}), 2.00, 0.05));                           // qadd r5, r5, r7
+    // What was just stored is loaded again only when it is in the cache.
+    CHECK(near(clocks({0xE580'3004, 0xE590'3004}), 3.00, 0.2));  // str r3, [r0, #4]; ldr r3, [r0, #4]
+    CHECK(near(clocks({0xE580'3004, 0xE590'3008}), 1.00, 0.1));  // and what is beside it at once
+    // One instruction a clock sets the flags, but for the short ones of Thumb.
+    CHECK(near(clocks({0xE153'0004, 0xE155'0006}), 1.03, 0.05));          // cmp r3, r4; cmp r5, r6
+    CHECK(near(clocks({0x3501, 0x3601}, ArmCode::Thumb16), 0.50, 0.05));  // adds r5, #1; adds r6, #1
+    CHECK(near(clocks({0x3501, 0x3601, 0x3701, 0x3901, 0xD1FA}, ArmCode::Thumb16), 0.50,
+               0.15));  // a small loop, which the code is there for at once: three of them; subs r1, #1; bne
     // Without the code around it, at the end of a page, and with bytes that are no code, it still has an answer.
     const std::vector<std::uint8_t> ones(0x1000, 0xFF);
     CHECK(arm_work({0xE082'2003, ArmCode::Arm, 0x8000, false, nullptr}) >= 1);

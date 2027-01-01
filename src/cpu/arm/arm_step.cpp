@@ -22,6 +22,10 @@ constexpr std::uint64_t doubles(unsigned n, unsigned count = 1) {
     return count >= 32 ? ~0ull : ((1ull << 2 * count) - 1) << 2 * (n & 31);
 }
 
+ArmPlace at(unsigned base, unsigned bytes, std::int32_t offset, std::int32_t moves = 0) {
+    return {static_cast<std::uint8_t>(base), static_cast<std::uint8_t>(bytes), offset, moves};
+}
+
 void jump(ArmStep& s) {
     s.kind = K::Jump;
     s.ends = true;
@@ -77,12 +81,15 @@ void vfp(ArmStep& s, std::uint32_t c) {
         }
         s.reads |= r(gpr_n);
         const bool load = bit(c, 20);
+        const auto distance = static_cast<std::int32_t>(bits(c, 7, 0) * 4);
         if (bit(c, 24) && !bit(c, 21)) {
             s.kind = load ? K::FloatLoad : K::FloatStore;
+            s.place = at(gpr_n, wide ? 8 : 4, bit(c, 23) ? distance : -distance);
             (load ? s.writes_f : s.late_f) |= f(d);
             return;
         }
         const unsigned words = bits(c, 7, 0);
+        s.place = at(gpr_n, 4 * words, bit(c, 24) ? -distance : 0);
         s.kind = load ? K::FloatLoadMany : K::FloatStoreMany;
         s.registers = static_cast<std::uint8_t>(words);
         std::uint64_t all = 0;
@@ -93,8 +100,10 @@ void vfp(ArmStep& s, std::uint32_t c) {
                 all |= single(d + i);
         }
         (load ? s.writes_f : s.late_f) |= all;
-        if (bit(c, 21))
+        if (bit(c, 21)) {
             s.base |= r(gpr_n);
+            s.place.moves = bit(c, 24) ? -distance : distance;
+        }
         return;
     }
     if (bit(c, 4)) {  // between one register and another
@@ -224,8 +233,12 @@ void vector(ArmStep& s, std::uint32_t c) {
             pick(K::VectorFloatAdd, K::VectorFloatAddQ);
         } else if (op == 15) {
             pick(K::VectorFloatMultiplyAdd, K::VectorFloatMultiplyAddQ);
-        } else if ((op == 1 && b && u && size) || (op == 7 && b)) {
-            s.late_f = s.writes_f;  // vbsl, vbit, vbif; vaba
+        } else if (op != 1 && (op != 8 || b)) {
+            s.kind = K::VectorShift;
+            if (op == 7 && b)
+                s.late_f = s.writes_f;  // vaba
+        } else if (op == 1 && b && u && size) {
+            s.late_f = s.writes_f;  // vbsl, vbit, vbif
         }
         return;
     }
@@ -236,14 +249,13 @@ void vector(ArmStep& s, std::uint32_t c) {
                 s.late_f = s.writes_f;
             return;
         }
+        s.kind = K::VectorShift;
         s.reads_f = doubles(m, each);
         s.writes_f = doubles(d, each);
         if (op == 8 || op == 9) {  // to half the size
-            s.kind = K::Vector;
             s.reads_f = doubles(m, 2);
             s.writes_f = doubles(d);
         } else if (op == 10) {  // to twice the size
-            s.kind = K::Vector;
             s.reads_f = doubles(m);
             s.writes_f = doubles(d, 2);
         } else if (op == 1 || op == 3 || op == 4 || (op == 5 && u)) {
@@ -263,16 +275,16 @@ void vector(ArmStep& s, std::uint32_t c) {
             const unsigned group = bits(c, 17, 16);
             const unsigned which = bits(c, 10, 7);
             if (group == 2) {
-                pick(K::VectorPermute, K::VectorPermuteQ);
+                s.kind = K::VectorPermute;
                 if (which <= 3) {  // two registers change places
                     s.reads_f |= s.writes_f;
                     s.writes_f |= doubles(m, each);
                 } else if (which == 4 || which == 5) {
-                    s.kind = K::Vector;
+                    s.kind = K::VectorShift;
                     s.reads_f = doubles(m, 2);
                     s.writes_f = doubles(d);
                 } else if (which == 6) {
-                    s.kind = K::Vector;
+                    s.kind = K::VectorShift;
                     s.reads_f = doubles(m);
                     s.writes_f = doubles(d, 2);
                 }
@@ -280,13 +292,13 @@ void vector(ArmStep& s, std::uint32_t c) {
                 pick(K::VectorFloatAdd, K::VectorFloatAddQ);
             }
         } else if (bits(c, 11, 10) == 2) {  // vtbl, vtbx
-            s.kind = K::VectorPermuteQ;
+            s.kind = K::VectorPermute;
             s.reads_f = doubles(m) | doubles(n, bits(c, 9, 8) + 1);
             s.writes_f = doubles(d);
             if (q)
                 s.reads_f |= s.writes_f;
         } else {  // vdup
-            pick(K::VectorPermute, K::VectorPermuteQ);
+            s.kind = K::VectorPermute;
             s.reads_f = doubles(m);
         }
         return;
@@ -369,10 +381,14 @@ void vector_memory(ArmStep& s, std::uint32_t c) {
     s.registers = static_cast<std::uint8_t>(count);
     s.reads |= r(rn);
     (load ? s.writes_f : s.late_f) |= all;
+    if (!lane)
+        s.place = at(rn, 8 * count, 0, rm == 13 ? static_cast<std::int32_t>(8 * count) : 0);
     if (rm != 15) {
         s.base |= r(rn);
-        if (rm != 13)
+        if (rm != 13) {
             s.reads |= r(rm);
+            s.place = {};
+        }
     }
 }
 
@@ -410,12 +426,12 @@ void multiply(ArmStep& s, std::uint32_t c) {
     }
 }
 
-void memory(ArmStep& s, bool load, bool narrow, unsigned rt, unsigned rn, std::uint32_t offset, bool back) {
+void memory(ArmStep& s, bool load, bool extends, unsigned rt, unsigned rn, std::uint32_t offset, bool back) {
     s.reads |= r(rn) | offset;
     if (back)
         s.base |= r(rn);
     if (load) {
-        s.kind = narrow ? K::LoadNarrow : K::Load;
+        s.kind = extends ? K::LoadSigned : K::Load;
         written(s, rt);
     } else {
         s.kind = K::Store;
@@ -423,8 +439,12 @@ void memory(ArmStep& s, bool load, bool narrow, unsigned rt, unsigned rn, std::u
     }
 }
 
-void many(ArmStep& s, bool load, unsigned rn, std::uint32_t registers, bool back) {
+// `down`: below the address that the register has, not from there on.
+void many(ArmStep& s, bool load, unsigned rn, std::uint32_t registers, bool back, bool down) {
     s.reads |= r(rn);
+    const int bytes = 4 * std::popcount(registers);
+    const int way = down ? -bytes : bytes;
+    s.place = at(rn, bytes, down ? way : 0, back ? way : 0);
     s.registers = static_cast<std::uint8_t>(std::popcount(registers));
     s.kind = load ? K::LoadMany : K::StoreMany;
     (load ? s.writes : s.late) |= list(registers);
@@ -446,8 +466,6 @@ void calculate(ArmStep& s, unsigned op, bool flags, unsigned rd, unsigned rn, st
     if (op < 8 || op > 11)
         written(s, rd);
 }
-
-K shifted(std::uint32_t type, std::uint32_t amount) { return type == 0 && amount == 0 ? K::Alu : K::AluShifted; }
 
 void media(ArmStep& s, std::uint32_t c) {
     const unsigned op = bits(c, 24, 20);
@@ -477,24 +495,39 @@ void media(ArmStep& s, std::uint32_t c) {
     }
     s.writes |= r(rd);
     s.kind = K::Alu;
-    if (op < 8) {
+    const bool saturates = op >= 0xA && op < 0x10 && op % 4 >= 2 && !(sub & 1);
+    if (op < 8) {  // of bytes and halves: with saturation, or halved
         s.reads |= r(rn);
-        if ((op & 3) == 2 || (op & 3) == 3)
-            s.kind = K::Alu;
-    } else if (op >= 0x1C && op < 0x1E) {
-        s.reads |= r(rd);  // bfi, bfc
-    } else if (op < 0x10) {
-        if (sub == 3) {
-            s.kind = K::Extend;
-            s.reads |= r(rn);
-        } else if (op == 8) {
-            s.reads |= r(rn);  // pkh, sel
-            if (sub == 5)
-                s.reads |= ArmStep::kFlags;
-        } else if (!(sub & 1) || (sub == 1 && (op & 3) == 2)) {
-            s.kind = K::Saturate;
+        if ((op & 3) != 1)
+            s.shifted = s.reads;
+    } else if (op >= 0x1A) {
+        s.shifted = rm;
+        if (op >= 0x1C && op < 0x1E)
+            s.reads |= r(rd);  // bfi, bfc
+    } else if (sub == 3) {
+        s.shifted = rm;
+        s.reads |= r(rn);
+    } else if (op == 8) {
+        s.reads |= r(rn);  // pkh, sel
+        if (sub == 5) {
+            s.reads |= ArmStep::kFlags;
+        } else if (bits(c, 11, 7) != 0) {
+            s.shifted = rm;
         }
+    } else if (saturates || (sub == 1 && (op & 3) == 2)) {
+        s.kind = K::Saturate;
+        if (saturates && bits(c, 11, 7) != 0)
+            s.shifted = rm;
+    } else {
+        s.shifted = rm;  // rev, rbit
     }
+}
+
+// A constant beside the register: added before or afterwards (bit 24), or taken away (bit 23), for good or not (21).
+void one_place(ArmStep& s, std::uint32_t c, std::uint32_t constant, unsigned bytes) {
+    const auto distance = static_cast<std::int32_t>(bit(c, 23) ? constant : 0 - constant);
+    const bool before = bit(c, 24);
+    s.place = at(bits(c, 19, 16), bytes, before ? distance : 0, !before || bit(c, 21) ? distance : 0);
 }
 
 ArmStep arm(std::uint32_t c, std::uint32_t address) {
@@ -547,7 +580,13 @@ ArmStep arm(std::uint32_t c, std::uint32_t address) {
                 s.kind = load ? K::LoadTwo : K::StoreTwo;
                 (load ? s.writes : s.late) |= r(rd | 1);
             } else {
-                memory(s, bit(c, 20), true, rd, rn, offset, back);
+                memory(s, bit(c, 20), bit(c, 6), rd, rn, offset, back);
+            }
+            if (bit(c, 22)) {
+                unsigned bytes = bits(c, 6, 5) == 2 ? 1 : 2;
+                if (s.kind == K::LoadTwo || s.kind == K::StoreTwo)
+                    bytes = 8;
+                one_place(s, c, bits(c, 11, 8) << 4 | bits(c, 3, 0), bytes);
             }
             return s;
         }
@@ -563,15 +602,15 @@ ArmStep arm(std::uint32_t c, std::uint32_t address) {
                 if (op == 3)
                     s.writes |= r(14);
             } else if (op == 1) {
-                s.kind = K::Extend;  // clz
-                s.reads |= r(rm);
+                s.kind = K::Alu;  // clz
+                s.reads |= s.shifted = r(rm);
                 s.writes |= r(rd);
             } else if (op == 5) {
                 s.kind = K::Saturate;
-                s.reads |= r(rm) | r(rn);
+                s.reads |= s.shifted = r(rm) | r(rn);
                 s.writes |= r(rd);
             } else if (op >= 8) {
-                s.kind = which == 2 ? K::MultiplyLong : K::Multiply;
+                s.kind = which == 2 ? K::MultiplyLong : K::MultiplyHalves;
                 s.reads |= r(rm) | r(bits(c, 11, 8));
                 s.writes |= r(rn);
                 if (which == 0 || (which == 1 && !bit(op, 1)))
@@ -592,10 +631,13 @@ ArmStep arm(std::uint32_t c, std::uint32_t address) {
             }
             return s;
         }
-        s.kind = bit(c, 4) ? K::AluByRegister : shifted(bits(c, 6, 5), bits(c, 11, 7));
-        if (bits(c, 24, 21) == 13 && !bit(c, 4) && s.kind == K::AluShifted)
-            s.kind = K::Alu;  // a shift by itself
+        s.kind = K::Alu;
         calculate(s, bits(c, 24, 21), bit(c, 20), rd, rn, r(rm) | (bit(c, 4) ? r(bits(c, 11, 8)) : 0));
+        if (bit(c, 4)) {
+            s.shifted = r(rm) | r(bits(c, 11, 8));
+        } else if (bits(c, 11, 5) != 0 && bits(c, 24, 21) != 13) {  // a shift by itself takes no longer
+            s.shifted = r(rm);
+        }
         return s;
     case 1:
         s.kind = K::Alu;
@@ -622,8 +664,18 @@ ArmStep arm(std::uint32_t c, std::uint32_t address) {
             return s;
         }
         [[fallthrough]];
-    case 2: memory(s, bit(c, 20), bit(c, 22), rd, rn, bit(c, 25) ? r(rm) : 0, !bit(c, 24) || bit(c, 21)); return s;
-    case 4: many(s, bit(c, 20), rn, c & 0xFFFF, bit(c, 21)); return s;
+    case 2:
+        memory(s, bit(c, 20), false, rd, rn, bit(c, 25) ? r(rm) : 0, !bit(c, 24) || bit(c, 21));
+        if (bit(c, 25) && (!bit(c, 23) || (bits(c, 11, 5) != 0 && bits(c, 11, 5) != 2 << 2)))
+            s.shifted = r(rm);
+        if (!bit(c, 25))
+            one_place(s, c, bits(c, 11, 0), bit(c, 22) ? 1 : 4);
+        return s;
+    case 4:
+        many(s, bit(c, 20), rn, c & 0xFFFF, bit(c, 21), !bit(c, 23));
+        if (bit(c, 24) == bit(c, 23))  // ib and da begin a word higher
+            s.place.offset += 4;
+        return s;
     case 5: {
         const std::uint32_t to = address + 8 + static_cast<std::uint32_t>(extended(c & 0xFF'FFFF, 24) * 4);
         if (bit(c, 24)) {
@@ -701,7 +753,7 @@ ArmStep thumb_16(std::uint32_t c, std::uint32_t address) {
             if (op == 5 || op == 6)
                 s.reads |= ArmStep::kFlags;
             if (op == 2 || op == 3 || op == 4 || op == 7) {
-                s.kind = K::AluByRegister;
+                s.shifted = s.reads;
             } else if (op == 13) {
                 s.kind = K::Multiply;
             }
@@ -709,13 +761,22 @@ ArmStep thumb_16(std::uint32_t c, std::uint32_t address) {
         return s;
     case 5: {
         const unsigned op = bits(c, 11, 9);
-        memory(s, op >= 3, op != 0 && op != 4, low, mid, r(high), false);
+        memory(s, op >= 3, op == 3 || op == 7, low, mid, r(high), false);
         return s;
     }
     case 6:
-    case 7: memory(s, bit(c, 11), c >> 12 == 7, low, mid, 0, false); return s;
-    case 8: memory(s, bit(c, 11), true, low, mid, 0, false); return s;
-    case 9: memory(s, bit(c, 11), false, wide, 13, 0, false); return s;
+    case 7:
+        memory(s, bit(c, 11), false, low, mid, 0, false);
+        s.place = at(mid, c >> 12 == 7 ? 1 : 4, static_cast<std::int32_t>(bits(c, 10, 6) * (c >> 12 == 7 ? 1 : 4)));
+        return s;
+    case 8:
+        memory(s, bit(c, 11), false, low, mid, 0, false);
+        s.place = at(mid, 2, static_cast<std::int32_t>(bits(c, 10, 6) * 2));
+        return s;
+    case 9:
+        memory(s, bit(c, 11), false, wide, 13, 0, false);
+        s.place = at(13, 4, static_cast<std::int32_t>(bits(c, 7, 0) * 4));
+        return s;
     case 10:
         s.reads = bit(c, 11) ? r(13) : 0;
         s.writes = r(wide);
@@ -727,21 +788,19 @@ ArmStep thumb_16(std::uint32_t c, std::uint32_t address) {
             s.reads = r(low);
             go_if(s, address, address + 4 + (bit(c, 9) << 6 | bits(c, 7, 3) << 1));
         } else if ((c & 0x0F00) == 0x0200 || (c & 0x0F00) == 0x0A00) {
-            if ((c & 0x0F00) == 0x0200)
-                s.kind = K::Extend;
-            s.reads = r(mid);
+            s.reads = s.shifted = r(mid);
             s.writes = r(low);
         } else if ((c & 0x0E00) == 0x0400) {
-            many(s, false, 13, (c & 0xFF) | bit(c, 8) << 14, true);
+            many(s, false, 13, (c & 0xFF) | bit(c, 8) << 14, true, true);
         } else if ((c & 0x0E00) == 0x0C00) {
-            many(s, true, 13, (c & 0xFF) | bit(c, 8) << 15, true);
+            many(s, true, 13, (c & 0xFF) | bit(c, 8) << 15, true, false);
         } else if ((c & 0x0F00) == 0x0F00) {
             s.kind = K::Nothing;
         } else {
             s.kind = K::System;
         }
         return s;
-    case 12: many(s, bit(c, 11), wide, c & 0xFF, !bit(c, 11) || !bit(c, wide)); return s;
+    case 12: many(s, bit(c, 11), wide, c & 0xFF, !bit(c, 11) || !bit(c, wide), false); return s;
     case 13:
         if (bits(c, 11, 8) >= 14) {
             jump(s);
@@ -794,10 +853,11 @@ ArmStep thumb_32(std::uint32_t c, std::uint32_t address) {
             if (bits(c, 24, 23) == 0 || bits(c, 24, 23) == 3) {
                 s.kind = K::System;
             } else {
-                many(s, load, rn, c & 0xFFFF, bit(c, 21));
+                many(s, load, rn, c & 0xFFFF, bit(c, 21), bit(c, 24));
             }
         } else if (bit(c, 24) || bit(c, 21)) {
             memory(s, load, false, rt, rn, 0, bit(c, 21));
+            one_place(s, c, bits(c, 7, 0) * 4, 8);
             s.kind = load ? K::LoadTwo : K::StoreTwo;
             (load ? s.writes : s.late) |= r(rd);
         } else if (bit(c, 23) && load && (c & 0xE0) == 0) {  // tbb, tbh
@@ -812,9 +872,8 @@ ArmStep thumb_32(std::uint32_t c, std::uint32_t address) {
     }
     if ((c & 0xFE00'0000) == 0xEA00'0000) {
         const unsigned amount = bits(c, 14, 12) << 2 | bits(c, 7, 6);
-        s.kind = shifted(bits(c, 5, 4), amount);
-        if (bits(c, 24, 21) == 2 && rn == 15)
-            s.kind = K::Alu;  // a move, or a shift by itself
+        if ((amount || bits(c, 5, 4) != 0) && !(bits(c, 24, 21) == 2 && rn == 15))  // not a shift by itself
+            s.shifted = r(rm);
         data(r(rm));
         return s;
     }
@@ -831,8 +890,12 @@ ArmStep thumb_32(std::uint32_t c, std::uint32_t address) {
             s.reads = op == 12 ? r(rd) : r(rn);
             if (op == 16 || op == 18 || op == 24 || op == 26) {
                 s.kind = K::Saturate;
-            } else if (op == 22) {
-                s.reads |= r(rd);
+                if (bits(c, 14, 12) != 0 || bits(c, 7, 6) != 0)
+                    s.shifted = r(rn);
+            } else if (op == 20 || op == 22 || op == 28) {
+                s.shifted = r(rn);
+                if (op == 22)
+                    s.reads |= r(rd);  // bfi, bfc
             }
             return s;
         }
@@ -882,29 +945,33 @@ ArmStep thumb_32(std::uint32_t c, std::uint32_t address) {
             s.reads = r(rn);
             return s;
         }
-        memory(s, load, size != 2, rt, rn, !far && !bit(c, 11) ? r(rm) : 0, !far && bit(c, 11) && bit(c, 8));
+        memory(s, load, bit(c, 24), rt, rn, !far && !bit(c, 11) ? r(rm) : 0, !far && bit(c, 11) && bit(c, 8));
+        if (bit(c, 23)) {
+            s.place = at(rn, 1u << size, static_cast<std::int32_t>(bits(c, 11, 0)));
+        } else if (!far && bit(c, 11)) {  // the same bits as in ARM's, in other places
+            one_place(s, rn << 16 | bit(c, 10) << 24 | bit(c, 9) << 23 | bit(c, 8) << 21, bits(c, 7, 0), 1u << size);
+        }
         return s;
     }
     if ((c & 0xFF00'0000) == 0xFA00'0000) {
         s.reads = r(rm) | r(rn);
         s.writes = r(rd);
-        if (!bit(c, 7)) {
-            s.kind = bit(c, 23) ? K::Alu : K::AluByRegister;
-            if (!bit(c, 23) && bit(c, 20))
-                s.writes |= ArmStep::kFlags;
-        } else if (!bit(c, 23)) {
-            s.kind = K::Extend;
-        } else if (!bit(c, 6)) {
-            if (bits(c, 22, 20) == 0) {
+        if (bit(c, 7) && bit(c, 23) && !bit(c, 6)) {
+            const unsigned op = bits(c, 22, 20);
+            if (op == 0) {
                 s.kind = K::Saturate;
-            } else if (bits(c, 22, 20) == 3) {
-                s.kind = K::Extend;
-                s.reads = r(rm);
-            } else if (bits(c, 22, 20) == 1) {
-                s.reads = r(rm);
+                s.shifted = s.reads;
+            } else if (op == 2) {
+                s.reads |= ArmStep::kFlags;  // sel
             } else {
-                s.reads |= ArmStep::kFlags;
+                s.reads = s.shifted = r(rm);  // rev, rbit, clz
             }
+        } else if (!bit(c, 23)) {  // a shift by a register, or what extends
+            s.shifted = bit(c, 7) ? r(rm) : s.reads;
+            if (!bit(c, 7) && bit(c, 20))
+                s.writes |= ArmStep::kFlags;
+        } else if (bits(c, 5, 4) != 0) {  // of bytes and halves: with saturation, or halved
+            s.shifted = s.reads;
         }
         return s;
     }
@@ -919,7 +986,8 @@ ArmStep thumb_32(std::uint32_t c, std::uint32_t address) {
         s.kind = K::Multiply;
         s.writes = r(rd);
         s.late = r(rt);
-        static_cast<void>(op);
+        if (op == 1)
+            s.kind = K::MultiplyHalves;
     }
     return s;
 }
@@ -927,13 +995,19 @@ ArmStep thumb_32(std::uint32_t c, std::uint32_t address) {
 }  // namespace
 
 ArmStep arm_step(std::uint32_t code, ArmCode written, std::uint32_t address) {
-    if (written == ArmCode::Thumb16)
-        return thumb_16(code, address);
-    if (written == ArmCode::Thumb32)
-        return thumb_32(code, address);
-    ArmStep s = arm(code, address);
-    if (code >> 28 < 14)
-        s.reads |= s.writes & 0x7FFF;  // what was there stays if the condition fails
+    ArmStep s;
+    if (written == ArmCode::Thumb16) {
+        s = thumb_16(code, address);
+    } else if (written == ArmCode::Thumb32) {
+        s = thumb_32(code, address);
+    } else {
+        s = arm(code, address);
+        if (code >> 28 < 14) {
+            s.conditional = true;
+            s.reads |= s.writes & 0x7FFF;  // what was there stays if the condition fails
+        }
+    }
+    s.address = address;
     return s;
 }
 

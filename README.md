@@ -316,7 +316,7 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
 - `--mixer-model` lets a model answer in the place of the audio mixers' program. The program needs a thread of
   the PC for each mixer; the model needs next to nothing, but leaves out the limiter and has filters of its own.
 - `--arm-caches` has the ARM cores wait for their caches, their memory and wrongly guessed branches as a dev kit's were measured to,
-  instead of a flat share for each instruction. Programs then take the time they take there, to about a tenth
+  instead of a flat share for each instruction, and for each other when they write a lot. Programs then take the time they take there, typically to 10 to 20 percent
   ([cortex-a9.md](docs/hardware/cortex-a9.md#the-caches)); the run takes the PC up to two and a half times as long.
 - `--arm-waits <file>` with `--arm-caches` notes in that file what each piece of code waited for on the average. Without `--arm-caches` it takes the waits
   from there: programs then take nearly the time that they take with `--arm-caches`, at the speed of any other run.

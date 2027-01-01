@@ -10,14 +10,12 @@ namespace vitaemu {
 enum class ArmKind : std::uint8_t {
     Nothing,  // it, and hints
     Alu,
-    AluShifted,
-    AluByRegister,
-    Extend,
     Saturate,
     Multiply,
     MultiplyLong,
+    MultiplyHalves,  // of 16 bits
     Load,
-    LoadNarrow,
+    LoadSigned,  // of less than a word, with its sign
     LoadTwo,
     LoadMany,
     Store,
@@ -57,6 +55,7 @@ enum class ArmKind : std::uint8_t {
     // Of vectors: of 64 bits, and of 128
     Vector,
     VectorQ,
+    VectorShift,  // to another size too
     VectorMultiply,
     VectorMultiplyQ,
     VectorMultiplyWords,
@@ -76,6 +75,16 @@ enum class ArmKind : std::uint8_t {
     Count
 };
 
+// Where a load or store goes, as far as the instruction tells: so far from what the register `base` holds.
+struct ArmPlace {
+    static constexpr std::uint8_t kUnknown = 15;
+
+    std::uint8_t base = kUnknown;
+    std::uint8_t bytes = 0;
+    std::int32_t offset = 0;  // from the register before the instruction moves it,
+    std::int32_t moves = 0;   // and how far it does that
+};
+
 struct ArmStep {
     static constexpr std::uint32_t kFlags = 1u << 16;
 
@@ -85,10 +94,14 @@ struct ArmStep {
     bool goes = false;           // the code goes on at `next`: a branch, by which way it is likely to go
     bool ends = false;           // where it goes on is not known
     bool thumb = false;          // how the code there is written
+    bool conditional = false;    // it may not be done; of Thumb's, whose condition is not in the code, never set
+    std::uint32_t address = 0;
     std::uint32_t next = 0;
     std::uint32_t to = 0;                           // the address in a branch, whether it is likely to go there or not
     std::uint32_t reads = 0, late = 0, writes = 0;  // r0 to r14, and kFlags; `late`: what a store puts away
+    std::uint32_t shifted = 0;                      // of `reads`: what is shifted or extended first
     std::uint32_t base = 0;  // the address a load or store moves on: written too, and before what is loaded
+    ArmPlace place;
     std::uint64_t reads_f = 0, late_f = 0,
                   writes_f = 0;  // a bit for each half of d0 to d31; `late_f`: also what is added to a product
 };

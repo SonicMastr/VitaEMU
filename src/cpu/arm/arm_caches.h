@@ -64,8 +64,9 @@ public:
 
     // How long a clock of the cores is, from now on.
     void set_clock(std::uint64_t picoseconds);
-    // The memory of a retail console, which answers sooner than a dev kit's.
-    void have_retail_memory();
+    // All cores have come to this time, in picoseconds. What each has written lately is then weighed from time to
+    // time: the cores take turns here and on hardware they do not, so that is how they are in each other's way.
+    void reach(std::uint64_t now);
 
     // What stands for a line of 32 bytes in `seen`, in the regime (0 to 15) that its address is of.
     static constexpr std::uint32_t tag(std::uint32_t address, unsigned regime) {
@@ -110,6 +111,7 @@ private:
     static constexpr unsigned kFills = 4, kStores = 4, kReturns = 8, kHistory = 16, kCounters = 2048;
     static constexpr unsigned kTargetSets = 256, kNearPages = 32, kPageSets = 64, kLikely = 64;
     static constexpr std::uint32_t kNone = ~0u;
+    static constexpr unsigned kWhole = 256;
 
     enum class State : std::uint8_t { Shared, Exclusive, Modified };
     struct Line {
@@ -144,6 +146,10 @@ private:
         // behind it, and how much of it so far.
         std::uint64_t last_plain_at = 0, last_plain_from = 0, last_plain_ready = 0;
         std::uint32_t last_plain_next = kNone, last_plain_bytes = 0;
+        // How long what it writes has kept the memory and the level 2 cache busy since the last weighing, and for how
+        // much of the time the others did so before it: kWhole for each that did all the time.
+        std::uint64_t to_memory = 0, to_shared = 0;
+        unsigned others_to_memory = 0, others_write = 0;
         unsigned plain_loaded = 0;  // so many lines that are written next come between loads
         bool loaded_video = false;  // which were from the video memory
         std::uint32_t last_plain_store = kNone;
@@ -173,6 +179,8 @@ private:
     bool in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty);
     std::uint64_t fill(unsigned n, std::uint32_t line, bool own, bool fetch, bool outer, std::uint64_t at);
     std::uint64_t from_memory(Core& core, std::uint32_t line, bool dirty, std::uint64_t at);
+    static unsigned held_up(unsigned most, unsigned others);
+    std::uint64_t wrote(Core& core, std::uint32_t line, unsigned memory_takes, std::uint64_t at) const;
     void send(unsigned n, Store& s, std::uint64_t at);
     unsigned translate(unsigned n, const Touch& t);
     static void ask_again(Core& core, std::uint64_t key, bool code);
@@ -193,9 +201,10 @@ private:
         unsigned latency = 0, each = 0, plain_latency = 0, plain_write = 0, plain_turn = 0;
     };
     Memory main_, video_;
-    std::uint64_t clock_ = 0;  // in picoseconds
-    bool retail_ = false;
+    std::uint64_t clock_ = 0, weighed_ = 0;  // in picoseconds
     unsigned far_ = 0, far_each_ = 0, write_back_ = 0, write_whole_ = 0;
+    // What a core waits besides while another writes to the memory all the time
+    unsigned shared_held_ = 0, memory_held_ = 0, write_held_ = 0, plain_read_held_ = 0;
 };
 
 }  // namespace vitaemu

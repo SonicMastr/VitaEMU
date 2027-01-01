@@ -11,14 +11,17 @@ namespace {
 
 constexpr unsigned clocks(unsigned n) { return n * ArmCore::kParts; }
 
-// Measured on a dev kit, at 333 MHz, with loops of our own (docs/hardware/cortex-a9.md, "The caches").
+// Measured on a dev kit, at 444 and at 333 MHz, with loops of our own (docs/hardware/cortex-a9.md, "The caches").
 // What the level 2 cache takes goes with the cores' clock, what the memory takes does not. The first number
 // is how long a load waits, the others are how far apart lines can come and go.
-constexpr unsigned kSharedLatency = clocks(21), kSharedEach = 62, kSharedWrite = 38;
+constexpr unsigned kSharedLatency = clocks(21), kSharedEach = 54, kSharedWrite = 34;
 constexpr unsigned kMispredicted = clocks(11), kNoTarget = clocks(8);
 constexpr unsigned kNearMiss = clocks(7), kWalk = clocks(8);
 // While something waits for a load, what comes so soon behind it is worked on nevertheless.
 constexpr unsigned kOvertakes = 24, kOvertakesPlain = 48;  // of memory that is kept in a cache, and of other
+// How much longer a store to memory that is not kept takes beside others that write: in eighths, and with a second one
+constexpr unsigned kPlainHeld = 11, kPlainShutOut = 27;
+constexpr std::uint64_t kWeighed = 20'000'000;  // picoseconds, at least, from one weighing to the next
 constexpr std::uint32_t kVideoFrom = 0x2000'0000 / ArmCaches::kLine, kVideoTo = 0x3000'0000 / ArmCaches::kLine;
 
 constexpr bool video(std::uint32_t line) { return line >= kVideoFrom && line < kVideoTo; }
@@ -38,28 +41,40 @@ ArmCaches::ArmCaches() {
 }
 
 void ArmCaches::set_clock(std::uint64_t picoseconds) {
-    const auto parts = [&](std::uint64_t ns) {
-        return static_cast<unsigned>(ns * 1000 * ArmCore::kParts / std::max<std::uint64_t>(picoseconds, 1));
-    };
-    clock_ = picoseconds;
-    if (retail_) {
-        main_ = {parts(200) + clocks(21), parts(60), parts(185) + clocks(20), parts(34), parts(90)};
-        video_ = {parts(270) + clocks(21), parts(66), parts(282) + clocks(16), parts(48), parts(150)};
-        write_back_ = parts(95);
-        write_whole_ = parts(56);
-    } else {
-        main_ = {parts(315), parts(90), parts(291), parts(57), 0};
-        video_ = {parts(393), parts(98), parts(375), parts(80), 0};
-        write_back_ = parts(132);
-        write_whole_ = parts(92);
-    }
-    far_ = parts(40);  // more than that if it is far from the line before
+    const auto parts = [&](std::uint64_t ns) { return static_cast<unsigned>(ns * 1000 * ArmCore::kParts / clock_); };
+    clock_ = std::max<std::uint64_t>(picoseconds, 1);
+    main_ = {parts(185), parts(70), parts(185) + clocks(20), parts(34), parts(90)};
+    video_ = {parts(270), parts(66), parts(282) + clocks(16), parts(46), parts(150)};
+    write_back_ = parts(95);
+    write_whole_ = parts(71);
+    far_ = parts(46);  // more than that if it is far from the line before
     far_each_ = parts(12);
+    shared_held_ = parts(30);
+    memory_held_ = parts(220);
+    write_held_ = parts(32);
+    plain_read_held_ = parts(110);
 }
 
-void ArmCaches::have_retail_memory() {
-    retail_ = true;
-    set_clock(clock_);
+void ArmCaches::reach(std::uint64_t now) {
+    if (now < weighed_ + kWeighed)
+        return;
+    const std::uint64_t passed = (now - std::exchange(weighed_, now)) * ArmCore::kParts / clock_;
+    const auto share = [&](std::uint64_t busy) {
+        return static_cast<unsigned>(std::min<std::uint64_t>(busy * kWhole / passed, kWhole));
+    };
+    for (Core& core : cores_)
+        core.others_to_memory = core.others_write = 0;
+    for (Core& core : cores_) {
+        const unsigned to_memory = share(core.to_memory);
+        const unsigned writes = share(std::max(core.to_memory, core.to_shared));
+        for (Core& other : cores_) {
+            if (&other != &core) {
+                other.others_to_memory += to_memory;
+                other.others_write += writes;
+            }
+        }
+        core.to_memory = core.to_shared = 0;
+    }
 }
 
 void ArmCaches::reset(unsigned core) {
@@ -128,9 +143,7 @@ ArmCaches::Line& ArmCaches::make_room(unsigned n, Cache& cache, std::uint32_t li
             core.counts.evictions++;
             bool dirty = false;
             in_shared(goes->line, true, false, dirty);
-            core.shared_free = std::max(core.shared_free, at) + kSharedWrite;
-            if (dirty || !shared_on_)
-                core.memory_free[video(goes->line)] = std::max(core.memory_free[video(goes->line)], at) + write_back_;
+            wrote(core, goes->line, dirty || !shared_on_ ? write_back_ : 0, at);
         }
     }
     *goes = Line();
@@ -181,8 +194,25 @@ std::uint64_t ArmCaches::from_memory(Core& core, std::uint32_t line, bool dirty,
     std::uint64_t& memory_free = core.memory_free[video(line)];
     const bool far = (line ^ std::exchange(core.last_far, line)) >> 6 != 0;
     const std::uint64_t start = std::max(at, memory_free);
-    memory_free = start + m.each + (far ? far_each_ : 0) + (dirty ? write_back_ : 0);
-    return start + m.latency + (far ? far_ : 0);
+    if (dirty)
+        core.to_memory += write_back_;
+    const unsigned held = held_up(memory_held_, core.others_to_memory);
+    memory_free = start + m.each + (far ? far_each_ : 0) + (dirty ? write_back_ : 0) + held / 8;
+    return start + m.latency + (far ? far_ : 0) + held;
+}
+
+// What the core waits as others write so much: no more for two of them than for one.
+unsigned ArmCaches::held_up(unsigned most, unsigned others) { return most * std::min(others, kWhole) / kWhole; }
+
+// A line goes to the level 2 cache, and if that takes time there, one to the memory. When that is over
+std::uint64_t ArmCaches::wrote(Core& core, std::uint32_t line, unsigned memory_takes, std::uint64_t at) const {
+    core.to_shared += kSharedWrite;
+    core.shared_free = std::max(core.shared_free, at) + kSharedWrite + write_held_ * core.others_to_memory / kWhole;
+    if (!memory_takes)
+        return core.shared_free;
+    core.to_memory += memory_takes;
+    std::uint64_t& free = core.memory_free[video(line)];
+    return free = std::max(free, at) + memory_takes + held_up(write_held_, core.others_to_memory);
 }
 
 // When a line that the first cache does not have is there. `own`: it is to be written to.
@@ -221,9 +251,9 @@ std::uint64_t ArmCaches::fill(unsigned n, std::uint32_t line, bool own, bool fet
                     start = std::max(start, there);
             }
         }
-        return slot = start + kSharedLatency;
+        return slot = start + kSharedLatency + held_up(shared_held_, core.others_to_memory);
     }
-    return slot = from_memory(core, line, dirty, start);
+    return slot = from_memory(core, line, dirty, start) + kSharedLatency;
 }
 
 // The line of a store goes to the caches: as it is if all of it has been written, or it has to be read first.
@@ -242,9 +272,7 @@ void ArmCaches::send(unsigned n, Store& s, std::uint64_t at) {
         bool dirty = false;
         if (s.outer)
             in_shared(line, true, false, dirty);
-        s.done = core.shared_free = std::max(core.shared_free, at) + kSharedWrite;
-        if (dirty || !s.outer || !shared_on_)
-            s.done = core.memory_free[video(line)] = std::max(core.memory_free[video(line)], at) + write_whole_;
+        s.done = wrote(core, line, dirty || !s.outer || !shared_on_ ? write_whole_ : 0, at);
         return;
     }
     core.counts.data_misses++;
@@ -282,7 +310,11 @@ unsigned ArmCaches::not_kept(unsigned n, const Touch& t) {
         // Between loads from the same memory it takes longer.
         const bool turns = core.plain_loaded && core.loaded_video == video(line);
         core.plain_loaded -= core.plain_loaded != 0;
-        s->done = memory_free = std::max(memory_free, t.at + wait) + m.plain_write + (turns ? m.plain_turn : 0);
+        // One other core that writes leaves room for most, two hardly any.
+        const unsigned second = std::max(core.others_write, kWhole) - kWhole;
+        const unsigned held = held_up(m.plain_write * kPlainHeld / 8, core.others_write) +
+                              m.plain_write * kPlainShutOut * second / kWhole;
+        s->done = memory_free = std::max(memory_free, t.at + wait) + m.plain_write + (turns ? m.plain_turn : 0) + held;
         core.counts.store_waits += wait;
         return static_cast<unsigned>(wait);
     }
@@ -309,7 +341,7 @@ unsigned ArmCaches::not_kept(unsigned n, const Touch& t) {
     }
     core.last_plain_from = issue;
     const std::uint64_t blocked = slot > t.at ? slot - t.at : 0;
-    slot = std::max({memory_free, issue, slot}) + m.plain_latency;
+    slot = std::max({memory_free, issue, slot}) + m.plain_latency + held_up(plain_read_held_, core.others_to_memory);
     core.plain_loaded = 2;
     core.loaded_video = video(line);
     const std::uint64_t wanted = t.at + t.slack;

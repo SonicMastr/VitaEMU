@@ -4559,11 +4559,12 @@ TEST(vita_machine_gdb_holds_core_1) {
 }
 
 // A core changes the clock of all of them over and over, in the middle of core 1's turns. What core 1 has done by then
-// took the time that it takes at the old clock.
+// took the time that it takes at the old clock. Whoever is a turn ahead or behind then does as much of it at the other
+// clock, so each lasts for many turns.
 TEST(vita_machine_two_threads_clock) {
     two_threads_or_skip();
     constexpr std::uint32_t kTimes = 20;
-    constexpr std::uint32_t kLoops = 2000;  // much longer than a turn, at the faster clock too
+    constexpr std::uint32_t kLoops = 20'000;
     for (const unsigned who : {0u, 1u}) {
         std::array<double, 2> took{};
         for (const Threads threads : {Threads::Never, Threads::Always}) {
@@ -4578,7 +4579,7 @@ TEST(vita_machine_two_threads_clock) {
             p.li(3, 0xE3103000);
             p.li(2, kTimes);
             const std::uint32_t again = p.here();
-            for (const std::uint32_t clock : {14u, 1u}) {
+            for (const std::uint32_t clock : {14u, 3u}) {
                 p.li(4, clock);
                 p.op(arm::str(4, 3, 0));
                 compute(p, kLoops);
@@ -4768,8 +4769,8 @@ TEST(vita_machine_arm_clock) {
         const Picoseconds fast = time_of(14, 0, slice);
         const Picoseconds slow = time_of(7, 0, slice);
         const Picoseconds half = time_of(7, 8, slice);
-        const Picoseconds clocks = (half - slow) / 3003;  // of a thousand `nop` in the kernel
-        CHECK(clocks > 1700 && clocks < 1800 && half - slow == clocks * 3003);
+        const Picoseconds clocks = (half - slow) / 3003;  // of a thousand `nop` in the kernel: one and its share each
+        CHECK(clocks > 2200 && clocks < 2300 && half - slow == clocks * 3003);
         // The clock is chosen a few instructions before the divider.
         const auto fits = [clocks](Picoseconds more, Picoseconds ps) {
             return more >= clocks * ps && more < (clocks + 20) * ps;

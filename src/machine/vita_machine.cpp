@@ -596,8 +596,6 @@ void VitaMachine::time_arm_caches() {
         return;
     stand_still();
     arm_caches_ = std::make_unique<ArmCaches>();
-    if (!options_.dram2_bytes)  // a console from a shop
-        arm_caches_->have_retail_memory();
     ArmCaches* const caches = arm_caches_.get();
     pl310_->on_control = [caches](bool on) { caches->set_shared(on); };
     pl310_->on_drop_ways = [caches](std::uint32_t ways) { caches->drop_shared(ways); };
@@ -1760,7 +1758,11 @@ RunResult VitaMachine::run_slice(unsigned processor, std::uint64_t count, std::u
         case kCmep: result = cmep.cpu.run(count); break;
         case kVenezia: result = venezia_->run(count); break;
         case kVip: result = vip_->run(count); break;
-        default: result = cores_[processor - kArm0]->run_to_branch(count, most); break;
+        default:
+            if (arm_caches_)  // the others are no further behind
+                arm_caches_->reach(time_[processor]);
+            result = cores_[processor - kArm0]->run_to_branch(count, most);
+            break;
         }
     } catch (...) {
         running_ = kNobody;

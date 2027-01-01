@@ -172,9 +172,18 @@ private devices (`0x1A000000` on) answer at once, and nobody waits for a write.
 takes in two instructions a clock and begins each as soon as its registers are there and the unit that does it is free, two of
 them for plain arithmetic and one each for products, memory, floating point and branches. `arm_step` says what an instruction of ARM, Thumb, VFP or
 NEON reads and writes and which kind it is; for each of 63 kinds a table has how long the unit is busy and when the result can be used. The cost is what this
-instruction and the six after it take together, along the way that the code is likely to go (back at a conditional branch that
-goes back, on at one that goes forward), less what the six take without it. It is counted in eighths of a clock
-(`ArmCore::kParts`). Tested by `arm_steps`, `arm_costs`, `arm_costs_as_measured`, `arm_clocks` and `vita_machine_arm_clock`.
+instruction and the nine after it take together, along the way that the code is likely to go (back at a conditional branch that
+goes back, on at one that goes forward), less what the nine take without it. It is counted in eighths of a clock
+(`ArmCore::kParts`). Some of what the table alone does not say, each found with loops of our own:
+
+- What is shifted or extended first has to be there a clock sooner, and so has what an address is made of if a load, a product or a
+  shift gives it.
+- An instruction that comes in first in its clock goes to one of the two units for plain arithmetic, the second to the other.
+- One instruction a clock sets the flags, but for the short ones of Thumb. What a condition guards does not go beside the one before it.
+- A load of what was stored just before waits until the store is over, about three clocks; one of the bytes beside it does not.
+- Code comes 16 bytes at a time, and two clocks later after a jump, unless a loop of up to 64 bytes goes round.
+
+Tested by `arm_steps`, `arm_costs`, `arm_costs_as_measured`, `arm_clocks` and `vita_machine_arm_clock`.
 
 **There are no caches to miss**, unless `--arm-caches` asks for them ([below](#the-caches)). For what they would, each instruction has a
 share: an eighth of a clock in user code, and 1.25 clocks in the kernel. The second one is set so that a start takes two clocks an
@@ -182,16 +191,19 @@ instruction in the mean, as the table below says.
 
 The table of kinds is from a dev kit too. A program of our own ran 206 loops there, of one kind of instruction each, and 97 ordinary
 routines (sorting, searching, checksums, copying, matrices, sound, text), in ARM and in Thumb, and read the performance
-monitor. The loops gave the table; the routines are what it was checked with, and a few of its values were set by them:
+monitor. Three more programs ran 531 loops that put two or three kinds together, to see what waits for what. The loops gave the table and the
+rules; the routines are what both were checked with, and a few values were set by them:
 
-| Clocks an instruction, routines | Typically off by |
+| Clocks an instruction | Typically off by |
 |---|---|
-| Two for all, as it was before | a factor of 1.97 |
-| This table | a factor of 1.15, and none in the mean |
+| Two for all, the routines | a factor of 1.97 |
+| As it is here, the routines | 1.12, and none in the mean |
+| The 206 loops of one kind | 1.16 |
+| The 531 others | 1.19 |
 
 That comparison had the misses that the kit counted added to it. What is still far off are loops of nothing but one odd thing: branches that do nothing but jump to the
-next few (up to 9 clocks there, 1 here), calls of an empty function (3.9 and 1.2), a load of what was stored just before (2.9 and 1.0), and
-`nop` and what is skipped by its condition (1 to 1.9 and 0.5).
+next few (up to 9 clocks there, 3 here), calls of an empty function (3.9 and 2), sums of NEON products added up (4 and 1 to 2), writing 64 bytes as
+two rows of `vst2` (12 and 5), and conditions: what is skipped takes a clock more or less than here, by what stands around it.
 
 Whole pieces of work, from two more programs. One core went at 444 MHz; each row is the thread's own clocks, without what it slept:
 
@@ -222,24 +234,27 @@ its first cache does not have, for the tables of a page that it has not used lat
 branch that it guessed wrongly. Only time is decided there. What is read is what is in the one memory that all see, so a program that
 forgets to clean a cache still works here (`docs/STANDINS.md`, 51).
 
-The numbers are from a dev kit, whose cores ran at 333 MHz: about 200 loops of our own that read, write, copy and jump
+The numbers are from a dev kit: about 220 loops of our own that read, write, copy and jump
 in memory of different sizes and kinds, read with the performance monitor. What the caches take goes with the cores'
-clock, what the memory takes does not. A retail console's memory answers sooner, and the caches are the same: its
-numbers are from loops that were run on one, at 333 and 444 MHz, and stand here in brackets. A machine without a dev
-kit's second memory has them.
+clock, what the memory takes does not, as the same loops at 444 and at 333 MHz show. **A dev kit that says 333 MHz may run at 444**:
+`scePowerGetArmClockFrequency` gave 333 from the start of each program, and the cycle counter against the clock 443.
+A program that asked for 111, 222 or 333 then got 332, one that asked for 444 got 442. Who measures in clocks there has to measure the clock too.
+
+A retail console's memory is as fast. 240 loops that were run on one, at 333 and 444 MHz, gave 200 ns where the dev kit's gave 185 and 60 where they
+gave 70. (It was taken for faster here as long as the dev kit's clock was believed.)
 
 | Part | As measured, and as it is here |
 |---|---|
 | Level 1, data and code | 32 KiB each, 4 ways of 256 lines of 32 bytes; which of the four goes is random. A hit costs nothing more than `arm_work` says |
-| Level 2 | 2 MiB, 16 ways, random too. A line is there after 21 clocks more, and the next can come 7.75 clocks after it |
-| Memory | 315 ns more [200], lines 90 ns apart [60], 40 ns more far from the last one; the video memory 393 and 98 [270 and 66] |
-| Memory that is not kept in a cache | 291 ns [185, and 20 clocks]; the video memory 375 [282, and 16 clocks]. Four pieces of 8 bytes are on their way at a time, and what one instruction loads beyond 32 bytes comes with them. A line written takes 57 ns [34], in the video memory 80 [48]; between loads from the same memory [90 ns more, and 150] |
+| Level 2 | 2 MiB, 16 ways, random too. A line is there after 21 clocks more, and the next can come 6.75 clocks after it; a whole line written takes 4.25 |
+| Memory | 185 ns more, lines 70 ns apart, 46 ns more far from the last one; the video memory 270 and 66. A line written as a whole takes 71 ns, one that makes room for another 95 |
+| Memory that is not kept in a cache | 185 ns and 20 clocks; the video memory 282 and 16 clocks. Four pieces of 8 bytes are on their way at a time, and what one instruction loads beyond 32 bytes comes with them. A line written takes 34 ns, in the video memory 46; between loads from the same memory 90 more, and 150 |
 | At a time | four lines on their way to a core. A load does not stop the core until something needs what it loads, but a second one from a line that is still on its way does |
 | Stores | four lines wait beside the cache. One of which all 32 bytes were written is not read first |
 | Addresses | 32 pages at once, for data and for code; 128 behind them, 7 clocks; the tables, 8 more |
 | Branches | a table of 512 for where they go, two for each 16 bytes of code; the last 16 conditional branches choose one of 2048 counters for whether they go; the last 8 calls are remembered for the returns. A wrong guess costs 11 clocks, one whose place was not known 8 |
 | Code | is asked for ahead: three lines along a stretch without a jump, else one |
-| Four cores | a line that another core has comes from there, as fast as from level 2. Who writes to it takes it from the others |
+| Four cores | a line that another core has comes from there, as fast as from level 2. Who writes to it takes it from the others. The level 2 cache and the memory are one for all: [below](#what-the-other-cores-do) |
 
 An operation on the TLBs takes the entries that it names from them, on the core or on all: of a page, of an address space, or of both.
 What the branch predictor has of where branches go is dropped by BPIALL and BPIALLIS, and as all code is invalidated; that the
@@ -254,22 +269,37 @@ How far off a program's time still is, in the same way as above:
 
 | Clocks, against the kit | Typically off by |
 |---|---|
-| The 314 loops and routines from above, whose code and data the caches hold | a factor of 1.09 |
-| 60 loops over 16 KiB to 16 MiB | 1.16 |
-| 107 with other strides, memory that is not kept, the video memory, many pages | 1.08 |
-| 36 with patterns of branches, long code and jumps | 1.19 |
+| Loops over 2 MiB and more | a factor of 1.12 to 1.16 |
+| Loops that the level 2 cache holds | 1.16 to 1.2 |
+| Memory that is not kept, and the video memory | 1.2, and a tenth too fast in the mean |
+| Loops that the first cache holds, patterns of branches, long code | 1.17 to 1.28 |
+| A loop with one or two other cores that write beside it | 1.15 |
 
-On a retail console, 240 loops that read, write and copy up to 2 MiB in memory of every kind, with one to 64 bytes an
-instruction and with and without preloads, are typically off by a factor of 1.17. Stores of 16 bytes to memory that is
-not kept are twice too fast, and so are copies from there to the video memory with 64 bytes at a time.
+Between 1 and 4 MiB the kit misses more often than a cache of 2 MiB by itself would. That is not the cache's doing: of lines that fall into one
+set, 16 stay and of 17 some go, as they should. Something else on the kit asks for a line every 1.2 us, at any size
+of the loop. With as much beside our loops they take as long as there, to a tenth. In the whole machine the other cores do that.
 
-The largest differences left are not the caches': a load of what was stored just before, copying with 32 bytes an instruction within the
-first cache, and loops of a few instructions with a branch, which `arm_work` has too fast. Between 1.5 and 3 MiB the kit is slower, where
-other programs use the level 2 cache as well.
+### What the other cores do
+
+The cores take turns here, and what one waits for is found as it runs. So the lines that the cores throw out of the level 2 cache for each other are
+right by themselves, and with them most of what loads do to each other. What is left is the time that the cache and the memory are busy
+with what others write. Every 20 us of the console's time it is weighed for how much of it each core kept
+them so, and in the next 20 us the others wait the longer for it (`ArmCaches::reach`):
+
+| While another core | What becomes slower |
+|---|---|
+| writes to the memory all the time | a load from there by 220 ns, from the level 2 cache by 30, from memory that is not kept by 110; a line written by 32 ns |
+| writes at all, be it to the level 2 cache alone | a line written to memory that is not kept takes 2.4 times as long, and **up to 29 times** if two cores write |
+
+The last one is the kit's: 14 clocks a line alone, 32 beside one core that writes within the level 2 cache, 217 beside two, and up to 331 in the video memory.
+Of the 48 pairs of loops that were measured with one or two cores beside that write, the time here is typically off by a factor of 1.15; most off is
+what the level 2 cache holds while two others write to the memory, which takes up to 1.6 times as long here. Two cores beside one line are not in it:
+`ldrex` and `strex` on one word take 21 clocks alone, 42 if another core does the same and 134 with two, and here they wait only once in a turn.
+Tested by `arm_caches_others_write`.
 
 The translated code tells of an access (patch 0031) unless the line is in a small table of those that the core finds at once,
 which is why most cost a look at one word. A console's home screen still takes the PC more than twice as long as without. A run
-repeats as any other does, and does not depend on how long the turns are. The performance monitor's counters for misses, wrong guesses and
+repeats as any other does, and for a core alone does not depend on how long the turns are. The performance monitor's counters for misses, wrong guesses and
 waits, and those of the level 2 cache's controller, then count. Tested by `arm_caches_*`.
 
 ### Waits that are learnt
