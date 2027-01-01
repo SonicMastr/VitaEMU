@@ -1,0 +1,12 @@
+diff --git a/qemu/tcg/aarch64/tcg-target.inc.c b/qemu/tcg/aarch64/tcg-target.inc.c
+--- a/qemu/tcg/aarch64/tcg-target.inc.c
++++ b/qemu/tcg/aarch64/tcg-target.inc.c
+@@ -1866,7 +1866,7 @@ static void tcg_out_vita_range(TCGContext *s, TCGReg addr_reg, unsigned bytes, i
+                                                                : offsetof(CPUTLBEntry, addr_write));
+     tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_X1, TCG_REG_X1, offsetof(CPUTLBEntry, addend));
+     tcg_out_insn(s, 3401, ADDI, 0, TCG_REG_X3, addr_reg, bytes - 4); /* the last word, and whether it is aligned */
+-    tcg_out_logicali(s, I3404_ANDI, 0, TCG_REG_X3, TCG_REG_X3, (uint32_t)TARGET_PAGE_MASK | 3);
++    tcg_out_logicali(s, I3404_ANDI, 0, TCG_REG_X3, TCG_REG_X3, (uint64_t)TARGET_PAGE_MASK | 3);
+     tcg_out_cmp(s, 0, TCG_REG_X0, TCG_REG_X3, 0);
+     tcg_out_insn_3506(s, I3506_CSEL, 1, TCG_REG_X1, TCG_REG_X1, TCG_REG_XZR, TCG_COND_EQ);
+     s->vita_range_left = count;

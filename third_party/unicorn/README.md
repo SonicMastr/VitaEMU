@@ -765,3 +765,11 @@ Whoever has the caches is told of operations on the data cache by address where 
 core from the memory: these do not ask for either.
 
 - `qemu/target/arm/helper.c`, `internals.h`, `op_helper.c`.
+
+### 0061-ldm-on-arm64.patch
+
+On an ARM64 host the check of 0055 for a whole LDM or STM lost the page: the mask has to come with its sign, and as
+0x00000000FFFFF003 it was encoded as 3. Every LDM and STM went the slow way, except with page 0 in the same place of the
+TLB: then any address with the same low bits was taken for it.
+
+- `qemu/tcg/aarch64/tcg-target.inc.c`.
