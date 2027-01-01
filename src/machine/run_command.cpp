@@ -11,10 +11,14 @@
 #include <chrono>
 #include <ctime>
 #include <format>
+#include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 #include "boot/install.h"
 #include "common/io.h"
@@ -58,6 +62,27 @@ double thread_seconds() {
     return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9;
 #endif
 }
+
+// What the check of the caches finds: each pair of places once, and how often at the end.
+class CacheReports {
+public:
+    explicit CacheReports(std::function<void(const std::string&)> say) : say_(std::move(say)) {}
+    void add(const ArmCacheCheck::Report& report) {
+        all_++;
+        if (known_.insert({report.what, report.reader, report.writer}).second)
+            say_("cache check: " + report.text());
+    }
+    void finish() const {
+        say_(all_ ? std::format("cache check: {} times something else than on a console, in {} different ways", all_,
+                                known_.size())
+                  : "cache check: everything was as on a console");
+    }
+
+private:
+    std::function<void(const std::string&)> say_;
+    std::set<std::tuple<ArmCacheCheck::What, ArmCacheCheck::Who, ArmCacheCheck::Who>> known_;
+    std::uint64_t all_ = 0;
+};
 
 // The cost of a run by seconds of the machine's clock, against the host's.
 class Meter {
@@ -300,6 +325,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         if (request.out)
             request.out(line);
     };
+    if (request.cache_check && !request.arm_caches)
+        throw std::invalid_argument("the check of the caches needs the caches");
     if ((!request.input.empty() || request.controls) && !request.syscon)
         throw std::invalid_argument("the syscon's model has no buttons: use its firmware");
     if (request.internet && console.imported() && !request.imported_online) {
@@ -364,6 +391,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         return out;
     }();
 
+    CacheReports cache_reports(say);
     std::shared_ptr<ArmWaits> arm_waits;
     if (request.arm_waits) {
         arm_waits = std::make_shared<ArmWaits>();
@@ -562,6 +590,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             on->model_mixers();
         if (request.arm_caches)
             on->time_arm_caches();
+        if (request.cache_check)
+            on->check_arm_caches([&](const ArmCacheCheck::Report& report) { cache_reports.add(report); });
         if (arm_waits)
             on->have_arm_waits(arm_waits);
         if (request.arm_watch)
@@ -942,6 +972,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         break;
     }
     }
+    if (request.cache_check)
+        cache_reports.finish();
     if (arm_waits && request.arm_caches) {
         arm_waits->learn();
         const auto mean = [&](bool privileged) {

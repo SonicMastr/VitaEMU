@@ -598,6 +598,7 @@ void VitaMachine::time_arm_caches() {
     arm_caches_ = std::make_unique<ArmCaches>();
     ArmCaches* const caches = arm_caches_.get();
     pl310_->on_control = [caches](bool on) { caches->set_shared(on); };
+    pl310_->on_clean_ways = [caches](std::uint32_t ways) { caches->clean_shared(ways); };
     pl310_->on_drop_ways = [caches](std::uint32_t ways) { caches->drop_shared(ways); };
     pl310_->on_drop_line = [caches](std::uint32_t line) { caches->drop_shared_line(line); };
     pl310_->on_clean_line = [caches](std::uint32_t line) { caches->clean_shared_line(line); };
@@ -606,6 +607,26 @@ void VitaMachine::time_arm_caches() {
         caches->set_shared(pl310_->on());
         price_arm();
     }
+}
+
+void VitaMachine::check_arm_caches(std::function<void(const ArmCacheCheck::Report&)> found) {
+    class Devices final : public BlockObserver {
+    public:
+        explicit Devices(ArmCaches& caches) : caches_(caches) {}
+        void on_block(Addr addr, std::size_t size, bool write, Via via, const std::source_location& who) override {
+            caches_.past_the_caches(addr, size, write, via, {who.file_name(), 0, 0});
+        }
+
+    private:
+        ArmCaches& caches_;
+    };
+    stand_still();
+    arm_cache_check_ = std::make_unique<ArmCacheCheck>(arm_bus);
+    arm_cache_check_->on_report = std::move(found);
+    arm_caches_->set_check(arm_cache_check_.get());
+    past_the_caches_ = std::make_unique<Devices>(*arm_caches_);
+    for (Bus* const bus : {&arm_bus, &cmep.bus, &usb_memory_})
+        bus->set_block_observer(past_the_caches_.get());
 }
 
 void VitaMachine::have_arm_waits(std::shared_ptr<ArmWaits> waits) { arm_waits_ = std::move(waits); }

@@ -79,8 +79,8 @@ void usage(std::FILE* to) {
         "               --sd-adapter <file> [--sd-driver] [--sd-wiring <wires>]]\n"
         "              [--scene room] [--keep-writes] [--resume <file>]\n"
         "              [--cp-time <seconds>] [--kit-port <n>] [--gdb <port>] [--battery <percent>]\n"
-        "              [--gpu-model] [--mixer-model] [--arm-caches] [--arm-waits <file>] [--arm-watch] [--bus-errors] "
-        "[--device-times] "
+        "              [--gpu-model] [--mixer-model] [--arm-caches] [--cache-check] [--arm-waits <file>] [--arm-watch] "
+        "[--bus-errors] [--device-times] "
         "[--media-times] [--psp-times] [--psp-exact] [--accurate]\n"
         "              [--retail-memory | --retail-handheld | --retail-tv] [--interpreter <processors>] [--measure]\n"
         "\n"
@@ -100,7 +100,7 @@ void usage(std::FILE* to) {
         "       that second on, but not in the first ten after a start. No run is like another one any more,\n"
         "       so take no figures from it. With --window, Y goes over to two threads and back, and `key`\n"
         "       leaves it all to that. While GDB is there (--gdb) there is one thread. Not in a build of MSVC's,\n"
-        "       and not with --arm-caches, --arm-watch, --arm-fresh or --accurate.\n"
+        "       and not with --arm-caches, --cache-check, --arm-watch, --arm-fresh or --accurate.\n"
         "--arm-fresh makes the cores forget translated code and addresses before every turn.\n"
         "       A check, and slow: a run that goes differently with it depends on something\n"
         "       the guest did not invalidate.\n"
@@ -223,6 +223,9 @@ void usage(std::FILE* to) {
         "--arm-caches has the ARM cores wait for their caches, their memory and wrongly guessed\n"
         "       branches as the console's do, instead of a flat share for each instruction. Programs\n"
         "       then take the time they take there; the run takes the PC longer.\n"
+        "--cache-check is --arm-caches, and tells of programs that forget to clean or to drop a cache: who\n"
+        "       reads something else on a console than here, and who wrote it. What the GPU draws with and\n"
+        "       the processors for sound and films read is not looked at.\n"
         "--arm-waits notes in a file what each piece of code waited for on the average, if it is given with\n"
         "       --arm-caches, and adds to what is in the file already. Without --arm-caches it takes the\n"
         "       waits from there: a program then takes nearly the time it takes with --arm-caches, and\n"
@@ -309,6 +312,7 @@ const std::map<std::string, bool> kOptions = {{"console", true},
                                               {"measure", false},
                                               {"mixer-model", false},
                                               {"arm-caches", false},
+                                              {"cache-check", false},
                                               {"arm-waits", true},
                                               {"arm-watch", false},
                                               {"bus-errors", false},
@@ -517,7 +521,7 @@ RunRequest request_from(const Options& options) {
         request.arm_slice = instruction_count("--arm-slice", it->second, false);
     }
     if (const auto it = options.find("two-threads"); it != options.end()) {
-        for (const char* const other : {"arm-caches", "arm-watch", "arm-fresh", "accurate"}) {
+        for (const char* const other : {"arm-caches", "cache-check", "arm-watch", "arm-fresh", "accurate"}) {
             if (options.contains(other))
                 throw UsageError("--two-threads does not go with --" + std::string(other));
         }
@@ -765,7 +769,8 @@ int run(const Options& options) {
     const bool accurate = options.contains("accurate");
     if (options.contains("retail-memory"))
         request.machine.have_retail_memory();
-    request.arm_caches = accurate || options.contains("arm-caches");
+    request.cache_check = options.contains("cache-check");
+    request.arm_caches = accurate || request.cache_check || options.contains("arm-caches");
     if (const auto it = options.find("arm-waits"); it != options.end())
         request.arm_waits = it->second;
     request.arm_watch = accurate || options.contains("arm-watch");

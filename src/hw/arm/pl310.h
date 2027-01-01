@@ -21,7 +21,7 @@ public:
 
     // The cache behind it; all may be empty
     std::function<void(bool on)> on_control;
-    std::function<void(std::uint32_t ways)> on_drop_ways;                 // by a bit for each
+    std::function<void(std::uint32_t ways)> on_drop_ways, on_clean_ways;  // by a bit for each
     std::function<void(std::uint32_t line)> on_drop_line, on_clean_line;  // by its physical address
     std::function<std::uint64_t(unsigned event)>
         count;  // how often it has happened: 1 to 15, as the registers have them

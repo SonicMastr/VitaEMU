@@ -2453,6 +2453,59 @@ TEST(arm_unaligned_stack) {
     }
 }
 
+// What the memory is, as the operations that translate an address say it in PAR.
+TEST(arm_mmu_translation_tells_memory) {
+    struct Kind {
+        std::uint32_t tex, c, b, s, says;  // `says`: bit 7 shared, 4-6 the inner cache, 2 and 3 the outer one
+    };
+    constexpr std::array<Kind, 8> kKinds = {{
+        {1, 1, 1, 1, 0xD4},  // kept in both, and a line for what is written too
+        {1, 1, 1, 0, 0x54},
+        {4, 0, 1, 1, 0xD0},  // in the first alone
+        {1, 0, 0, 0, 0x00},  // in none
+        {0, 1, 0, 0, 0x68},  // written through
+        {0, 1, 1, 0, 0x7C},  // written back, but no line for what is written
+        {0, 0, 1, 1, 0xB0},  // a device
+        {0, 0, 0, 1, 0x90},  // strongly ordered
+    }};
+    Rig rig;
+    rig.load(0x4000, {0x00000C02});  // the program's own section
+    for (std::uint32_t n = 0; n < kKinds.size(); n++) {
+        const auto& [tex, c, b, s, says] = kKinds[n];
+        const std::uint32_t cached = c << 3 | b << 2;
+        rig.load(0x4004 + 4 * n, {(n + 1) << 20 | s << 16 | tex << 12 | 0xC02 | cached});  // a section
+        rig.load(0x5000 + 4 * n, {0x7000 | s << 10 | tex << 6 | 0x32 | cached});           // a small page
+        for (std::uint32_t i = 0; i < 16; i++)                                             // a large one
+            rig.load(0x5040 + 64 * n + 4 * i, {0x10000 | tex << 12 | s << 10 | 0x31 | cached});
+    }
+    rig.load(0x4000 + 4 * 0x40, {0x5001});  // the pages
+    rig.load(0x100, {
+                        movw(0, 0x4000),         // 100: movw r0, #0x4000
+                        mcr(15, 0, 0, 2, 0, 0),  // 104: mcr p15, 0, r0, c2, c0, 0   (TTBR0)
+                        mov_imm(0, 1),           // 108: mov r0, #1
+                        mcr(15, 0, 0, 3, 0, 0),  // 10C: mcr p15, 0, r0, c3, c0, 0   (DACR: domain 0 is a client)
+                        mrc(15, 0, 0, 1, 0, 0),  // 110: mrc p15, 0, r0, c1, c0, 0
+                        orr_imm(0, 0, 1),        // 114: orr r0, r0, #1              (M)
+                        mcr(15, 0, 0, 1, 0, 0),  // 118: mcr p15, 0, r0, c1, c0, 0   (SCTLR)
+                        mcr(15, 0, 1, 7, 8, 0),  // 11C: mcr p15, 0, r1, c7, c8, 0   (ATS1CPR)
+                        mrc(15, 0, 8, 7, 4, 0),  // 120: mrc p15, 0, r8, c7, c4, 0   (PAR)
+                    });
+    rig.core.set_reg(15, 0x100);
+    CHECK(rig.core.run(7).cycles == 7);
+    const auto translated = [&](std::uint32_t address) {
+        rig.core.set_reg(1, address);
+        rig.core.set_reg(15, 0x11C);
+        CHECK(rig.core.run(2).cycles == 2 && !rig.diag.stopped());
+        return rig.core.reg(8) & 0xFFFFF0FF;
+    };
+    for (std::uint32_t n = 0; n < kKinds.size(); n++) {
+        CHECK(translated((n + 1) << 20 | 0x123) == ((n + 1) << 20 | kKinds[n].says));
+        CHECK(translated(0x0400'0123 + (n << 12)) == (0x7000 | kKinds[n].says));
+        CHECK(translated(0x0401'4123 + (n << 16)) == (0x1'4000 | kKinds[n].says));
+    }
+    CHECK(translated(0x0500'0000) & 1);
+}
+
 TEST(arm_mmu_short_descriptors) {
     Rig rig;
     // TTBR0's table at 0x4000: with TTBCR.N = 2 it covers the first gigabyte (1024 entries).

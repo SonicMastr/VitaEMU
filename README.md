@@ -265,7 +265,7 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--syscon firmware|model] [--window] [--picture <file>] [--sound <file>]
             [--microphone <file>]
             [--seconds <n>] [--input <file>] [--keep-writes [--resume <file>]] [--measure] [--cp-time <seconds>]
-            [--gpu-model] [--mixer-model] [--arm-caches] [--arm-waits <file>] [--arm-watch] [--bus-errors] [--device-times] [--media-times]
+            [--gpu-model] [--mixer-model] [--arm-caches] [--cache-check] [--arm-waits <file>] [--arm-watch] [--bus-errors] [--device-times] [--media-times]
             [--psp-times] [--psp-exact] [--accurate] [--retail-memory | --retail-handheld | --retail-tv]
             [--interpreter <processors>]
             [--kit-port <n>] [--gdb <port>] [--usb usbip[:<port>]|qcma|<folder>]
@@ -303,7 +303,7 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
   clock on, for a game that keeps the PC busy. With `--window`, `Y` goes over to two threads and back at any time, and `--two-threads key`
   leaves it all to that key. **No two such runs are the same**: use it to play and to try things out, not to measure or to compare. While GDB
   is there (`--gdb`) it is one thread again. Not from the first second: the firmware starts on one thread, whatever is asked for. It does not
-  go with `--arm-caches`, `--arm-watch`, `--arm-fresh` and `--accurate`, and a build made with MSVC, as the usual one on Windows is, cannot
+  go with `--arm-caches`, `--cache-check`, `--arm-watch`, `--arm-fresh` and `--accurate`, and a build made with MSVC, as the usual one on Windows is, cannot
   do it ([STANDINS.md](docs/STANDINS.md), 422).
 - `--arm-fresh` makes the cores forget translated code and address translations before
   every turn. It is a check, and slow: a run that goes differently with it depends on
@@ -318,6 +318,8 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
 - `--arm-caches` has the ARM cores wait for their caches, their memory and wrongly guessed branches as a dev kit's were measured to,
   instead of a flat share for each instruction, and for each other when they write a lot. Programs then take the time they take there, typically to 10 to 20 percent
   ([cortex-a9.md](docs/hardware/cortex-a9.md#the-caches)); the run takes the PC up to two and a half times as long.
+- `--cache-check` is `--arm-caches`, and tells of programs that forget to clean or to drop a cache: who would read something else on a console than here, and
+  who wrote it, each with its instruction ([cortex-a9.md](docs/hardware/cortex-a9.md#stale-data)). The run takes the PC about six times as long.
 - `--arm-waits <file>` with `--arm-caches` notes in that file what each piece of code waited for on the average. Without `--arm-caches` it takes the waits
   from there: programs then take nearly the time that they take with `--arm-caches`, at the speed of any other run.
   [cortex-a9.md](docs/hardware/cortex-a9.md#waits-that-are-learnt).

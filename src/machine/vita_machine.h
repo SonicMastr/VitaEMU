@@ -190,6 +190,8 @@ public:
     // What the cores wait is learnt with that, and known beforehand without it (ArmWaits). Before the first `run`.
     void have_arm_waits(std::shared_ptr<ArmWaits> waits);
     const ArmCaches* arm_caches() const { return arm_caches_.get(); }  // null without that
+    // And it is looked for what the guest forgets to clean or to drop (ArmCacheCheck). After `time_arm_caches`.
+    void check_arm_caches(std::function<void(const ArmCacheCheck::Report&)> found);
     // The ARM cores remember their last branches, and their floating-point exceptions interrupt, as the
     // kernel's crash reports have them (CoreWatch). Before the first `run`.
     void watch_arm();
@@ -472,7 +474,7 @@ private:
     void two_threads_sev(unsigned sender);
     void drop_everywhere(unsigned sender, const ArmMaintenance& what);
     bool syscon_until(Picoseconds time);  // false: the run is over
-    void price_arm();  // tells the cores what an instruction takes
+    void price_arm();                     // tells the cores what an instruction takes
     void deliver_event();
     bool stays_close() const;
     Picoseconds elapsed(unsigned processor, std::uint64_t count, std::uint64_t& cmep_remainder) const;
@@ -507,8 +509,10 @@ private:
     std::array<std::shared_ptr<CoreWatch>, 4> core_watch_;
     std::unique_ptr<BusErrors> bus_errors_;
     std::vector<Dmac*> dmacs_;
+    std::unique_ptr<ArmCacheCheck> arm_cache_check_;
     std::unique_ptr<ArmCaches> arm_caches_;  // the cores go before it
-    std::shared_ptr<ArmWaits> arm_waits_;    // and before it
+    std::unique_ptr<BlockObserver> past_the_caches_;
+    std::shared_ptr<ArmWaits> arm_waits_;  // and before it
     std::unique_ptr<Gic> gic_;
     std::shared_ptr<PrivateTimers> private_timers_;
     std::shared_ptr<Ram> dram2_, compat_ram_, video_ram_;  // the first is null where there is no second bank

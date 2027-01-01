@@ -433,9 +433,8 @@ bool Sdif::adma_parts(std::size_t size, Parts& parts) {
             length = 0x10000;
         const Addr target = d[4] | d[5] << 8 | d[6] << 16 | static_cast<Addr>(d[7]) << 24;
         const std::size_t take = length < size - covered ? length : size - covered;
-        std::uint8_t probe[1];
         const std::uint64_t last = std::uint64_t{target} + take - 1;
-        if (last > 0xFFFFFFFFu || !bus_.read_block(target, probe) || !bus_.read_block(static_cast<Addr>(last), probe)) {
+        if (last > 0xFFFFFFFFu || !bus_.ram(target, 1) || !bus_.ram(static_cast<Addr>(last), 1)) {
             diag_.stop("sdif", "an ADMA2 descriptor's target, " + std::to_string(take) + " bytes at " +
                                    hex_digits(target) + ", is not memory");
             return false;

@@ -8,9 +8,12 @@ namespace vitaemu {
 namespace {
 constexpr std::uint32_t kEnd = 0xFFFFFFFF;    // no other tag
 constexpr std::uint32_t kInterrupt = 0x1000;  // of a command: say when it is done
-// Bits 24-27 ask for coherence with the caches, which are not modelled. Bit 13 is in every
-// command that was seen.
-constexpr std::uint32_t kIgnored = 0x0F003000;
+// These go through the caches: its source and target, and what it keeps between two pieces, to read and to write.
+constexpr std::uint32_t kSourceCached = 0x01000000, kTargetCached = 0x02000000, kKeptCached = 0x04000000,
+                        kKeepCached = 0x08000000;
+constexpr std::uint32_t kTagsCached = 0x07FC0000;  // of a channel's coherency mask
+// Bit 13 is in every command that was seen.
+constexpr std::uint32_t kIgnored = kSourceCached | kTargetCached | kKeptCached | kKeepCached | 0x2000 | kInterrupt;
 // Of the status: over because of an error, and which. Of the interrupts: for an error.
 constexpr std::uint32_t kAborted = 2, kReadError = 0x10000, kWriteError = 0x20000, kTagError = 0x80000,
                         kErrorInterrupt = 2;
@@ -75,9 +78,9 @@ Picoseconds Dmac::time_of(std::uint32_t command, Addr from, Addr to, std::uint32
             return video;
         return coherent ? cached : memory;
     };
-    const auto target = kind(to, command & 0x0200'0000);
+    const auto target = kind(to, command & kTargetCached);
     return kStart + Picoseconds{length} *
-                        ((command & 0x7F) == 0x0C ? kFill[target] : kCopy[kind(from, command & 0x0100'0000)][target]);
+                        ((command & 0x7F) == 0x0C ? kFill[target] : kCopy[kind(from, command & kSourceCached)][target]);
 }
 
 void Dmac::cancel(Channel& channel) {
@@ -152,8 +155,18 @@ bool Dmac::nobody(Addr at, std::size_t size, bool write) {
     return true;
 }
 
-bool Dmac::get(const Tag& tag, Addr at, std::span<std::uint8_t> data) {
-    if (bus_.read_block(at, data))
+Via Dmac::via(std::uint32_t set) { return set ? Via::Caches : Via::Memory; }
+
+bool Dmac::source(const Tag& tag, std::span<std::uint8_t> data) {
+    return get(tag, tag.src, data, via(tag.command & kSourceCached));
+}
+
+bool Dmac::kept(const Tag& tag, std::span<std::uint8_t> data) {
+    return get(tag, tag.iv, data, via(tag.command & kKeptCached));
+}
+
+bool Dmac::get(const Tag& tag, Addr at, std::span<std::uint8_t> data, Via via) {
+    if (bus_.read_block(at, data, via))
         return true;
     if (!nobody(at, data.size(), false))
         stop(tag, "its source is not all memory");
@@ -176,7 +189,7 @@ bool Dmac::carry_out(Channel& channel, const Tag& tag) {
         return stop(tag, "addresses that wrap are not modelled"), false;
     Bytes data(tag.length);
     if (what == 0x00) {
-        if (!get(tag, tag.src, data))
+        if (!source(tag, data))
             return false;
     } else if (what == 0x0C) {
         for (std::size_t i = 0; i < data.size(); i++)
@@ -186,7 +199,7 @@ bool Dmac::carry_out(Channel& channel, const Tag& tag) {
     } else {
         return stop(tag, "only a copy, a fill, random numbers, AES, DES, SHA and AES-CMAC are modelled"), false;
     }
-    return put(tag, tag.dst, data) && done(channel, tag);
+    return target(tag, data) && done(channel, tag);
 }
 
 bool Dmac::fifo(const Tag& tag) {
@@ -194,7 +207,7 @@ bool Dmac::fifo(const Tag& tag) {
     if (tag.block != kFifoBlock << 16 || !length || length % kFifoBlock)
         return stop(tag, "only whole blocks of 64 bytes go to a device's FIFO"), false;
     Bytes data(length);
-    if (!get(tag, tag.src, data))
+    if (!source(tag, data))
         return false;
     if (!on_fifo_write || !on_fifo_write(tag.dst, data))
         return stop(tag, "no device's FIFO is at its target"), false;
@@ -208,11 +221,15 @@ bool Dmac::from_fifo(const Tag& tag) {
     const std::optional<Bytes> data = on_fifo_read ? on_fifo_read(tag.src, length) : std::nullopt;
     if (!data)
         return stop(tag, "no device's FIFO has something at its source"), false;
-    return put(tag, tag.dst, *data);
+    return target(tag, *data);
 }
 
-bool Dmac::put(const Tag& tag, Addr at, ByteSpan data) {
-    if (bus_.write_block(at, data))
+bool Dmac::target(const Tag& tag, ByteSpan data) { return put(tag, tag.dst, data, via(tag.command & kTargetCached)); }
+
+bool Dmac::keep(const Tag& tag, ByteSpan data) { return put(tag, tag.iv, data, via(tag.command & kKeepCached)); }
+
+bool Dmac::put(const Tag& tag, Addr at, ByteSpan data, Via via) {
+    if (bus_.write_block(at, data, via))
         return true;
     if (!nobody(at, data.size(), true))
         stop(tag, "its target is not all memory");
@@ -243,7 +260,7 @@ bool Dmac::cipher(const Channel& channel, const Tag& tag) {
         return stop(tag, "a cipher of something that is not whole blocks"), false;
     Bytes data(tag.length);
     Bytes chain(how == kAlone ? 0 : block);
-    if (!get(tag, tag.src, data) || (!chain.empty() && !get(tag, tag.iv, chain)))
+    if (!source(tag, data) || (!chain.empty() && !kept(tag, chain)))
         return false;
     if (how == kCounter) {
         // The lowest byte is the first in memory: the drivers turn their counters round.
@@ -253,7 +270,7 @@ bool Dmac::cipher(const Channel& channel, const Tag& tag) {
         for (std::size_t n = block; n-- > 0; more >>= 8)
             chain[n] = static_cast<std::uint8_t>(more += chain[n]);
         std::ranges::reverse(chain);
-        return put(tag, tag.dst, out) && put(tag, tag.iv, chain);
+        return target(tag, out) && keep(tag, chain);
     }
     Bytes out;
     if (des) {
@@ -264,7 +281,7 @@ bool Dmac::cipher(const Channel& channel, const Tag& tag) {
         out = encrypt ? aes_cbc_encrypt(with, chain, data) : aes_cbc_decrypt(with, chain, data);
     }
     // What the next piece is chained to
-    return put(tag, tag.dst, out) && (chain.empty() || put(tag, tag.iv, ByteSpan(encrypt ? out : data).last(block)));
+    return target(tag, out) && (chain.empty() || keep(tag, ByteSpan(encrypt ? out : data).last(block)));
 }
 
 // Between two pieces the last block of the chain is in memory.
@@ -279,11 +296,11 @@ bool Dmac::cmac(const Channel& channel, const Tag& tag) {
         return stop(tag, "a hash of nothing, or a piece that is not whole blocks"), false;
     Bytes data(length);
     Bytes chain(16);
-    if (!get(tag, tag.src, data) || ((piece == kMiddle || piece == kLast) && !get(tag, tag.iv, chain)))
+    if (!source(tag, data) || ((piece == kMiddle || piece == kLast) && !kept(tag, chain)))
         return false;
     if (!goes_on)
-        return put(tag, tag.dst, aes_cmac_end(with, chain, data));
-    return put(tag, tag.iv, ByteSpan(aes_cbc_encrypt(with, chain, data)).last(16));
+        return target(tag, aes_cmac_end(with, chain, data));
+    return keep(tag, ByteSpan(aes_cbc_encrypt(with, chain, data)).last(16));
 }
 
 // Between two pieces the state of the hash is in memory: eight words and the length.
@@ -304,19 +321,19 @@ bool Dmac::hash(const Channel& channel, const Tag& tag) {
     if (hmac && with.empty())
         return stop(tag, "a key slot that was never filled"), false;
     Bytes data(length);
-    Bytes kept(40);
-    if (!get(tag, tag.src, data) || (piece && !get(tag, tag.iv, kept)))
+    Bytes before(40);
+    if (!source(tag, data) || (piece && !kept(tag, before)))
         return false;
     HashState state = hmac ? hmac_begin(kind, with) : hash_begin(kind);
     if (piece == kMiddle || piece == kLast) {
-        state = hash_from(kept);
+        state = hash_from(before);
         if (state.bytes % 64)
             return stop(tag, "a hash goes on from the middle of a block"), false;
     }
     if (!goes_on)
-        return put(tag, tag.dst, hmac ? hmac_end(kind, state, with, data) : hash_end(kind, state, data));
+        return target(tag, hmac ? hmac_end(kind, state, with, data) : hash_end(kind, state, data));
     hash_blocks(kind, state, data);
-    return put(tag, tag.iv, hash_kept(state));
+    return keep(tag, hash_kept(state));
 }
 
 bool Dmac::done(Channel& channel, const Tag& tag) {
@@ -348,7 +365,7 @@ bool Dmac::move(Channel& channel, std::uint32_t until) {
     if (from) {
         frames = sound->take(*from, at, count);
     } else {
-        if (!bus_.read_block(tag.src + done, data))
+        if (!bus_.read_block(tag.src + done, data, via(tag.command & kSourceCached)))
             return stop(tag, "its source is not all memory"), false;
         for (std::size_t n = 0; n < 2 * std::size_t{count}; n++)
             frames[n / 2][n % 2] = static_cast<std::int16_t>(data[2 * n] | data[2 * n + 1] << 8);
@@ -360,7 +377,7 @@ bool Dmac::move(Channel& channel, std::uint32_t until) {
             data[2 * n] = static_cast<std::uint8_t>(frames[n / 2][n % 2]);
             data[2 * n + 1] = static_cast<std::uint8_t>(frames[n / 2][n % 2] >> 8);
         }
-        if (!bus_.write_block(tag.dst + done, data))
+        if (!bus_.write_block(tag.dst + done, data, via(tag.command & kTargetCached)))
             return stop(tag, "its target is not all memory"), false;
     }
     channel.moved = until;
@@ -436,8 +453,9 @@ void Dmac::start(Channel& channel, const Tag& tag) {
 // The tag behind the present one, which may have been added while that one was going on
 std::uint32_t Dmac::next(const Channel& channel) const {
     std::uint8_t word[4];
-    return bus_.read_block((channel.current & ~std::uint32_t{0x1F}) + 0x1C, word) ? rd32(ByteSpan(word, sizeof word), 0)
-                                                                                  : kEnd;
+    return bus_.read_block((channel.current & ~std::uint32_t{0x1F}) + 0x1C, word, via(channel.coherency & kTagsCached))
+               ? rd32(ByteSpan(word, sizeof word), 0)
+               : kEnd;
 }
 
 void Dmac::begin(Channel& channel, const Tag& tag, Picoseconds at, bool chained) {
@@ -459,7 +477,8 @@ void Dmac::chain(Channel& channel, std::uint32_t first, std::optional<Picosecond
     for (std::uint32_t at = first; at != kEnd; tags++) {
         std::uint8_t raw[0x20];
         Tag tag;
-        const bool read = tags < kLongestChain && bus_.read_block(at & ~std::uint32_t{0x1F}, raw);
+        const bool read = tags < kLongestChain &&
+                          bus_.read_block(at & ~std::uint32_t{0x1F}, raw, via(channel.coherency & kTagsCached));
         if (!read && tags < kLongestChain && nobody(at & ~std::uint32_t{0x1F}, sizeof raw, false)) {
             channel.current = at;
             fail(channel, tag, kTagError);

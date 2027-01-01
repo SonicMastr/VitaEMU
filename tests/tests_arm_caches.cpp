@@ -805,6 +805,7 @@ TEST(arm_caches_controller) {
     std::uint64_t reads = 5;
     Pl310 l2;
     l2.on_control = [&](bool on) { told += on ? "on " : "off "; };
+    l2.on_clean_ways = [&](std::uint32_t ways) { told += "clean ways " + std::to_string(ways) + " "; };
     l2.on_drop_ways = [&](std::uint32_t ways) { told += "ways " + std::to_string(ways) + " "; };
     l2.on_drop_line = [&](std::uint32_t line) { told += "line " + std::to_string(line) + " "; };
     l2.on_clean_line = [&](std::uint32_t line) { told += "clean " + std::to_string(line) + " "; };
@@ -814,7 +815,8 @@ TEST(arm_caches_controller) {
     l2.write(0x770, 4, 0x40);
     l2.write(0x7B0, 4, 0x60);
     l2.write(0x7FC, 4, 3);
-    CHECK(told == "ways 65535 on line 64 clean 96 ways 3 ");
+    l2.write(0x7F0, 4, 0x80);
+    CHECK(told == "ways 65535 on line 64 clean 96 clean ways 3 ways 3 clean 128 line 128 ");
     l2.write(0x208, 4, 3 << 2);
     l2.write(0x200, 4, 3);
     reads += 7;

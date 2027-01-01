@@ -531,6 +531,7 @@ struct ArmCore::Impl {
         touch.slack = way ? t->hint : (t->hint & kSlackMask) * kSlackUnit;
         touch.blocks = !way && t->hint & kBlocks;
         touch.at = s.time(t->left);
+        touch.pc = t->pc;
         if (s.preload.works())
             s.preload.settle(touch.at);
         const unsigned waited = s.caches->touch(s.index, touch);
@@ -593,7 +594,8 @@ struct ArmCore::Impl {
                        caches->seen(index, ArmCaches::Access::Fetch)},
                       &on_touch,
                       &on_branch,
-                      this};
+                      this,
+                      caches->checked()};
         }
         must(uc_vita_set_memory(get(), caches ? &memory : nullptr), "caches");
     }
@@ -1029,7 +1031,7 @@ struct ArmCore::Impl {
             must(uc_vita_set_cost(get(), &on_cost, shared.get()), "costs");
         }
 
-        if (shared->caches != caches)
+        if (shared->caches != caches || (caches && caches->checked() != memory.pc))
             have_caches();
         if (shared->watch != shared->watch_in_code) {
             shared->watch_in_code = shared->watch;

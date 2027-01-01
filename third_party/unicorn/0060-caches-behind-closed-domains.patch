@@ -1,0 +1,66 @@
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index 2ba05c70..51e25c82 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -11381,6 +11381,26 @@ static ARMCacheAttrs combine_cacheattrs(ARMCacheAttrs s1, ARMCacheAttrs s2)
+ }
+ 
+ 
++/* VitaEMU: where an address is for the operations on the caches, which ask neither for its domain nor for
++ * permission. False: nowhere. What the memory is, is in vita.memory then. */
++bool vita_place_of(CPUARMState *env, uint32_t address, ARMMMUIdx mmu_idx, uint32_t *physical)
++{
++    uint64_t *const dacr = regime_el(env, mmu_idx) == 1 ? &env->cp15.dacr_ns : &env->cp15.dacr_s;
++    const uint64_t before = *dacr;
++    hwaddr place = 0;
++    MemTxAttrs attrs = {0};
++    ARMMMUFaultInfo fi = {0};
++    target_ulong page_size;
++    int prot;
++    bool fault;
++
++    *dacr = UINT32_MAX; /* a manager of all domains is not checked */
++    fault = get_phys_addr(env, address, MMU_DATA_LOAD, mmu_idx, &place, &attrs, &prot, &page_size, &fi, NULL);
++    *dacr = before;
++    *physical = (uint32_t)place;
++    return !fault;
++}
++
+ /* get_phys_addr - get the physical address for this virtual address
+  *
+  * Find the physical address corresponding to the given virtual address,
+diff --git a/qemu/target/arm/internals.h b/qemu/target/arm/internals.h
+index a47b3989..f7a0dd0d 100644
+--- a/qemu/target/arm/internals.h
++++ b/qemu/target/arm/internals.h
+@@ -1232,6 +1232,8 @@ bool get_phys_addr(CPUARMState *env, target_ulong address,
+                    target_ulong *page_size,
+                    ARMMMUFaultInfo *fi, ARMCacheAttrs *cacheattrs);
+ 
++bool vita_place_of(CPUARMState *env, uint32_t address, ARMMMUIdx mmu_idx, uint32_t *physical);
++
+ void arm_log_exception(int idx);
+ 
+ /* VitaEMU: the second number that helper_vita_touch() and helper_vita_fetch() get */
+diff --git a/qemu/target/arm/op_helper.c b/qemu/target/arm/op_helper.c
+index 7fa43a10..8cf71bbb 100644
+--- a/qemu/target/arm/op_helper.c
++++ b/qemu/target/arm/op_helper.c
+@@ -351,10 +351,15 @@ static void vita_tell(CPUARMState *env, uint32_t address, uint32_t info, uc_vita
+         const MMUAccessType access = what == UC_VITA_TOUCH_FETCH ? MMU_INST_FETCH :
+                                      what == UC_VITA_TOUCH_STORE ? MMU_DATA_STORE : MMU_DATA_LOAD;
+ 
+-        if (!tlb_vaddr_to_paddr(env, address, access, mmu_idx, &touched.physical)) {
++        const bool maintains = what >= UC_VITA_TOUCH_CLEAN && what <= UC_VITA_TOUCH_CLEAN_DROP;
++
++        if (tlb_vaddr_to_paddr(env, address, access, mmu_idx, &touched.physical)) {
++            touched.memory = vita_memory_of(env, address, mmu_idx);
++        } else if (maintains && vita_place_of(env, address, core_to_arm_mmu_idx(env, mmu_idx), &touched.physical)) {
++            touched.memory = cs->vita.memory;
++        } else {
+             return; /* the access itself takes the exception */
+         }
+-        touched.memory = vita_memory_of(env, address, mmu_idx);
+     }
+     touched.space = env->cp15.contextidr_el[arm_is_secure(env) && !arm_el_is_aa64(env, 3) ? 3 : 1] & 0xff;
+     touched.hint = info >> VITA_TOUCH_HINT_SHIFT;

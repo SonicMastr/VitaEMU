@@ -26,6 +26,11 @@ constexpr std::uint32_t kVideoFrom = 0x2000'0000 / ArmCaches::kLine, kVideoTo = 
 
 constexpr bool video(std::uint32_t line) { return line >= kVideoFrom && line < kVideoTo; }
 
+// The bytes of a line from this address on, by a bit for each
+constexpr std::uint32_t bytes_of(Addr at, std::size_t size) {
+    return static_cast<std::uint32_t>((std::uint64_t{1} << size) - 1) << at % ArmCaches::kLine;
+}
+
 std::uint32_t turn(std::uint32_t x) {  // xorshift
     x ^= x << 13;
     x ^= x >> 17;
@@ -79,6 +84,10 @@ void ArmCaches::reach(std::uint64_t now) {
 
 void ArmCaches::reset(unsigned core) {
     Core& c = cores_[core];
+    for (Cache* const cache : {&c.data, &c.code}) {
+        for (Line& l : *cache)
+            gone(std::exchange(l, Line()).line);
+    }
     const Counts counts = c.counts;
     // The host has the addresses of `seen`.
     std::array<std::vector<std::uint32_t>, 3> seen = std::move(c.seen);
@@ -95,6 +104,8 @@ void ArmCaches::reset(unsigned core) {
 }
 
 void ArmCaches::reset() {
+    if (check_)
+        check_->forget();
     for (unsigned n = 0; n < kCores; n++)
         reset(n);
     shared_.assign(std::size_t{kSharedWays} * kSharedSets, SharedLine());
@@ -111,24 +122,47 @@ ArmCaches::Line* ArmCaches::find(Cache& cache, std::uint32_t line) {
     return nullptr;
 }
 
+// The core does not find the line with this tag by itself any longer.
+void ArmCaches::no_longer(std::uint32_t& seen, std::uint32_t& tag) {
+    if (tag && (seen & ~kWatched) == tag)
+        seen = 0;
+    tag = 0;
+}
+
 void ArmCaches::forget(Core& core, Line& line, bool code) {
-    for (unsigned n = 0; n < (code ? 1u : 2u); n++) {
-        std::uint32_t& seen = core.seen[code ? 2 : n][line.place[n]];
-        if (line.tag[n] && seen == line.tag[n])
-            seen = 0;
-        line.tag[n] = 0;
-    }
+    for (unsigned n = 0; n < (code ? 1u : 2u); n++)
+        no_longer(core.seen[code ? 2 : n][line.place[n]], line.tag[n]);
 }
 
 // From now on the core finds the line there by itself: at one address of those it may have.
-void ArmCaches::note(Core& core, Line& line, const Touch& t, unsigned which) {
+void ArmCaches::note(unsigned n, Line& line, const Touch& t, unsigned which) {
+    std::vector<std::uint32_t>& seen = cores_[n].seen[which];
     std::uint32_t& tag = line.tag[which & 1];
     std::uint32_t& place = line.place[which & 1];
-    if (tag && core.seen[which][place] == tag)
-        core.seen[which][place] = 0;
+    no_longer(seen[place], tag);
     tag = t.tag;
     place = t.address / kLine % kSeen;
-    core.seen[which][place] = tag;
+    seen[place] = watches(n, line.line, which) ? tag | kWatched : tag;
+}
+
+bool ArmCaches::watches(unsigned n, std::uint32_t line, unsigned which) const {
+    return check_ && (which == 2 ? check_->watches_code(n, line) : check_->watches_data(line));
+}
+
+// Whoever has the line is to tell of each access to it, as data and code or as code alone.
+void ArmCaches::watch(std::uint32_t line, bool data) {
+    const auto watched = [](std::uint32_t& seen, std::uint32_t tag) {
+        if (tag && seen == tag)
+            seen |= kWatched;
+    };
+    for (Core& core : cores_) {
+        if (const Line* const l = data ? find(core.data, line) : nullptr) {
+            for (unsigned n = 0; n < 2; n++)
+                watched(core.seen[n][l->place[n]], l->tag[n]);
+        }
+        if (const Line* const l = find(core.code, line))
+            watched(core.seen[2][l->place[0]], l->tag[0]);
+    }
 }
 
 ArmCaches::Line& ArmCaches::make_room(unsigned n, Cache& cache, std::uint32_t line, bool code, std::uint64_t at) {
@@ -139,14 +173,12 @@ ArmCaches::Line& ArmCaches::make_room(unsigned n, Cache& cache, std::uint32_t li
         core.random = turn(core.random);
         goes = set + core.random % kWays;
         forget(core, *goes, code);
-        if (goes->state == State::Modified && !code) {
+        if (written(goes->state) && !code) {
             core.counts.evictions++;
-            bool dirty = false;
-            in_shared(goes->line, true, false, dirty);
-            wrote(core, goes->line, dirty || !shared_on_ ? write_back_ : 0, at);
+            wrote(core, goes->line, goes_back(goes->line, goes->outer) ? write_back_ : 0, at);
         }
     }
-    *goes = Line();
+    gone(std::exchange(*goes, Line()).line);
     goes->line = line;
     return *goes;
 }
@@ -155,6 +187,34 @@ ArmCaches::SharedLine* ArmCaches::find_shared(std::uint32_t line) {
     SharedLine* const set = &shared_[line % kSharedSets * kSharedWays];
     SharedLine* const l = std::find_if(set, set + kSharedWays, [&](const SharedLine& s) { return s.line == line; });
     return l == set + kSharedWays ? nullptr : l;
+}
+
+// A line goes from a first cache to the level 2 cache or, if there is none for it, to the memory: whether something
+// goes there.
+bool ArmCaches::goes_back(std::uint32_t line, bool outer) {
+    bool threw_out_dirty = false;
+    const bool shared = outer && shared_on_;
+    if (shared)
+        in_shared(line, true, false, threw_out_dirty);
+    if (check_)
+        check_->data_back(line, shared);
+    return threw_out_dirty || !shared;
+}
+
+ArmCacheCheck::Where ArmCaches::where(std::uint32_t line) {
+    ArmCacheCheck::Where where;
+    where.shared = shared_on_ && find_shared(line);
+    for (unsigned n = 0; n < kCores; n++) {
+        where.data |= find(cores_[n].data, line) != nullptr;
+        where.code[n] = find(cores_[n].code, line) != nullptr;
+    }
+    return where;
+}
+
+// A cache no longer has the line.
+void ArmCaches::gone(std::uint32_t line) {
+    if (check_ && check_->knows(line))
+        check_->dropped(line, where(line));
 }
 
 // Looks for the line in the level 2 cache, which has it afterwards in any case.
@@ -181,9 +241,13 @@ bool ArmCaches::in_shared(std::uint32_t line, bool write, bool fetch, bool& thre
             l = set + shared_random_ % kSharedWays;
             shared_counts_.evictions++;
             threw_out_dirty = l->dirty;
+            if (check_ && l->dirty)
+                check_->shared_back(l->line);
         }
         shared_counts_.allocated++;
-        *l = SharedLine{line, false};
+        gone(std::exchange(*l, SharedLine{line, false}).line);
+        if (check_)
+            check_->to_shared(line);
     }
     l->dirty |= write;
     return there;
@@ -232,17 +296,28 @@ std::uint64_t ArmCaches::fill(unsigned n, std::uint32_t line, bool own, bool fet
                 forget(has, *l, false);
                 *l = Line();
             } else {
-                if (l->tag[1] && has.seen[1][l->place[1]] == l->tag[1])
-                    has.seen[1][l->place[1]] = 0;
-                l->tag[1] = 0;
-                l->state = State::Shared;
+                no_longer(has.seen[1][l->place[1]], l->tag[1]);
+                l->state = written(l->state) ? State::Owned : State::Shared;
             }
         }
     }
     bool dirty = false;
     core.counts.asked_others += !fetch;
     core.counts.others_had += found;
-    if (found || (outer && in_shared(line, false, fetch, dirty))) {
+    const bool shared = !found && outer && in_shared(line, false, fetch, dirty);
+    if (check_ && fetch) {
+        check_->to_code(n, line, outer && shared_on_);
+    } else if (check_ && !found && !find(core.data, line)) {
+        check_->to_data(line, outer && shared_on_);
+        for (const Core& writes : cores_) {  // what still waits beside a cache is on its way there
+            for (const Store& s : writes.stores) {
+                if (s.line == line)
+                    check_->written(line, s.bytes);
+            }
+        }
+    }
+    const bool here = own && find(core.data, line);  // it only has to become the core's own
+    if (found || shared || here) {
         start = std::max(start, core.shared_free);
         core.shared_free = start + kSharedEach;
         if (core.preloads_until > start && !found) {
@@ -269,17 +344,20 @@ void ArmCaches::send(unsigned n, Store& s, std::uint64_t at) {
                 *l = Line();
             }
         }
-        bool dirty = false;
-        if (s.outer)
-            in_shared(line, true, false, dirty);
-        s.done = wrote(core, line, dirty || !s.outer || !shared_on_ ? write_whole_ : 0, at);
+        if (check_)
+            check_->written(line, s.bytes);
+        s.done = wrote(core, line, goes_back(line, s.outer) ? write_whole_ : 0, at);
+        gone(line);
         return;
     }
     core.counts.data_misses++;
     s.done = fill(n, line, true, false, s.outer, at);
+    if (check_)
+        check_->written(line, s.bytes);
     Line& l = make_room(n, core.data, line, false, at);
     l.ready = s.done;
     l.state = State::Modified;
+    l.outer = s.outer;
 }
 
 unsigned ArmCaches::barrier(unsigned n, const Touch& t) {
@@ -367,14 +445,14 @@ unsigned ArmCaches::load(unsigned n, const Touch& t) {
     std::uint64_t blocked = 0;
     if (l) {
         if (l->ready <= t.at) {
-            note(core, *l, t, 0);
+            note(n, *l, t, 0);
             return 0;
         }
         if (t.what == Access::Load) {  // nothing gets ahead of one whose line is on its way
             const std::uint64_t wait = l->ready - t.at;
             core.stall_from = core.stall_until = 0;
             core.counts.load_waits += wait;
-            note(core, *l, t, 0);
+            note(n, *l, t, 0);
             return static_cast<unsigned>(wait);
         }
     } else {
@@ -391,6 +469,7 @@ unsigned ArmCaches::load(unsigned n, const Touch& t) {
         l = &make_room(n, core.data, line, false, t.at);
         l->ready = ready;
         l->state = alone ? State::Exclusive : State::Shared;
+        l->outer = (t.memory & kOuter) != 0;
     }
     if (t.what == Access::Preload)
         return static_cast<unsigned>(blocked);
@@ -406,22 +485,25 @@ unsigned ArmCaches::load(unsigned n, const Touch& t) {
 unsigned ArmCaches::store(unsigned n, const Touch& t) {
     Core& core = cores_[n];
     const std::uint32_t line = t.physical / kLine;
-    if (Line* const l = find(core.data, line)) {
-        std::uint64_t wait = 0;
-        if (l->state == State::Shared) {  // the others are to drop theirs
-            Store& s =
-                *std::ranges::min_element(core.stores, [](const Store& a, const Store& b) { return a.done < b.done; });
-            wait = s.done > t.at ? s.done - t.at : 0;
-            send(n, s, t.at);
+    Line* l = find(core.data, line);
+    std::uint64_t wait = 0;
+    if (l && (l->state == State::Shared || l->state == State::Owned)) {  // the others are to drop theirs
+        Store& s =
+            *std::ranges::min_element(core.stores, [](const Store& a, const Store& b) { return a.done < b.done; });
+        wait = s.done > t.at ? s.done - t.at : 0;
+        send(n, s, t.at);
+        l = find(core.data, line);  // unless it had to make room for that one
+        if (l)
             s.done = l->ready = fill(n, line, true, false, false, t.at + wait);
-        }
+    }
+    if (l) {
         l->state = State::Modified;
         if (l->ready <= t.at)
-            note(core, *l, t, 1);
+            note(n, *l, t, 1);
         core.counts.store_waits += wait;
         return static_cast<unsigned>(wait);
     }
-    const std::uint32_t bytes = static_cast<std::uint32_t>((std::uint64_t{1} << t.size) - 1) << t.physical % kLine;
+    const std::uint32_t bytes = bytes_of(t.physical, t.size);
     Store* free = nullptr;
     for (Store& s : core.stores) {
         if (s.line == line) {
@@ -432,7 +514,7 @@ unsigned ArmCaches::store(unsigned n, const Touch& t) {
         if (!free || s.done < free->done)
             free = &s;
     }
-    const std::uint64_t wait = free->done > t.at ? free->done - t.at : 0;
+    wait = free->done > t.at ? free->done - t.at : 0;
     *free = {line, bytes, (t.memory & kOuter) != 0, 0};
     core.counts.store_waits += wait;
     return static_cast<unsigned>(wait);
@@ -452,13 +534,13 @@ unsigned ArmCaches::fetch(unsigned n, const Touch& t) {
         if (find(core.code, line + ahead))
             continue;
         core.counts.code_misses++;
-        const std::uint64_t ready = fill(n, line + ahead, false, true, true, t.at);
+        const std::uint64_t ready = fill(n, line + ahead, false, true, t.memory & kOuter, t.at);
         make_room(n, core.code, line + ahead, true, t.at).ready = ready;
     }
     Line* const l = find(core.code, line);  // the lines ahead are in other sets
     const auto wait = static_cast<unsigned>(l->ready > t.at ? l->ready - t.at : 0);
     core.counts.code_waits += wait;
-    note(core, *l, t, 2);
+    note(n, *l, t, 2);
     return wait;
 }
 
@@ -479,7 +561,7 @@ void ArmCaches::ask_again(Core& core, std::uint64_t key, bool code) {
     for (unsigned which = code ? 2 : 0; which < (code ? 3u : 2u); which++) {
         for (std::uint32_t line = 0; line < count; line++) {
             std::uint32_t& seen = core.seen[which][(first + line) % kSeen];
-            if (tagged(seen) >> up == page)
+            if (tagged(seen & ~kWatched) >> up == page)
                 seen = 0;
         }
     }
@@ -540,20 +622,25 @@ void ArmCaches::drop_translations(unsigned n, const Translations& which) {
 void ArmCaches::drop_branches(unsigned n) { std::ranges::fill(cores_[n].targets, std::array<Target, 2>{}); }
 
 void ArmCaches::clean(unsigned n, Line& line) {
-    if (line.state != State::Modified)
+    if (!written(line.state))
         return;
-    bool dirty = false;
-    in_shared(line.line, true, false, dirty);
-    line.state = State::Exclusive;
-    Core& core = cores_[n];
-    if (line.tag[1] && core.seen[1][line.place[1]] == line.tag[1])
-        core.seen[1][line.place[1]] = 0;
-    line.tag[1] = 0;
+    goes_back(line.line, line.outer);
+    line.state = line.state == State::Owned ? State::Shared : State::Exclusive;
+    no_longer(cores_[n].seen[1][line.place[1]], line.tag[1]);
 }
 
 unsigned ArmCaches::touch(unsigned n, const Touch& told) {
     Core& core = cores_[n];
     Touch t = told;
+    if (const auto which = static_cast<unsigned>(t.what); check_ && which < core.seen.size()) {
+        std::uint32_t& seen = core.seen[which][t.address / kLine % kSeen];
+        if (seen == (t.tag | kWatched)) {  // the core would not have asked
+            tell_check(n, t);
+            if (!watches(n, t.physical / kLine, which))
+                seen = t.tag;
+            return 0;
+        }
+    }
     switch (t.what) {
     case Access::Fetch:
     case Access::Load:
@@ -562,42 +649,58 @@ unsigned ArmCaches::touch(unsigned n, const Touch& told) {
         const unsigned found = translate(n, t);
         t.at += found;
         const bool kept = (t.memory & kDataOn) && (t.memory & kNormal) && (t.memory & kInner);
-        if (t.what == Access::Fetch)
-            return found + fetch(n, t);
-        if (!kept)
+        if (t.what == Access::Fetch) {
+            const unsigned waited = fetch(n, t);
+            if (check_)
+                tell_check(n, t);
+            return found + waited;
+        }
+        if (!kept) {
+            if (check_ && t.what != Access::Preload)
+                past_the_caches(t.physical, t.size, t.what == Access::Store, Via::Memory, {{}, n, t.pc});
             return found + (t.what == Access::Preload ? 0 : not_kept(n, t));
-        return found + (t.what == Access::Store ? store(n, t) : load(n, t));
+        }
+        const unsigned waited = t.what == Access::Store ? store(n, t) : load(n, t);
+        if (check_)
+            tell_check(n, t);
+        return found + waited;
     }
     case Access::Barrier: return barrier(n, t);
     case Access::Way: {
         // Bits 31 and 30 are the way, from 5 on the set.
         if (t.address & 0xE)  // of another level
             return 0;
+        for (Store& s : core.stores)
+            send(n, s, t.at);
         Line& l = core.data[t.address / kLine % kSets * kWays + (t.address >> 30)];
         if (l.line == kNone)
             return 0;
-        const bool written = (t.slack & 1) && l.state == State::Modified;
-        if (written)
+        const bool goes = (t.slack & 1) && written(l.state);
+        if (goes)
             clean(n, l);
         if (t.slack & 2) {
             forget(core, l, false);
-            l = Line();
+            gone(std::exchange(l, Line()).line);
         }
-        return written ? kSharedWrite : 0;
+        return goes ? kSharedWrite : 0;
     }
     default: break;
     }
-    // By address: in every core
+    // By address: in every core, and the core's own stores before it are there by then
+    for (Store& s : core.stores) {
+        if (s.line == t.physical / kLine)
+            send(n, s, t.at);
+    }
     unsigned took = 0;
     for (unsigned other = 0; other < kCores; other++) {
         if (Line* const l = find(cores_[other].data, t.physical / kLine)) {
-            if (t.what != Access::Drop && l->state == State::Modified) {
+            if (t.what != Access::Drop && written(l->state)) {
                 clean(other, *l);
                 took = kSharedWrite;
             }
             if (t.what != Access::Clean) {
                 forget(cores_[other], *l, false);
-                *l = Line();
+                gone(std::exchange(*l, Line()).line);
             }
         }
     }
@@ -656,12 +759,13 @@ void ArmCaches::drop_code(unsigned n, std::optional<Addr> line) {
     if (line) {
         if (Line* const l = find(core.code, *line / kLine)) {
             forget(core, *l, true);
-            *l = Line();
+            gone(std::exchange(*l, Line()).line);
         }
         return;
     }
-    core.code.assign(core.code.size(), Line());
-    std::fill(core.seen[2].begin(), core.seen[2].end(), 0);
+    for (Line& l : core.code)
+        gone(std::exchange(l, Line()).line);
+    std::ranges::fill(core.seen[2], 0);
     drop_branches(n);
 }
 
@@ -677,18 +781,69 @@ std::uint64_t ArmCaches::shared(unsigned event) const {
 void ArmCaches::drop_shared(std::uint32_t ways) {
     for (std::size_t n = 0; n < shared_.size(); n++) {
         if (ways >> n % kSharedWays & 1)
-            shared_[n] = SharedLine();
+            gone(std::exchange(shared_[n], SharedLine()).line);
+    }
+}
+
+void ArmCaches::clean_shared(std::uint32_t ways) {
+    for (std::size_t n = 0; n < shared_.size(); n++) {
+        if (ways >> n % kSharedWays & 1)
+            clean_shared_line(shared_[n]);
     }
 }
 
 void ArmCaches::drop_shared_line(Addr physical) {
     if (SharedLine* const l = find_shared(physical / kLine))
-        *l = SharedLine();
+        gone(std::exchange(*l, SharedLine()).line);
 }
 
 void ArmCaches::clean_shared_line(Addr physical) {
     if (SharedLine* const l = find_shared(physical / kLine))
-        l->dirty = false;
+        clean_shared_line(*l);
+}
+
+void ArmCaches::clean_shared_line(SharedLine& line) {
+    if (std::exchange(line.dirty, false) && check_)
+        check_->shared_back(line.line);
+}
+
+void ArmCaches::set_check(ArmCacheCheck* check) {
+    check_ = check;
+    for (Core& core : cores_) {  // from now on it is to hear of each line
+        for (std::vector<std::uint32_t>& seen : core.seen)
+            std::ranges::fill(seen, 0);
+    }
+}
+
+void ArmCaches::tell_check(unsigned n, const Touch& t) {
+    const std::uint32_t line = t.physical / kLine;
+    const std::uint32_t bytes = bytes_of(t.physical, t.size);
+    const ArmCacheCheck::Who who{{}, n, t.pc};
+    if (t.what == Access::Load)
+        check_->load(line, bytes, who);
+    if (t.what == Access::Fetch && (t.memory & kFetchOn) && (t.memory & kInner))
+        check_->run(line, who);
+    if (t.what != Access::Store)
+        return;
+    check_->store(line, bytes, who);
+    watch(line, false);
+}
+
+void ArmCaches::past_the_caches(Addr addr, std::size_t size, bool write, Via via, const ArmCacheCheck::Who& who) {
+    if (!write && via == Via::Caches)
+        return;  // it finds what everyone finds
+    for (std::size_t done = 0; done < size;) {
+        const Addr at = addr + static_cast<Addr>(done);
+        const std::uint32_t line = at / kLine;
+        const std::size_t here = std::min<std::size_t>(size - done, kLine - at % kLine);
+        done += here;
+        if (!write) {
+            check_->load_past(line, bytes_of(at, here), who);
+            continue;
+        }
+        check_->store_past(line, bytes_of(at, here), via, who, where(line));
+        watch(line, true);
+    }
 }
 
 }  // namespace vitaemu

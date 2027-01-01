@@ -561,6 +561,28 @@ TEST(bus_blocks) {
     CHECK(bus.read_block(0x1000, std::span<std::uint8_t>()));
 }
 
+// Who has to know of them is told before the memory changes, and not of those that fail.
+TEST(bus_blocks_observed) {
+    struct Seen : BlockObserver {
+        const Ram* ram = nullptr;
+        std::string told;
+        void on_block(Addr addr, std::size_t size, bool write, Via via, const std::source_location& who) override {
+            CHECK(std::string_view(who.file_name()).ends_with("tests_m3.cpp"));
+            told += std::format("{} {:x} {} {}{} ", write ? "write" : "read", addr, size, ram->bytes()[0],
+                                via == Via::Caches ? " by the caches" : "");
+        }
+    } seen;
+    Bus bus;
+    const auto ram = std::make_shared<Ram>(0x100);
+    seen.ram = ram.get();
+    bus.map_ram(0x1000, ram, 0, 0x100, "ram");
+    bus.set_block_observer(&seen);
+    Bytes bytes(16, 7);
+    CHECK(bus.write_block(0x1000, bytes) && bus.read_block(0x1000, bytes, Via::Caches));
+    CHECK(!bus.read_block(0x10F8, bytes));
+    CHECK(seen.told == "write 1000 16 0 read 1000 16 7 by the caches ");
+}
+
 TEST(scheduler_order) {
     Scheduler s;
     std::string log;

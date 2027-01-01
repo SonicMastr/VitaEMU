@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <memory>
 #include <optional>
+#include <source_location>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -644,6 +647,39 @@ TEST(dmac_copies_and_fills) {
     other.dmac.write(0x0C, 4, 0x04);
     other.dmac.write(0x1C, 4, 1);
     CHECK((other.word(0x1000'0000) | other.word(0x1000'0004)) != 0 && !other.diag.stopped());
+}
+
+// A command says for each of its four places whether it goes through the caches, and the channel for its tags.
+TEST(dmac_through_the_caches) {
+    struct Seen final : BlockObserver {
+        std::string told;
+        void on_block(Addr addr, std::size_t size, bool write, Via via, const std::source_location& /*who*/) override {
+            told +=
+                std::format("{}{:x}+{:x}{} ", write ? "w" : "r", addr & 0xFFFF, size, via == Via::Caches ? "c" : "");
+        }
+    };
+    const auto told = [](std::uint32_t command, std::uint32_t mask) {
+        Dma d(5);
+        d.dmac.keys = std::make_shared<DmaKeyring>();
+        d.tag(0x1000'1000, 0x1000'0100, 0x1000'0200, 16, command, 0xFFFF'FFFF);
+        CHECK(d.bus.write(0x1000'1014, 4, 0x1000'0300));
+        d.dmac.write(0x2C, 4, mask);
+        Seen seen;
+        d.bus.set_block_observer(&seen);
+        d.dmac.takes_time = true;  // it looks for what comes behind the tag when it is done with it
+        d.dmac.write(0x20, 4, 0x1000'1001);
+        while (d.scheduler.events())
+            d.scheduler.advance(d.scheduler.until_next_event());
+        CHECK(!d.diag.stopped());
+        return seen.told;
+    };
+    constexpr std::uint32_t kChainedAes = 0x1089 | 0x100;  // with the key from outside
+    CHECK(told(0, 0) == "r1000+20 r100+10 w200+10 r101c+4 ");
+    CHECK(told(0x0100'0000, 0x07FC'0000) == "r1000+20c r100+10c w200+10 r101c+4c ");
+    CHECK(told(0x0200'0000, 0x0003'FFFF) == "r1000+20 r100+10 w200+10c r101c+4 ");
+    CHECK(told(kChainedAes, 0) == "r1000+20 r100+10 r300+10 w200+10 w300+10 r101c+4 ");
+    CHECK(told(kChainedAes | 0x0400'0000, 0) == "r1000+20 r100+10 r300+10c w200+10 w300+10 r101c+4 ");
+    CHECK(told(kChainedAes | 0x0800'0000, 0) == "r1000+20 r100+10 r300+10 w200+10 w300+10c r101c+4 ");
 }
 
 // With somebody to tell, a transfer from or to where there is no memory ends with an error, and the chain with it.

@@ -54,6 +54,7 @@ Each on this Unicorn in system mode, by the test named:
 | Thumb-2 reached by `blx`: `movw`/`movt`, `ldrd`/`strd`, IT blocks, `cbz` | `arm_thumb2_vfp_neon` |
 | VFP and NEON after CPACR and FPEXC.EN; undefined before | `arm_thumb2_vfp_neon` |
 | The MMU with short descriptors: sections and small pages, TTBCR.N = 2, AFE, domains as clients; translation fault to the guest with DFSR and DFAR; ATS1CPR and PAR; a device reached through a virtual address | `arm_mmu_short_descriptors` |
+| PAR says what the memory is, of sections, small and large pages: how each cache keeps it, whether the cores share it, a device, strongly ordered | `arm_mmu_translation_tells_memory` |
 | A 64 KiB page is one page from end to end, also when SCTLR was written without its fixed bits | `arm_mmu_large_page` |
 | `ldrex`/`strex`/`clrex` | `arm_ldrex_strex` |
 | A misaligned address is a data abort, with nothing done, for the instructions that ask for an aligned one even with SCTLR.A clear: 4 bytes for `ldm`, `stm`, `ldrd`, `strd`, `rfe`, `srs` and the VFP's loads and stores, for NEON's what the instruction names | `arm_aligned_only` |
@@ -104,7 +105,8 @@ the value read back and nothing else happens. Tested by `arm_impdef_registers`.
 
 Branch-predictor and data cache maintenance (`arm_cache_ops_accepted`) is accepted and
 changes nothing that is read: every core and device sees memory directly. With `--arm-caches`
-both are there for how long the cores wait ("The caches", below). Instruction cache and TLB maintenance is
+both are there for how long the cores wait ("The caches", below), and `--cache-check` tells of what would be read on a
+console ("Stale data"). Instruction cache and TLB maintenance is
 real, because the translator keeps both translated code and address translations; see
 "Maintenance" below.
 
@@ -126,7 +128,7 @@ this table, which are the ones the processor defines. Tested by
 | `p15, 0, c7, c1, 6`, `p15, 0, c7, c5, 6` and `7` | BPIALLIS, BPIALL, BPIMVA | Nothing; the first two with `--arm-caches` as said there |
 | `p15, 0, c7, c5, 4` | ISB | Nothing |
 | `p15, 0, c7, c6, 1` and `2` | DCIMVAC, DCISW | Nothing |
-| `p15, 0, c7, c8, 0..7` | ATS1CPR, ATS1CPW, ATS1CUR, ATS1CUW, ATS12NSOPR/PW/UR/UW | The translation, result in PAR (`p15, 0, c7, c4, 0`) |
+| `p15, 0, c7, c8, 0..7` | ATS1CPR, ATS1CPW, ATS1CUR, ATS1CUW, ATS12NSOPR/PW/UR/UW | The translation, result in PAR (`p15, 0, c7, c4, 0`), with what the memory is in bits 1 to 7. The kernel goes by that when it maps a program's buffer for a driver: one that it takes for memory that no cache keeps is neither cleaned nor dropped |
 | `p15, 0, c7, c10, 1` and `2` | DCCMVAC, DCCSW | Nothing |
 | `p15, 0, c7, c10, 4` and `5` | DSB, DMB | Nothing |
 | `p15, 0, c7, c11, 1` | DCCMVAU | Nothing |
@@ -232,7 +234,7 @@ A system call that reads a timer three times takes 887 clocks where one that rea
 With `--arm-caches` nobody has a share. A core waits when the console's would (`ArmCaches`, `src/cpu/arm/arm_caches.cpp`): for a line that
 its first cache does not have, for the tables of a page that it has not used lately, for room for a store, for a barrier, and after a
 branch that it guessed wrongly. Only time is decided there. What is read is what is in the one memory that all see, so a program that
-forgets to clean a cache still works here (`docs/STANDINS.md`, 51).
+forgets to clean a cache still works here (`docs/STANDINS.md`, 51). `--cache-check` says where: [below](#stale-data).
 
 The numbers are from a dev kit: about 220 loops of our own that read, write, copy and jump
 in memory of different sizes and kinds, read with the performance monitor. What the caches take goes with the cores'
@@ -254,7 +256,7 @@ gave 70. (It was taken for faster here as long as the dev kit's clock was believ
 | Addresses | 32 pages at once, for data and for code; 128 behind them, 7 clocks; the tables, 8 more |
 | Branches | a table of 512 for where they go, two for each 16 bytes of code; the last 16 conditional branches choose one of 2048 counters for whether they go; the last 8 calls are remembered for the returns. A wrong guess costs 11 clocks, one whose place was not known 8 |
 | Code | is asked for ahead: three lines along a stretch without a jump, else one |
-| Four cores | a line that another core has comes from there, as fast as from level 2. Who writes to it takes it from the others. The level 2 cache and the memory are one for all: [below](#what-the-other-cores-do) |
+| Four cores | a line that another core has comes from there, as fast as from level 2. Who writes to it takes it from the others. One that has been written to and that others then read stays with its writer, who writes it back when it has to go. The level 2 cache and the memory are one for all: [below](#what-the-other-cores-do) |
 
 An operation on the TLBs takes the entries that it names from them, on the core or on all: of a page, of an address space, or of both.
 What the branch predictor has of where branches go is dropped by BPIALL and BPIALLIS, and as all code is invalidated; that the
@@ -301,6 +303,37 @@ The translated code tells of an access (patch 0031) unless the line is in a smal
 which is why most cost a look at one word. A console's home screen still takes the PC more than twice as long as without. A run
 repeats as any other does, and for a core alone does not depend on how long the turns are. The performance monitor's counters for misses, wrong guesses and
 waits, and those of the level 2 cache's controller, then count. Tested by `arm_caches_*`.
+
+### Stale data
+
+A console's caches have bytes of their own. Here all read the one memory, so a program works that would read old
+bytes on a console because it forgot to clean or to drop a cache. `--cache-check`, which puts on `--arm-caches`, finds such
+places: `ArmCaches` says where each line goes, and `ArmCacheCheck` (`src/cpu/arm/arm_cache_check.cpp`) keeps what the first caches, the level 2
+cache and the memory of a console would have wherever that is not what all see here. It reports a read that would give something else there:
+
+| Report | What was forgotten |
+|---|---|
+| "reads ... from the memory, but what ... wrote there is still in the caches" | to clean before a device, or a core that does not go through the caches, reads |
+| "reads ... from its caches, from before ... wrote there" | to drop before reading what a device has written |
+| "runs the code at ... from before ... wrote there" | to clean, or to invalidate the instruction cache |
+| "reads ..., where what ... wrote was dropped before it was cleaned" | that the line had something else in it, too |
+| "went back to the memory over what ... wrote there" | to clean or to drop before a device writes |
+
+Each pair of a reader and a writer is told of once, with the instruction or the device of both, and at the end how often there was
+something. It only looks: what the console does, and when, is the same as with `--arm-caches` alone. The DMA controllers go through the caches
+where a command's or a channel's coherent bits say so. Not looked at: what the GPU draws with, what the processors for sound and films and the
+security processor's program load by themselves, the picture on the display, the MMU's reads of its tables, and one memory at two addresses of the bus.
+
+The firmware itself is clean: a start to the home screen, a film and the home screens of both shop consoles give no report.
+That took three corrections of the machine, each of which the check had shown:
+
+- PAR did not say what the memory is. The kernel took the buffer of every program that reads or writes a file for memory that no cache keeps,
+  and left the caches alone.
+- The kernel cleans and drops a program's new memory while the domains of programs are closed to it (DACR `0x15450000`). Operations on the
+  data cache by address do not ask for the domain, or the console would stop there; here they were lost.
+- Memory that is for the first cache alone does not go to the level 2 cache as it leaves it.
+
+Tested by `arm_cache_check_*`.
 
 ### Waits that are learnt
 
@@ -391,6 +424,9 @@ address it ran the code at, or the guest's instruction cache maintenance.
 | ICIMVAU | `c7, c5, 1` | the line's code dropped | yes, the line |
 | TLBIALLIS, TLBIMVAIS, TLBIASIDIS, TLBIMVAAIS | `c8, c3, 0`..`3` | translations dropped (one page's, or all) | yes: they drop all of theirs |
 | The TLB operations for one core | `c8, c5`..`c7` | translations dropped | no |
+
+The operations on the data cache by address (`c7, c6, 1`, `c7, c10, 1`, `c7, c14, 1`) work at an address whose domain or
+permissions keep the core from reading it. At one without a translation they do nothing (hardware gives an abort).
 
 The line of ICIMVAU is a physical address, found with the guest's page tables when the
 instruction runs. If there is no translation, all code goes and the guest takes no

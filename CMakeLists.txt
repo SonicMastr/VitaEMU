@@ -309,6 +309,7 @@ target_link_libraries(vitaemu_h264 PUBLIC vitaemu_common PRIVATE vitaemu_ernie)
 
 # The only code that includes <unicorn/unicorn.h>.
 add_library(vitaemu_arm STATIC
+    src/cpu/arm/arm_cache_check.cpp
     src/cpu/arm/arm_caches.cpp
     src/cpu/arm/arm_core.cpp
     src/cpu/arm/arm_cost.cpp
@@ -628,6 +629,7 @@ add_executable(vitaemu_tests
     tests/tests_allegrex_clock.cpp
     tests/tests_allegrex_runs.cpp
     tests/tests_arm.cpp
+    tests/tests_arm_cache_check.cpp
     tests/tests_arm_caches.cpp
     tests/tests_avcenc.cpp
     tests/tests_board.cpp

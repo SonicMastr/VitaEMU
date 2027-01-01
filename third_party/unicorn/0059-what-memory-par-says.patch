@@ -1,0 +1,76 @@
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index e04c40ec..1514ef05 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1452,6 +1452,7 @@ typedef enum uc_vita_forget {
+ #define UC_VITA_MEMORY_FETCH_ON 0x100 /* the instruction cache is on */
+ #define UC_VITA_MEMORY_WALKED 0x200  /* the MMU is on: the address went through the tables */
+ #define UC_VITA_MEMORY_PAGE_SHIFT 10 /* 0: 4 KiB, 1: 64 KiB, 2: 1 MiB, 3: 16 MiB */
++#define UC_VITA_MEMORY_DEVICE 0x1000 /* and not strongly ordered */
+ 
+ typedef struct uc_vita_touched {
+     uint32_t address;
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index 8e4de388..2ba05c70 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -3188,6 +3188,18 @@ static CPAccessResult ats_access(CPUARMState *env, const ARMCPRegInfo *ri,
+     return CP_ACCESS_OK;
+ }
+ 
++/* VitaEMU: what the 32-bit PAR says of memory that is UC_VITA_MEMORY_... */
++static uint32_t vita_par_attributes(uint32_t memory)
++{
++    static const uint8_t inner[] = { 0, 5, 6, 7 }; /* the outer ones are the same in both */
++    const uint32_t shared = memory & UC_VITA_MEMORY_SHARED ? 1 << 7 : 0;
++
++    if (memory & UC_VITA_MEMORY_NORMAL) {
++        return shared | inner[memory & UC_VITA_MEMORY_INNER] << 4 | (memory & UC_VITA_MEMORY_OUTER);
++    }
++    return shared | (memory & UC_VITA_MEMORY_DEVICE ? 3 : 1) << 4;
++}
++
+ static uint64_t do_ats_write(CPUARMState *env, uint64_t value,
+                              MMUAccessType access_type, ARMMMUIdx mmu_idx)
+ {
+@@ -3329,7 +3341,6 @@ static uint64_t do_ats_write(CPUARMState *env, uint64_t value,
+          * Convert it to a 32-bit PAR.
+          */
+         if (!ret) {
+-            /* We do not set any attribute bits in the PAR */
+             if (page_size == (1 << 24)
+                 && arm_feature(env, ARM_FEATURE_V7)) {
+                 par64 = (phys_addr & 0xff000000) | (1 << 1);
+@@ -3339,6 +3350,7 @@ static uint64_t do_ats_write(CPUARMState *env, uint64_t value,
+             if (!attrs.secure) {
+                 par64 |= (1 << 9); /* NS */
+             }
++            par64 |= vita_par_attributes(env_cpu(env)->vita.memory);
+         } else {
+             uint32_t fsr = arm_fi_to_sfsc(&fi);
+ 
+@@ -9907,7 +9919,7 @@ static uint32_t vita_attributes(CPUARMState *env, ARMMMUIdx mmu_idx, bool walked
+         const uint32_t nmrr = (uint32_t)(secure ? env->cp15.mair1_s : env->cp15.mair1_ns);
+ 
+         if (((prrr >> 2 * n) & 3) != 2) {
+-            return all;
++            return all | (((prrr >> 2 * n) & 3) == 1 ? UC_VITA_MEMORY_DEVICE : 0);
+         }
+         inner = (nmrr >> 2 * n) & 3;
+         outer = (nmrr >> (2 * n + 16)) & 3;
+@@ -9915,13 +9927,13 @@ static uint32_t vita_attributes(CPUARMState *env, ARMMMUIdx mmu_idx, bool walked
+         inner = cb;
+         outer = tex & 3;
+     } else if (tex == 0 && cb < 2) {
+-        return all;
++        return all | (cb == 1 ? UC_VITA_MEMORY_DEVICE : 0);
+     } else if (tex == 0) {
+         inner = outer = cb == 2 ? 2 : 3;
+     } else if (tex == 1 && (cb == 0 || cb == 3)) {
+         inner = outer = cb == 3 ? 1 : 0;
+     } else {
+-        return all; /* a device, or kept for later */
++        return all | (tex == 2 && cb == 0 ? UC_VITA_MEMORY_DEVICE : 0); /* or kept for later */
+     }
+     return all | UC_VITA_MEMORY_NORMAL | inner | outer << 2;
+ }

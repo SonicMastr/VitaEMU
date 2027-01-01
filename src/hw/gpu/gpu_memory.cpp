@@ -15,8 +15,8 @@ std::uint32_t little(const std::uint8_t* b) {
 }  // namespace
 
 Addr GpuMemory::entry(Addr at, std::uint32_t of) const {
-    std::uint8_t bytes[4];
-    if (!bus_.read_block(at, bytes))
+    const std::uint8_t* const bytes = bus_.ram(at, 4);  // the drawing threads look here too: nobody is told
+    if (!bytes)
         throw GpuFault(std::format("its page tables are not in memory: 0x{:08x}", at), directory_, of, true);
     return little(bytes);
 }

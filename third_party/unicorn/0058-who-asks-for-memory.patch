@@ -1,0 +1,68 @@
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index 9ce83d8c..e04c40ec 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1463,6 +1463,7 @@ typedef struct uc_vita_touched {
+     uint32_t hint;   /* UC_VITA_COST_HINT_SHIFT */
+     uint32_t tag;    /* what stands for the line in seen */
+     int64_t left;    /* of the run's cost, before the instruction */
++    uint32_t pc;     /* of the instruction, if it is asked for (uc_vita_memory_t); else 0 */
+ } uc_vita_touched_t;
+ 
+ #define UC_VITA_SEEN 1024 /* a power of 2 */
+@@ -1479,6 +1480,7 @@ typedef struct uc_vita_memory {
+     /* A block at `to` runs after the branch at `from`; bit 0 of `from`: Thumb; `next`: what is behind it */
+     uint32_t (*branch)(uc_vita_branch what, uint32_t from, uint32_t next, uint32_t to, void *user_data);
+     void *user_data;
++    bool pc; /* touch() is to know which instruction it is, which takes a while to find */
+ } uc_vita_memory_t;
+ 
+ /*
+diff --git a/qemu/target/arm/op_helper.c b/qemu/target/arm/op_helper.c
+index 41b289c1..7fa43a10 100644
+--- a/qemu/target/arm/op_helper.c
++++ b/qemu/target/arm/op_helper.c
+@@ -334,7 +334,8 @@ static inline uint32_t vita_seen_tag(uint32_t address, uint32_t info)
+     return ((address >> 5 << 4) | ((info >> VITA_TOUCH_INDEX_SHIFT) & 0xf)) + 1;
+ }
+ 
+-static void vita_tell(CPUARMState *env, uint32_t address, uint32_t info, uc_vita_touch what, uint32_t size)
++static void vita_tell(CPUARMState *env, uint32_t address, uint32_t info, uc_vita_touch what, uint32_t size,
++                      uintptr_t ra)
+ {
+     CPUState *cs = env_cpu(env);
+     const uc_vita_memory_t *memory = cs->vita_memory;
+@@ -362,6 +363,7 @@ static void vita_tell(CPUARMState *env, uint32_t address, uint32_t info, uc_vita
+     }
+     touched.tag = vita_seen_tag(address, info);
+     touched.left = vita_left_at(cs, info);
++    touched.pc = memory->pc ? vita_pc_of(cs, ra) : 0;
+     vita_waited(cs, memory->touch(&touched, memory->user_data));
+ }
+ 
+@@ -376,14 +378,14 @@ void HELPER(vita_touch)(CPUARMState *env, uint32_t address, uint32_t info)
+     }
+     if (what > UC_VITA_TOUCH_STORE ||
+         memory->seen[what][(address >> 5) % UC_VITA_SEEN] != vita_seen_tag(address, info)) {
+-        vita_tell(env, address, info, what, MIN(size, 32 - (address & 31)));
++        vita_tell(env, address, info, what, MIN(size, 32 - (address & 31)), GETPC());
+     }
+     if (unlikely((address & 31) + size > 32) && what <= UC_VITA_TOUCH_STORE) {
+         const uint32_t behind = (address & 31) + size - 32;
+ 
+         address = (address | 31) + 1;
+         if (memory->seen[what][(address >> 5) % UC_VITA_SEEN] != vita_seen_tag(address, info)) {
+-            vita_tell(env, address, info, what, behind);
++            vita_tell(env, address, info, what, behind, GETPC());
+         }
+     }
+ }
+@@ -403,7 +405,7 @@ void HELPER(vita_fetch)(CPUARMState *env, uint32_t address, uint32_t info)
+         vita_waited(cs, memory->branch(what, cs->vita.from, cs->vita.from_next, address, memory->user_data));
+     }
+     if (memory->seen[2][(address >> 5) % UC_VITA_SEEN] != vita_seen_tag(address, info)) {
+-        vita_tell(env, address, info, UC_VITA_TOUCH_FETCH, 0);
++        vita_tell(env, address, info, UC_VITA_TOUCH_FETCH, 0, GETPC());
+     }
+ }
+ 

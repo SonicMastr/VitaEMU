@@ -49,6 +49,9 @@ profiler. How right the times are depends on `--arm-caches`: see [the README](..
 [cortex-a9.md](hardware/cortex-a9.md#how-long-things-take). `--measure` says for each core how many instructions ran in
 each second and how much of it was busy, and with `--arm-caches` what the caches missed and what the core waited for.
 
+A program that works here and not on a console may have forgotten to clean or to drop a cache. `--cache-check` names the
+instructions ([cortex-a9.md](hardware/cortex-a9.md#stale-data)).
+
 ## How it knows the programs
 
 It reads the kernel's memory and asks the firmware nothing. The layouts are those of 3.65, found by looking at a

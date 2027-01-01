@@ -173,22 +173,26 @@ std::vector<Bus::Window> Bus::windows() const {
     return all;
 }
 
-bool Bus::read_block(Addr addr, std::span<std::uint8_t> out) const {
+bool Bus::read_block(Addr addr, std::span<std::uint8_t> out, Via via, const std::source_location& who) const {
     if (out.empty())
         return true;
     const Region* r = find(addr, out.size());
     if (!r || !r->ram)
         return false;
+    if (block_observer_)
+        block_observer_->on_block(addr, out.size(), false, via, who);
     std::memcpy(out.data(), r->ram->bytes().data() + r->ram_offset + (addr - r->base), out.size());
     return true;
 }
 
-bool Bus::write_block(Addr addr, ByteSpan data) {
+bool Bus::write_block(Addr addr, ByteSpan data, Via via, const std::source_location& who) {
     if (data.empty())
         return true;
     const Region* r = find(addr, data.size());
     if (!r || !r->ram)
         return false;
+    if (block_observer_)
+        block_observer_->on_block(addr, data.size(), true, via, who);
     std::memcpy(r->ram->bytes().data() + r->ram_offset + (addr - r->base), data.data(), data.size());
     return true;
 }

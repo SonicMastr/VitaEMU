@@ -108,8 +108,13 @@ private:
     bool hash(const Channel& channel, const Tag& tag);
     bool cmac(const Channel& channel, const Tag& tag);
     ByteSpan key(const Channel& channel, const Tag& tag) const;
-    bool put(const Tag& tag, Addr at, ByteSpan data);
-    bool get(const Tag& tag, Addr at, std::span<std::uint8_t> data);
+    static Via via(std::uint32_t set);
+    bool source(const Tag& tag, std::span<std::uint8_t> data);
+    bool kept(const Tag& tag, std::span<std::uint8_t> data);
+    bool target(const Tag& tag, ByteSpan data);
+    bool keep(const Tag& tag, ByteSpan data);
+    bool put(const Tag& tag, Addr at, ByteSpan data, Via via);
+    bool get(const Tag& tag, Addr at, std::span<std::uint8_t> data, Via via);
     bool nobody(Addr at, std::size_t size, bool write);
     static bool done(Channel& channel, const Tag& tag);
     bool paced(const Tag& tag);

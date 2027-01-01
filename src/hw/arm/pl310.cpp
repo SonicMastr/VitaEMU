@@ -84,13 +84,14 @@ std::uint32_t Pl310::read(Addr offset, unsigned size) {
 
 void Pl310::write(Addr offset, unsigned size, std::uint32_t value) {
     if (size == 4 && is_operation(offset)) {
-        if ((offset == 0x77C || offset == 0x7FC) && on_drop_ways) {
+        if (offset == 0x7FC && on_clean_ways)
+            on_clean_ways(value & 0xFFFF);
+        if ((offset == 0x77C || offset == 0x7FC) && on_drop_ways)
             on_drop_ways(value & 0xFFFF);
-        } else if ((offset == 0x770 || offset == 0x7F0) && on_drop_line) {
-            on_drop_line(value);
-        } else if (offset == 0x7B0 && on_clean_line) {
+        if ((offset == 0x7B0 || offset == 0x7F0) && on_clean_line)
             on_clean_line(value);
-        }
+        if ((offset == 0x770 || offset == 0x7F0) && on_drop_line)
+            on_drop_line(value);
         return;
     }
     for (Counter& c : counters_)

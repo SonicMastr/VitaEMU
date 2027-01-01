@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <span>
 #include <vector>
 
@@ -60,6 +61,17 @@ public:
     virtual void on_access(std::uint32_t pc, Addr addr, unsigned size, bool write, std::uint32_t value) = 0;
 };
 
+// How a device gets at the memory: by itself, or through the caches of the ARM's cores ("coherent").
+enum class Via : std::uint8_t { Memory, Caches };
+
+// Sees what devices do with the memory by themselves, just before read_block and write_block copy it. `who`: in
+// which source file the device is.
+class BlockObserver {
+public:
+    virtual ~BlockObserver() = default;
+    virtual void on_block(Addr addr, std::size_t size, bool write, Via via, const std::source_location& who) = 0;
+};
+
 class Bus {
 public:
     // Both throw std::logic_error for an empty range, one that wraps past 4 GiB, one
@@ -73,8 +85,10 @@ public:
     bool write(Addr addr, unsigned size, std::uint32_t value, BusFault* fault = nullptr);
 
     // RAM only, within one mapping: for loaders and for devices that do DMA.
-    bool read_block(Addr addr, std::span<std::uint8_t> out) const;
-    bool write_block(Addr addr, ByteSpan data);
+    bool read_block(Addr addr, std::span<std::uint8_t> out, Via via = Via::Memory,
+                    const std::source_location& who = std::source_location::current()) const;
+    bool write_block(Addr addr, ByteSpan data, Via via = Via::Memory,
+                     const std::source_location& who = std::source_location::current());
     // Whether [addr, addr + size) lies within one mapping (RAM or a single device): for a DMA
     // engine that must know a destination is wholly writable before it writes any of it.
     bool maps(Addr addr, std::uint64_t size) const;
@@ -108,6 +122,7 @@ public:
     Device* device(Addr addr) const;           // nullptr if there is none
 
     void set_observer(BusObserver* observer) { observer_ = observer; }
+    void set_block_observer(BlockObserver* observer) { block_observer_ = observer; }
     void set_pc(std::uint32_t pc) { pc_ = pc; }  // the CPU says where it is, for the observer
 
 private:
@@ -128,6 +143,7 @@ private:
     // threads that draw for the GPU ask too; any index does, as what it names is checked.
     mutable std::size_t last_ = 0;
     BusObserver* observer_ = nullptr;
+    BlockObserver* block_observer_ = nullptr;
     std::uint32_t pc_ = 0;
 };
 

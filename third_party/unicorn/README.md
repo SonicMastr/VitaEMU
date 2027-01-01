@@ -743,3 +743,25 @@ cores, and that it empties the branch predictor: `UC_VITA_TOUCH_FORGET`. Without
 STREX that stored and STREX that did not, for the performance monitor.
 
 - `qemu/target/arm/translate.c`, `unicorn.h`.
+
+### 0058-who-asks-for-memory.patch
+
+Whoever has the caches (0031) can have the address of the instruction with each access: `uc_vita_memory_t.pc`. It is looked up
+in the block's tables, so only who wants it pays for it.
+
+- `qemu/target/arm/op_helper.c`, `unicorn.h`.
+
+### 0059-what-memory-par-says.patch
+
+The operations that translate an address (ATS1CPR and the others) say in PAR what the memory is, too: how each cache keeps it,
+whether the cores share it, a device, strongly ordered. QEMU leaves these bits 0 for the short descriptors, which is memory
+that no cache keeps.
+
+- `qemu/target/arm/helper.c`, `unicorn.h`.
+
+### 0060-caches-behind-closed-domains.patch
+
+Whoever has the caches is told of operations on the data cache by address where the domain or the permissions keep the
+core from the memory: these do not ask for either.
+
+- `qemu/target/arm/helper.c`, `internals.h`, `op_helper.c`.

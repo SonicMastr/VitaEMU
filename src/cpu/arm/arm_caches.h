@@ -2,7 +2,8 @@
 // cache, the memory behind them, and the prediction of branches.
 //
 // Only time is decided here, never what is read: every core and device sees one memory. That is what a
-// guest that keeps the rules for its caches sees on hardware too. docs/hardware/cortex-a9.md, "The caches".
+// guest that keeps the rules for its caches sees on hardware too, and ArmCacheCheck finds those that do not.
+// docs/hardware/cortex-a9.md, "The caches".
 #pragma once
 
 #include <array>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "core/bus.h"
+#include "cpu/arm/arm_cache_check.h"
 #include "cpu/arm/arm_cost.h"
 
 namespace vitaemu {
@@ -46,6 +48,7 @@ public:
         bool blocks = false;      // ArmHint
         std::uint32_t tag = 0;    // of the line at that address, for `seen`
         std::uint64_t at = 0;     // the core's time, in parts of a clock (ArmCore::kParts)
+        std::uint32_t pc = 0;     // for `check`
     };
 
     struct Counts {
@@ -99,8 +102,15 @@ public:
     // The level 2 cache's controller
     void set_shared(bool on);
     void drop_shared(std::uint32_t ways);  // by a bit for each
+    void clean_shared(std::uint32_t ways);
     void drop_shared_line(Addr physical);
     void clean_shared_line(Addr physical);
+
+    // From now on `check` is told what becomes of the lines; null: nobody. It is to stay.
+    void set_check(ArmCacheCheck* check);
+    bool checked() const { return check_ != nullptr; }
+    // Somebody is about to read or to write this, but for the first caches. For `check` alone.
+    void past_the_caches(Addr addr, std::size_t size, bool write, Via via, const ArmCacheCheck::Who& who);
 
     const Counts& counts(unsigned core) const { return cores_[core].counts; }
     const Shared& shared() const { return shared_counts_; }
@@ -113,10 +123,16 @@ private:
     static constexpr std::uint32_t kNone = ~0u;
     static constexpr unsigned kWhole = 256;
 
-    enum class State : std::uint8_t { Shared, Exclusive, Modified };
+    // Owned: others have it too, and this one is to write it back.
+    enum class State : std::uint8_t { Shared, Owned, Exclusive, Modified };
+    static constexpr bool written(State s) { return s == State::Modified || s == State::Owned; }
+    // In `seen` with a tag: the core would find the line by itself if `check_` did not want to hear of it. The tags
+    // leave this bit free, but for one of an address that is no memory.
+    static constexpr std::uint32_t kWatched = 1u << 31;
     struct Line {
         std::uint32_t line = kNone;  // physical address / 32
         State state = State::Shared;
+        bool outer = true;                            // the level 2 cache is to have it too
         std::uint64_t ready = 0;                      // when it is there
         std::array<std::uint32_t, 2> tag{}, place{};  // in `seen`, for loads (and fetches) and for stores
     };
@@ -173,10 +189,13 @@ private:
 
     static Line* find(Cache& cache, std::uint32_t line);
     static void forget(Core& core, Line& line, bool code);
-    static void note(Core& core, Line& line, const Touch& t, unsigned which);
+    void note(unsigned n, Line& line, const Touch& t, unsigned which);
     Line& make_room(unsigned n, Cache& cache, std::uint32_t line, bool code, std::uint64_t at);
     SharedLine* find_shared(std::uint32_t line);
     bool in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty);
+    bool goes_back(std::uint32_t line, bool outer);
+    ArmCacheCheck::Where where(std::uint32_t line);
+    void gone(std::uint32_t line);
     std::uint64_t fill(unsigned n, std::uint32_t line, bool own, bool fetch, bool outer, std::uint64_t at);
     std::uint64_t from_memory(Core& core, std::uint32_t line, bool dirty, std::uint64_t at);
     static unsigned held_up(unsigned most, unsigned others);
@@ -190,11 +209,17 @@ private:
     unsigned not_kept(unsigned n, const Touch& t);
     unsigned barrier(unsigned n, const Touch& t);
     void clean(unsigned n, Line& line);
+    void clean_shared_line(SharedLine& line);
+    void tell_check(unsigned n, const Touch& t);
+    static void no_longer(std::uint32_t& seen, std::uint32_t& tag);
+    void watch(std::uint32_t line, bool data);
+    bool watches(unsigned n, std::uint32_t line, unsigned which) const;
 
     std::array<Core, kCores> cores_;
     std::vector<SharedLine> shared_;
     std::uint32_t shared_random_ = 1;
     bool shared_on_ = false;
+    ArmCacheCheck* check_ = nullptr;
     Shared shared_counts_;
     // In parts of a clock
     struct Memory {

@@ -147,7 +147,8 @@ nanoseconds a byte:
 | main memory, not cached | 2.57 | 1.00 | 1.41 |
 | video memory | 1.03 | 1.64 | 0.92 |
 
-"Cached" is a tag with the coherent bit of that end: then the controller looks into the ARM's caches. The driver gives a copy to controller
+"Cached" is a tag with the coherent bit of that end: then the controller looks into the ARM's caches, as it does for the tags themselves with
+bits 18 to 26 of the mask. That these bits are for the tags is taken from the driver, which sets them in every chain. The driver gives a copy to controller
 2 or 3 if its source is video memory, or if the source is cached and the target is video memory, and to 0 or 1 otherwise, so the
 table has that choice in it: what the other pair would need is not known. A call takes 53 to 59 us however short it is, nearly all
 of which is the driver; the 0.2 us for the start of a tag here is an assumption.
