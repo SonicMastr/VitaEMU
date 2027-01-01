@@ -2278,7 +2278,8 @@ TEST(arm_shifts_by_register) {
                 CHECK(rig.core.reg(12) == reversed);
                 for (unsigned kind = 0; kind < 4; kind++) {
                     // One place at a time, as the manual says it.
-                    std::uint32_t result = x, carry = before >> 29 & 1;
+                    std::uint32_t result = x;
+                    std::uint32_t carry = before >> 29 & 1;
                     for (unsigned i = 0; i < n; i++) {
                         carry = kind == 0 ? result >> 31 : result & 1;
                         result = kind == 0 ? result << 1 : result >> 1;
@@ -2305,7 +2306,8 @@ TEST(arm_writes_beside_code) {
         rig.load(at, {mov_imm(9, 1), bx(14)});
     std::vector<std::uint32_t> p;
     const auto op = [&](std::uint32_t word) { p.push_back(word); };
-    unsigned sum = 0, calls = 0;
+    unsigned sum = 0;
+    unsigned calls = 0;
     std::uint32_t now[] = {1, 1, 1};
     const auto beside = [&](unsigned times) {
         op(movw(1, 0x1800));
@@ -3354,7 +3356,8 @@ TEST(arm_flags_of_sums) {
                 rig.core.set_reg(1, second);
                 rig.core.run(3);
                 const std::uint32_t x = kind.swapped ? second : first;
-                const std::uint32_t y = kind.immediate ? kind.by : kind.swapped ? first : second;
+                const std::uint32_t named = kind.swapped ? first : second;
+                const std::uint32_t y = kind.immediate ? kind.by : named;
                 const std::uint32_t result = kind.subtract ? x - y : x + y;
                 const bool carry = kind.subtract ? x >= y : result < x;
                 const bool overflow = ((x ^ result) & (kind.subtract ? x ^ y : ~(x ^ y))) >> 31;
@@ -3374,7 +3377,8 @@ TEST(arm_flags_of_sums) {
                          0x8300F3EF, 0xE7FEE7FE});              // mrs r3, cpsr; b .
             rig.core.set_reg(0, x);
             rig.core.run(4);
-            const std::uint32_t y = 0xFFFFFFFF, result = subtract ? x - y : x + y;
+            const std::uint32_t y = 0xFFFFFFFF;
+            const std::uint32_t result = subtract ? x - y : x + y;
             const bool carry = subtract ? x >= y : result < x;
             const bool overflow = ((x ^ result) & (subtract ? x ^ y : ~(x ^ y))) >> 31;
             const std::uint32_t flags =
@@ -3386,7 +3390,7 @@ TEST(arm_flags_of_sums) {
 
 // STM and LDM on one page, over the end of one, and onto code that has run.
 TEST(arm_many_registers_and_pages) {
-    for (const std::uint32_t at : {0x9100u, 0x8FF0u, 0x8FFCu, 0x8FEEu}) {
+    for (const std::uint32_t at : {0x9100u, 0x8FF0u, 0x8FFCu, 0x8FE4u}) {
         Rig rig;
         rig.load(0, {0xE8AC00FF, 0xE91C0F00, 0xE51C0020,
                      b(0xC, 0xC)});  // stmia r12!, {r0-r7}; ldmdb r12, {r8-r11}; ldr r0, [r12, #-32]
@@ -3578,8 +3582,12 @@ TEST(arm_one_translation_dropped) {
 // The same address again with the coprocessor off and on, a vector length and another mode: what was translated for one
 // is not run for the other.
 TEST(arm_same_address_other_state) {
-    constexpr std::uint32_t kFpexcR1 = 0xEEE81A10, kFpscrR1 = 0xEEE11A10;  // vmsr fpexc, r1; vmsr fpscr, r1
-    constexpr std::uint32_t kEnable = 0x40000000, kAccess = 0x00F00000, kOne = 0x3F800000, kLength2 = 0x00010000;
+    constexpr std::uint32_t kFpexcR1 = 0xEEE81A10;
+    constexpr std::uint32_t kFpscrR1 = 0xEEE11A10;  // vmsr fpexc, r1; vmsr fpscr, r1
+    constexpr std::uint32_t kEnable = 0x40000000;
+    constexpr std::uint32_t kAccess = 0x00F00000;
+    constexpr std::uint32_t kOne = 0x3F800000;
+    constexpr std::uint32_t kLength2 = 0x00010000;
     Rig rig;
     rig.load(0, {b(0, 0x100), b(4, 0x40)});
     rig.load(0x40, {add_imm(10, 10, 1), 0xE1B0F00E});  // undefined: add r10, r10, #1; movs pc, lr
@@ -3624,6 +3632,120 @@ TEST(arm_same_address_other_state) {
     CHECK(rig.core.reg(2) == 0x40800000 && rig.core.reg(3) == kOne);
     CHECK(rig.core.reg(4) == 0x900001D3 && rig.core.reg(5) == 0x900001DF && rig.core.reg(6) == 0x1111 &&
           rig.core.reg(7) == 0x1D3);
+}
+
+// What the loads and stores of several registers, of doublewords and of the floating-point unit ask of an address
+// whatever SCTLR.A says, and the alignment that a NEON instruction names itself: a data abort before anything is done.
+TEST(arm_aligned_only) {
+    struct Case {
+        std::uint32_t word;  // with r5 or sp as its base
+        unsigned multiple;   // of which the address has to be one
+        bool stores = false;
+        std::int32_t first = 0;  // where it begins, from there
+        bool is_thumb = false;
+    };
+    const std::vector<Case> cases = {
+        {0xE8B5'0003, 4},                             // ldm r5!, {r0, r1}
+        {0xE895'0001, 4},                             // ldm r5, {r0}
+        {0xE8A5'0003, 4, true},                       // stm r5!, {r0, r1}
+        {0xE92D'0003, 4, true, -8},                   // push {r0, r1}
+        {0xE52D'4004, 1, true},                       // push {r4}, which is a str
+        {0xE49D'4004, 1},                             // pop {r4}, an ldr
+        {0xE1C5'00D0, 4},                             // ldrd r0, r1, [r5]
+        {0xE1C5'00F0, 4, true},                       // strd r0, r1, [r5]
+        {0xF895'0A00, 4},                             // rfeia r5
+        {0xF8CD'0513, 4, true},                       // srsia sp, #19
+        {0xED95'0A00, 4},                             // vldr s0, [r5]
+        {0xED85'0A00, 4, true},                       // vstr s0, [r5]
+        {0xED95'0B00, 4},                             // vldr d0, [r5]
+        {0xED85'0B00, 4, true},                       // vstr d0, [r5]
+        {0xECB5'0A03, 4},                             // vldm r5!, {s0-s2}
+        {0xECA5'0A03, 4, true},                       // vstm r5!, {s0-s2}
+        {0xECB5'0B04, 4},                             // vldm r5!, {d0, d1}
+        {0xECA5'0B04, 4, true},                       // vstm r5!, {d0, d1}
+        {0xF425'078F, 1},                             // vld1.32 {d0}, [r5]
+        {0xF425'079F, 8},                             // vld1.32 {d0}, [r5:64]
+        {0xF425'0AAF, 16},                            // vld1.32 {d0, d1}, [r5:128]
+        {0xF425'02BF, 32},                            // vld1.32 {d0-d3}, [r5:256]
+        {0xF405'02BF, 32, true},                      // vst1.32 {d0-d3}, [r5:256]
+        {0xF425'005F, 8},                             // vld4.16 {d0-d3}, [r5:64]
+        {0xF405'005F, 8, true},                       // vst4.16 {d0-d3}, [r5:64]
+        {0xF4A5'041F, 2},                             // vld1.16 {d0[0]}, [r5:16]
+        {0xF4A5'080F, 1},                             // vld1.32 {d0[0]}, [r5]
+        {0xF4A5'083F, 4},                             // vld1.32 {d0[0]}, [r5:32]
+        {0xF485'083F, 4, true},                       // vst1.32 {d0[0]}, [r5:32]
+        {0xF4A5'011F, 2},                             // vld2.8 {d0[0], d1[0]}, [r5:16]
+        {0xF4A5'051F, 4},                             // vld2.16 {d0[0], d1[0]}, [r5:32]
+        {0xF4A5'091F, 8},                             // vld2.32 {d0[0], d1[0]}, [r5:64]
+        {0xF4A5'060F, 1},                             // vld3.16 {d0[0]-d2[0]}, [r5]
+        {0xF4A5'031F, 4},                             // vld4.8 {d0[0]-d3[0]}, [r5:32]
+        {0xF4A5'071F, 8},                             // vld4.16 {d0[0]-d3[0]}, [r5:64]
+        {0xF4A5'0B1F, 8},                             // vld4.32 {d0[0]-d3[0]}, [r5:64]
+        {0xF4A5'0B2F, 16},                            // vld4.32 {d0[0]-d3[0]}, [r5:128]
+        {0xF4A5'0C5F, 2},                             // vld1.16 {d0[]}, [r5:16]
+        {0xF4A5'0C9F, 4},                             // vld1.32 {d0[]}, [r5:32]
+        {0xF4A5'0D1F, 2},                             // vld2.8 {d0[], d1[]}, [r5:16]
+        {0xF4A5'0D5F, 4},                             // vld2.16 {d0[], d1[]}, [r5:32]
+        {0xF4A5'0D9F, 8},                             // vld2.32 {d0[], d1[]}, [r5:64]
+        {0xF4A5'0F1F, 4},                             // vld4.8 {d0[]-d3[]}, [r5:32]
+        {0xF4A5'0F5F, 8},                             // vld4.16 {d0[]-d3[]}, [r5:64]
+        {0xF4A5'0F9F, 8},                             // vld4.32 {d0[]-d3[]}, [r5:64]
+        {0xF4A5'0FDF, 16},                            // vld4.32 {d0[]-d3[]}, [r5:128]
+        {thumb(0xB503, 0xE7FE), 4, true, -12, true},  // push {r0, r1, lr}
+        {thumb(0xCD01, 0xE7FE), 4, false, 0, true},   // ldm r5!, {r0}
+        {thumb(0xE9D5, 0x0100), 4, false, 0, true},   // ldrd r0, r1, [r5]
+        {thumb(0xE9C5, 0x0100), 4, true, 0, true},    // strd r0, r1, [r5]
+        {thumb(0xF84D, 0x4D04), 1, true, 0, true},    // push.w {r4}, a str
+        {thumb(0xF855, 0x0B04), 1, false, 0, true},   // ldr.w r0, [r5], #4
+    };
+    constexpr std::uint32_t kCode = 0x400;
+    constexpr std::uint32_t kData = 0x4FE0;
+    constexpr std::uint32_t kAround = 0x40;
+    constexpr std::uint32_t kAborted = 0x88;
+    constexpr std::uint32_t kReturn = 0x1D0;  // where RFE goes with what lies everywhere, kReturn | kSvcMode
+    Rig rig;
+    rig.load(0, {b(0, 0x100)});
+    rig.load(0x10, {b(0x10, 0x80)});
+    rig.load(0x80, {mrc(15, 0, 10, 5, 0, 0), mrc(15, 0, 11, 6, 0, 0), b(kAborted, kAborted)});          // DFSR, DFAR
+    rig.load(0x100, {0xE3A0'060F, mcr(15, 0, 0, 1, 0, 2), 0xE3A0'0101, 0xEEE8'0A10, b(0x110, 0x110)});  // cp10 and cp11
+    rig.load(kReturn, {b(kReturn, kReturn)});
+    for (std::size_t n = 0; n < cases.size(); n++) {
+        const auto at = static_cast<std::uint32_t>(kCode + 8 * n);
+        rig.load(at, {cases[n].word, cases[n].is_thumb ? thumb(0xE7FE, 0xE7FE) : b(at + 4, at + 4)});
+    }
+    CHECK(rig.core.run(10).cycles == 10 && rig.core.pc() == 0x110);
+    const std::uint32_t before = rig.core.cpsr();
+
+    const auto data = rig.ram->bytes().subspan(kData - kAround, 3 * kAround);
+    for (std::size_t n = 0; n < cases.size(); n++) {
+        const Case& c = cases[n];
+        const auto at = static_cast<std::uint32_t>(kCode + 8 * n);
+        for (std::uint32_t off = 0; off < 32; off++) {  // across the end of a page, too
+            for (std::uint32_t where = kData - kAround; where < kData + 2 * kAround; where += 4)
+                rig.load(where, {c.stores ? 0xA5A5'A5A5 : kReturn | kSvcMode});
+            const std::vector<std::uint8_t> old(data.begin(), data.end());
+            rig.core.set_cpsr(before);
+            rig.core.set_reg(0, 0x0123'4567);
+            rig.core.set_reg(4, 0x89AB'CDEF);
+            rig.core.set_reg(5, kData + off);
+            rig.core.set_reg(13, kData + off);
+            rig.core.set_reg(10, 0);
+            rig.core.set_reg(15, at | (c.is_thumb ? 1u : 0u));
+            rig.core.run(6);
+            const bool fine = off % c.multiple == 0;
+            const bool same = std::ranges::equal(data, old);
+            const bool aborted = rig.core.pc() == kAborted;
+            if (rig.diag.stopped() || aborted == fine || same != (aborted || !c.stores)) {
+                throw TestFailure(
+                    std::format("{:08X} at {:X}: {}", c.word, kData + off, aborted ? "an abort" : "none"));
+            }
+            if (aborted) {
+                CHECK(rig.mode() == kAbt && rig.core.reg(14) == at + 8 && rig.core.reg(5) == kData + off);
+                CHECK((rig.core.reg(10) & 0xC0F) == (c.stores ? 0x801u : 0x001u));  // an alignment fault, and of what
+                CHECK(rig.core.reg(11) == kData + off + static_cast<std::uint32_t>(c.first));
+            }
+        }
+    }
 }
 
 // What a core tells the others about, and what it keeps to itself.
@@ -4234,7 +4356,7 @@ TEST(arm_performance_events) {
                             thumb(0x4700 | 9 << 3, 0xBF00),  // 218: bx r9
                         });
         rig.load(0x380, {mov_imm(3, 0), w(3, 12, 0), r(10, 13, 2), r(11, 12, 3), b(0x390, 0x390)});
-        rig.load(0x400, {bx(14)});
+        rig.load(0x400, {0xE1813F92u, bx(14)});  // a strex that stores nothing
         rig.core.set_reg(9, 0x380);
         rig.core.set_reg(13, 0x5000);
         for (unsigned n = 0; n < 200 && rig.core.pc() != 0x390; n += step)
@@ -4245,9 +4367,9 @@ TEST(arm_performance_events) {
         }
         return rig.core.reg(10);
     };
-    const Event arm[] = {{0x06, 4},  {0x07, 4},  {0x04, 7}, {0x72, 7}, {0x09, 1}, {0x0A, 1}, {0x0B, 1},
+    const Event arm[] = {{0x06, 4},  {0x07, 5},  {0x04, 8}, {0x72, 8}, {0x09, 1}, {0x0A, 1}, {0x0B, 1},
                          {0x0C, 5},  {0x0D, 4},  {0x12, 6}, {0x90, 1}, {0x91, 1}, {0x92, 2}, {0x93, 0},
-                         {0x11, 23}, {0x68, 23}, {0x03, 0}, {0x00, 0}, {0xA0, 0}};
+                         {0x11, 24}, {0x68, 24}, {0x03, 0}, {0x00, 0}, {0xA0, 0}, {0x63, 1}, {0x64, 1}};
     const Event thumbs[] = {{0x06, 1}, {0x07, 1}, {0x04, 2}, {0x0C, 3}, {0x0D, 3}, {0x12, 5}, {0x91, 1}, {0x68, 13}};
     std::string wrong;
     for (const unsigned step : {200u, 1u}) {
@@ -4278,8 +4400,8 @@ TEST(arm_performance_refusals) {
     const Case cases[] = {
         {"p15, 0, c9, c12, 0: the performance monitor is to count event 0x73",
          {mov_imm(0, 0x73), w(0, 13, 1), mov_imm(1, 1), w(1, 12, 1), w(1, 12, 0)}},
-        {"p15, 0, c9, c12, 1: the performance monitor is to count event 0x63",
-         {mov_imm(0, 0x63), w(0, 13, 1), mov_imm(1, 1), w(1, 12, 0), w(1, 12, 1)}},
+        {"p15, 0, c9, c12, 1: the performance monitor is to count event 0x6e",
+         {mov_imm(0, 0x6E), w(0, 13, 1), mov_imm(1, 1), w(1, 12, 0), w(1, 12, 1)}},
         {"p15, 0, c9, c14, 1: an overflow", {mov_imm(0, 1), w(0, 12, 0), w(0, 12, 1), w(0, 12, 5), w(0, 14, 1)}},
         {"p15, 0, c9, c13, 2: the performance monitor has no counter 6",
          {mov_imm(0, 6), w(0, 12, 5), mov_imm(1, 1), mov_imm(1, 1), w(0, 13, 2)}},

@@ -28,6 +28,8 @@ std::optional<std::uint64_t> count_of(unsigned event, const ArmCounts& n) {
     case 0x60: return n.code_waits;
     case 0x61: return n.load_waits;
     case 0x62: return n.table_walks * 5;
+    case 0x63: return n.exclusive_done;
+    case 0x64: return n.exclusive_failed;
     case 0x65: return n.evictions;
     case 0x81: return n.store_waits;
     case 0x85: return n.near_data_misses * 4 + n.table_walks * 3;
@@ -56,20 +58,15 @@ std::optional<std::uint64_t> count_of(unsigned event, const ArmCounts& n) {
     case 0x40:
     case 0x41:
     case 0x42:  // Java byte codes
-    case 0x63:
-    case 0x64:
     case 0x66:
-    case 0x67:  // strex below, and stalls
+    case 0x67:
     case 0x80:
     case 0x82:
     case 0x83:
     case 0x84:
     case 0x86:  // stalls
     case 0x8A:
-    case 0x8B:                               // clocks switched off
-        if (event == 0x63 || event == 0x64)  // strex that stored, and that did not
-            return std::nullopt;
-        return 0;
+    case 0x8B: return 0;  // clocks switched off
     default: return std::nullopt;
     }
 }
@@ -82,6 +79,8 @@ bool from_code(unsigned event) {
     case 0x0C:
     case 0x0D:
     case 0x12:
+    case 0x63:
+    case 0x64:
     case 0x72:
     case 0x90:
     case 0x91:

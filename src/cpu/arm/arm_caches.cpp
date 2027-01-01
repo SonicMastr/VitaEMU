@@ -138,13 +138,18 @@ ArmCaches::Line& ArmCaches::make_room(unsigned n, Cache& cache, std::uint32_t li
     return *goes;
 }
 
+ArmCaches::SharedLine* ArmCaches::find_shared(std::uint32_t line) {
+    SharedLine* const set = &shared_[line % kSharedSets * kSharedWays];
+    SharedLine* const l = std::find_if(set, set + kSharedWays, [&](const SharedLine& s) { return s.line == line; });
+    return l == set + kSharedWays ? nullptr : l;
+}
+
 // Looks for the line in the level 2 cache, which has it afterwards in any case.
 bool ArmCaches::in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty) {
     if (!shared_on_)
         return false;
-    SharedLine* const set = &shared_[line % kSharedSets * kSharedWays];
-    SharedLine* l = std::find_if(set, set + kSharedWays, [&](const SharedLine& s) { return s.line == line; });
-    const bool there = l != set + kSharedWays;
+    SharedLine* l = find_shared(line);
+    const bool there = l != nullptr;
     // Which of a counter's three the access goes to.
     const auto of_its_kind = [&](std::uint64_t& writes, std::uint64_t& fetches,
                                  std::uint64_t& reads) -> std::uint64_t& {
@@ -156,6 +161,7 @@ bool ArmCaches::in_shared(std::uint32_t line, bool write, bool fetch, bool& thre
     if (there) {
         of_its_kind(shared_counts_.write_hits, shared_counts_.fetch_hits, shared_counts_.read_hits)++;
     } else {
+        SharedLine* const set = &shared_[line % kSharedSets * kSharedWays];
         l = std::find_if(set, set + kSharedWays, [](const SharedLine& s) { return s.line == kNone; });
         if (l == set + kSharedWays) {
             shared_random_ = turn(shared_random_);
@@ -425,8 +431,10 @@ unsigned ArmCaches::fetch(unsigned n, const Touch& t) {
 }
 
 constexpr std::array<unsigned, 4> kPageBits = {12, 16, 20, 24};
-constexpr unsigned kKeySize = 40;
+// Of a translation's key: the page, the space that it is of or that it is of every one, which of these sizes it has.
+constexpr unsigned kKeySpace = 28, kKeySize = 40;
 constexpr std::uint32_t kKeyPage = (1u << 20) - 1;
+constexpr std::uint64_t kKeyGlobal = std::uint64_t{0x100} << kKeySpace;
 
 // The first TLB no longer has the page: whoever finds a line of it is to ask again.
 void ArmCaches::ask_again(Core& core, std::uint64_t key, bool code) {
@@ -453,7 +461,7 @@ unsigned ArmCaches::translate(unsigned n, const Touch& t) {
     const unsigned size = t.memory >> kPageShift & 3;
     const std::uint32_t page = t.address >> kPageBits[size];
     const std::uint64_t key = std::uint64_t{1} << 63 | std::uint64_t{size} << kKeySize |
-                              (t.memory & kGlobal ? std::uint64_t{0x100} : t.space & 0xFF) << 28 | page;
+                              (t.memory & kGlobal ? kKeyGlobal : std::uint64_t{t.space & 0xFF} << kKeySpace) | page;
     const unsigned code = t.what == Access::Fetch;
     auto& near_pages = core.near_pages[code];
     std::uint8_t& likely = core.likely_near[code][page % kLikely];
@@ -480,10 +488,24 @@ unsigned ArmCaches::translate(unsigned n, const Touch& t) {
     return kNearMiss + kWalk;
 }
 
-void ArmCaches::drop_translations(unsigned n) {
-    cores_[n].near_pages = {};
-    cores_[n].pages = {};
+void ArmCaches::drop_translations(unsigned n, const Translations& which) {
+    const auto goes = [&](std::uint64_t key) {
+        if (!key || (which.page && (key & kKeyPage) != *which.page >> kPageBits[key >> kKeySize & 3]))
+            return false;
+        return !which.space || (key & kKeyGlobal ? which.page.has_value() : (key >> kKeySpace & 0xFF) == *which.space);
+    };
+    Core& core = cores_[n];
+    for (const bool code : {false, true}) {
+        for (std::uint64_t& key : core.near_pages[code]) {
+            if (goes(key))
+                ask_again(core, std::exchange(key, 0), code);
+        }
+    }
+    for (auto& set : core.pages)
+        std::ranges::replace_if(set, goes, 0);
 }
+
+void ArmCaches::drop_branches(unsigned n) { std::ranges::fill(cores_[n].targets, std::array<Target, 2>{}); }
 
 void ArmCaches::clean(unsigned n, Line& line) {
     if (line.state != State::Modified)
@@ -608,6 +630,7 @@ void ArmCaches::drop_code(unsigned n, std::optional<Addr> line) {
     }
     core.code.assign(core.code.size(), Line());
     std::fill(core.seen[2].begin(), core.seen[2].end(), 0);
+    drop_branches(n);
 }
 
 void ArmCaches::set_shared(bool on) { shared_on_ = on; }
@@ -627,11 +650,13 @@ void ArmCaches::drop_shared(std::uint32_t ways) {
 }
 
 void ArmCaches::drop_shared_line(Addr physical) {
-    SharedLine* const set = &shared_[physical / kLine % kSharedSets * kSharedWays];
-    for (SharedLine* l = set; l != set + kSharedWays; l++) {
-        if (l->line == physical / kLine)
-            *l = SharedLine();
-    }
+    if (SharedLine* const l = find_shared(physical / kLine))
+        *l = SharedLine();
+}
+
+void ArmCaches::clean_shared_line(Addr physical) {
+    if (SharedLine* const l = find_shared(physical / kLine))
+        l->dirty = false;
 }
 
 }  // namespace vitaemu

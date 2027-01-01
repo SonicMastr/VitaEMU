@@ -1,0 +1,54 @@
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index e51fffef..9ce83d8c 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1366,6 +1366,8 @@ typedef enum uc_vita_count {
+     UC_VITA_COUNT_ISB,
+     UC_VITA_COUNT_DSB,
+     UC_VITA_COUNT_DMB,
++    UC_VITA_COUNT_EXCLUSIVE_STORES,
++    UC_VITA_COUNT_EXCLUSIVE_FAILED, /* of these, those that stored nothing */
+     UC_VITA_COUNTS
+ } uc_vita_count;
+ 
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index e78d96f4..de2b40c8 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -257,6 +257,28 @@ static void vita_count_access(DisasContext *s, uc_vita_count what)
+     vita_count(s, UC_VITA_COUNT_ACCESSES);
+ }
+ 
++/* A strex is over, and rd is 1 if it has stored nothing. */
++static void vita_count_exclusive(DisasContext *s, int rd)
++{
++    TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    const intptr_t at = offsetof(ARMCPU, parent_obj.vita.counts) +
++                        UC_VITA_COUNT_EXCLUSIVE_FAILED * sizeof(uint64_t) - offsetof(ARMCPU, env);
++    TCGv_i64 n, failed;
++
++    if (!s->uc->vita_count_code) {
++        return;
++    }
++    vita_count(s, UC_VITA_COUNT_EXCLUSIVE_STORES);
++    n = tcg_temp_new_i64(tcg_ctx);
++    failed = tcg_temp_new_i64(tcg_ctx);
++    tcg_gen_extu_i32_i64(tcg_ctx, failed, tcg_ctx->cpu_R[rd]);
++    tcg_gen_ld_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
++    tcg_gen_add_i64(tcg_ctx, n, n, failed);
++    tcg_gen_st_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
++    tcg_temp_free_i64(tcg_ctx, failed);
++    tcg_temp_free_i64(tcg_ctx, n);
++}
++
+ static void vita_count_jump(DisasContext *s)
+ {
+     vita_count(s, UC_VITA_COUNT_JUMPS);
+@@ -8127,6 +8149,7 @@ static void gen_store_exclusive(DisasContext *s, int rd, int rt, int rt2,
+     gen_set_label(tcg_ctx, fail_label);
+     tcg_gen_movi_i32(tcg_ctx, tcg_ctx->cpu_R[rd], 1);
+     gen_set_label(tcg_ctx, done_label);
++    vita_count_exclusive(s, rd);
+     tcg_gen_movi_i64(tcg_ctx, tcg_ctx->cpu_exclusive_addr, -1);
+ }
+ 

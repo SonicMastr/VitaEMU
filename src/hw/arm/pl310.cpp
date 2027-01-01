@@ -88,6 +88,8 @@ void Pl310::write(Addr offset, unsigned size, std::uint32_t value) {
             on_drop_ways(value & 0xFFFF);
         } else if ((offset == 0x770 || offset == 0x7F0) && on_drop_line) {
             on_drop_line(value);
+        } else if (offset == 0x7B0 && on_clean_line) {
+            on_clean_line(value);
         }
         return;
     }

@@ -1,0 +1,352 @@
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index 9ae644e3..e204846f 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -2724,7 +2724,8 @@ vita_mapped:
+                 /* Little-endian extract.  */
+                 val8 = val >> (i * 8);
+             }
+-            helper_ret_stb_mmu(env, addr + i, val8, oi, retaddr);
++            /* VitaEMU: the whole of it has the alignment that was asked for */
++            helper_ret_stb_mmu(env, addr + i, val8, make_memop_idx(op & ~MO_AMASK, mmu_idx), retaddr);
+         }
+         uc->size_recur_mem = old_size;
+         return;
+diff --git a/qemu/include/tcg/tcg.h b/qemu/include/tcg/tcg.h
+index a7a51487..792056b7 100644
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -164,7 +164,8 @@ typedef uint64_t TCGRegSet;
+ #endif
+ /*
+  * vita_range ADDRESS, BYTES, MMU INDEX, COUNT * 2 + LOADS: as many loads or stores follow, all of them in these bytes and
+- * with nothing between that ends a block. It may look for the page once for all of them, or do nothing.
++ * with nothing between that ends a block, each of 4 or 8 bytes, at a multiple of 4. It may look for the page once for all
++ * of them, or do nothing.
+  */
+ #ifndef TCG_TARGET_HAS_vita_range
+ #define TCG_TARGET_HAS_vita_range 0
+diff --git a/qemu/target/arm/translate-vfp.inc.c b/qemu/target/arm/translate-vfp.inc.c
+index f815e983..36120fb9 100644
+--- a/qemu/target/arm/translate-vfp.inc.c
++++ b/qemu/target/arm/translate-vfp.inc.c
+@@ -940,11 +940,11 @@ static bool trans_VLDR_VSTR_sp(DisasContext *s, arg_VLDR_VSTR_sp *a)
+     addr = add_reg_for_lit(s, a->rn, offset);
+     tmp = tcg_temp_new_i32(tcg_ctx);
+     if (a->l) {
+-        gen_aa32_ld32u(s, tmp, addr, get_mem_index(s));
++        gen_aa32_ld_i32(s, tmp, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+         neon_store_reg32(tcg_ctx, tmp, a->vd);
+     } else {
+         neon_load_reg32(tcg_ctx, tmp, a->vd);
+-        gen_aa32_st32(s, tmp, addr, get_mem_index(s));
++        gen_aa32_st_i32(s, tmp, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+     }
+     tcg_temp_free_i32(tcg_ctx, tmp);
+     tcg_temp_free_i32(tcg_ctx, addr);
+@@ -986,11 +986,11 @@ static bool trans_VLDR_VSTR_dp(DisasContext *s, arg_VLDR_VSTR_dp *a)
+     addr = add_reg_for_lit(s, a->rn, offset);
+     tmp = tcg_temp_new_i64(tcg_ctx);
+     if (a->l) {
+-        gen_aa32_ld64(s, tmp, addr, get_mem_index(s));
++        gen_aa32_ld_i64(s, tmp, addr, get_mem_index(s), MO_Q | MO_ALIGN_4 | s->be_data);
+         neon_store_reg64(tcg_ctx, tmp, a->vd);
+     } else {
+         neon_load_reg64(tcg_ctx, tmp, a->vd);
+-        gen_aa32_st64(s, tmp, addr, get_mem_index(s));
++        gen_aa32_st_i64(s, tmp, addr, get_mem_index(s), MO_Q | MO_ALIGN_4 | s->be_data);
+     }
+     tcg_temp_free_i64(tcg_ctx, tmp);
+     tcg_temp_free_i32(tcg_ctx, addr);
+@@ -1052,12 +1052,12 @@ static bool trans_VLDM_VSTM_sp(DisasContext *s, arg_VLDM_VSTM_sp *a)
+     for (i = 0; i < n; i++) {
+         if (a->l) {
+             /* load */
+-            gen_aa32_ld32u(s, tmp, addr, get_mem_index(s));
++            gen_aa32_ld_i32(s, tmp, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+             neon_store_reg32(tcg_ctx, tmp, a->vd + i);
+         } else {
+             /* store */
+             neon_load_reg32(tcg_ctx, tmp, a->vd + i);
+-            gen_aa32_st32(s, tmp, addr, get_mem_index(s));
++            gen_aa32_st_i32(s, tmp, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+         }
+         tcg_gen_addi_i32(tcg_ctx, addr, addr, offset);
+     }
+@@ -1141,12 +1141,12 @@ static bool trans_VLDM_VSTM_dp(DisasContext *s, arg_VLDM_VSTM_dp *a)
+     for (i = 0; i < n; i++) {
+         if (a->l) {
+             /* load */
+-            gen_aa32_ld64(s, tmp, addr, get_mem_index(s));
++            gen_aa32_ld_i64(s, tmp, addr, get_mem_index(s), MO_Q | MO_ALIGN_4 | s->be_data);
+             neon_store_reg64(tcg_ctx, tmp, a->vd + i);
+         } else {
+             /* store */
+             neon_load_reg64(tcg_ctx, tmp, a->vd + i);
+-            gen_aa32_st64(s, tmp, addr, get_mem_index(s));
++            gen_aa32_st_i64(s, tmp, addr, get_mem_index(s), MO_Q | MO_ALIGN_4 | s->be_data);
+         }
+         tcg_gen_addi_i32(tcg_ctx, addr, addr, offset);
+     }
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index 1711e9e2..e78d96f4 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -3741,6 +3741,17 @@ static struct {
+     {2, 1, 1}
+ };
+ 
++/*
++ * VitaEMU: the alignment that an instruction for one element of each of nregs registers names with its lowest bit: that
++ * of all of them together, but of 8 bytes for four of 4.
++ */
++static MemOp vita_neon_align(int size, int nregs)
++{
++    const int all = size + (nregs == 4 ? 2 : nregs - 1);
++
++    return MIN(all, 3) << MO_ASHIFT;
++}
++
+ /* Translate a NEON load/store element instruction.  Return nonzero if the
+    instruction is invalid.  */
+ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+@@ -3759,6 +3770,7 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+     int vec_size;
+     int mmu_idx;
+     MemOp endian;
++    MemOp align = 0; /* VitaEMU: of the first access, the others follow it */
+     TCGv_i32 addr;
+     TCGv_i32 tmp;
+     TCGv_i32 tmp2;
+@@ -3803,6 +3815,9 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+         default:
+             break;
+         }
++        if ((insn >> 4) & 3) {
++            align = (((insn >> 4) & 3) + 2) << MO_ASHIFT;
++        }
+         nregs = neon_ls_element_type[op].nregs;
+         interleave = neon_ls_element_type[op].interleave;
+         spacing = neon_ls_element_type[op].spacing;
+@@ -3830,12 +3845,13 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+                     int tt = rd + reg + spacing * xs;
+ 
+                     if (load) {
+-                        gen_aa32_ld_i64(s, tmp64, addr, mmu_idx, endian | size);
++                        gen_aa32_ld_i64(s, tmp64, addr, mmu_idx, endian | size | align);
+                         neon_store_element64(tcg_ctx, tt, n, size, tmp64);
+                     } else {
+                         neon_load_element64(tcg_ctx, tmp64, tt, n, size);
+-                        gen_aa32_st_i64(s, tmp64, addr, mmu_idx, endian | size);
++                        gen_aa32_st_i64(s, tmp64, addr, mmu_idx, endian | size | align);
+                     }
++                    align = 0;
+                     tcg_gen_add_i32(tcg_ctx, addr, addr, tmp2);
+                 }
+             }
+@@ -3861,6 +3877,9 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+                 }
+                 /* For VLD4 size==3 a == 1 means 32 bits at 16 byte alignment */
+                 size = 2;
++                align = MO_ALIGN_16;
++            } else if (a) {
++                align = vita_neon_align(size, nregs);
+             }
+             if (nregs == 1 && a == 1 && size == 0) {
+                 return 1;
+@@ -3880,7 +3899,8 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+             tmp = tcg_temp_new_i32(tcg_ctx);
+             for (reg = 0; reg < nregs; reg++) {
+                 gen_aa32_ld_i32(s, tmp, addr, get_mem_index(s),
+-                                s->be_data | size);
++                                s->be_data | size | align);
++                align = 0;
+                 if ((rd & 1) && vec_size == 16) {
+                     /* We cannot write 16 bytes at once because the
+                      * destination is unaligned.
+@@ -3953,19 +3973,25 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+                  */
+                 return 1;
+             }
++            if (nregs == 4 && size == 2 && (idx & 3)) {
++                align = (idx & 3) == 1 ? MO_ALIGN_8 : MO_ALIGN_16;
++            } else if (idx & 1) {
++                align = vita_neon_align(size, nregs);
++            }
+             tmp = tcg_temp_new_i32(tcg_ctx);
+             addr = tcg_temp_new_i32(tcg_ctx);
+             load_reg_var(s, addr, rn);
+             for (reg = 0; reg < nregs; reg++) {
+                 if (load) {
+                     gen_aa32_ld_i32(s, tmp, addr, get_mem_index(s),
+-                                    s->be_data | size);
++                                    s->be_data | size | align);
+                     neon_store_element(tcg_ctx, rd, reg_idx, size, tmp);
+                 } else { /* Store */
+                     neon_load_element(tcg_ctx, tmp, rd, reg_idx, size);
+                     gen_aa32_st_i32(s, tmp, addr, get_mem_index(s),
+-                                    s->be_data | size);
++                                    s->be_data | size | align);
+                 }
++                align = 0;
+                 rd += stride;
+                 tcg_gen_addi_i32(tcg_ctx, addr, addr, 1 << size);
+             }
+@@ -8199,11 +8225,11 @@ static void gen_srs(DisasContext *s,
+     }
+     tcg_gen_addi_i32(tcg_ctx, addr, addr, offset);
+     tmp = load_reg(s, 14);
+-    gen_aa32_st32(s, tmp, addr, get_mem_index(s));
++    gen_aa32_st_i32(s, tmp, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+     tmp = load_cpu_field(tcg_ctx, spsr);
+     tcg_gen_addi_i32(tcg_ctx, addr, addr, 4);
+-    gen_aa32_st32(s, tmp, addr, get_mem_index(s));
++    gen_aa32_st_i32(s, tmp, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+     if (writeback) {
+         switch (amode) {
+@@ -9553,13 +9579,13 @@ static bool trans_LDRD_rr(DisasContext *s, arg_ldst_rr *a)
+     addr = op_addr_rr_pre(s, a);
+ 
+     tmp = tcg_temp_new_i32(tcg_ctx);
+-    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     store_reg(s, a->rt, tmp);
+ 
+     tcg_gen_addi_i32(tcg_ctx, addr, addr, 4);
+ 
+     tmp = tcg_temp_new_i32(tcg_ctx);
+-    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     store_reg(s, a->rt + 1, tmp);
+ 
+     /* LDRD w/ base writeback is undefined if the registers overlap.  */
+@@ -9583,13 +9609,13 @@ static bool trans_STRD_rr(DisasContext *s, arg_ldst_rr *a)
+     addr = op_addr_rr_pre(s, a);
+ 
+     tmp = load_reg(s, a->rt);
+-    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+ 
+     tcg_gen_addi_i32(tcg_ctx, addr, addr, 4);
+ 
+     tmp = load_reg(s, a->rt + 1);
+-    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+ 
+     op_addr_rr_post(s, a, addr, -4);
+@@ -9699,13 +9725,13 @@ static bool op_ldrd_ri(DisasContext *s, arg_ldst_ri *a, int rt2)
+ 
+     gen_vita_range(s, addr, mem_idx, 2, 4, true);
+     tmp = tcg_temp_new_i32(tcg_ctx);
+-    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     store_reg(s, a->rt, tmp);
+ 
+     tcg_gen_addi_i32(tcg_ctx, addr, addr, 4);
+ 
+     tmp = tcg_temp_new_i32(tcg_ctx);
+-    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     store_reg(s, rt2, tmp);
+ 
+     /* LDRD w/ base writeback is undefined if the registers overlap.  */
+@@ -9740,13 +9766,13 @@ static bool op_strd_ri(DisasContext *s, arg_ldst_ri *a, int rt2)
+ 
+     gen_vita_range(s, addr, mem_idx, 2, 4, false);
+     tmp = load_reg(s, a->rt);
+-    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+ 
+     tcg_gen_addi_i32(tcg_ctx, addr, addr, 4);
+ 
+     tmp = load_reg(s, rt2);
+-    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
++    gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+ 
+     op_addr_ri_post(s, a, addr, -4);
+@@ -10913,7 +10939,7 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a, int min_n)
+         } else {
+             tmp = load_reg(s, i);
+         }
+-        gen_aa32_st32(s, tmp, addr, mem_idx);
++        gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+         tcg_temp_free_i32(tcg_ctx, tmp);
+ 
+         /* No need to add after the last transfer.  */
+@@ -10992,7 +11018,7 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a, int min_n)
+         }
+ 
+         tmp = tcg_temp_new_i32(tcg_ctx);
+-        gen_aa32_ld32u(s, tmp, addr, mem_idx);
++        gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN | s->be_data);
+         if (user) {
+             tmp2 = tcg_const_i32(tcg_ctx, i);
+             gen_helper_set_user_reg(tcg_ctx, tcg_ctx->cpu_env, tmp2, tmp);
+@@ -11251,10 +11277,10 @@ static bool trans_RFE(DisasContext *s, arg_RFE *a)
+ 
+     /* Load PC into tmp and CPSR into tmp2.  */
+     t1 = tcg_temp_new_i32(tcg_ctx);
+-    gen_aa32_ld32u(s, t1, addr, get_mem_index(s));
++    gen_aa32_ld_i32(s, t1, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+     tcg_gen_addi_i32(tcg_ctx, addr, addr, 4);
+     t2 = tcg_temp_new_i32(tcg_ctx);
+-    gen_aa32_ld32u(s, t2, addr, get_mem_index(s));
++    gen_aa32_ld_i32(s, t2, addr, get_mem_index(s), MO_UL | MO_ALIGN | s->be_data);
+ 
+     if (a->w) {
+         /* Base writeback.  */
+diff --git a/qemu/tcg/aarch64/tcg-target.inc.c b/qemu/tcg/aarch64/tcg-target.inc.c
+index d810c556..85b72a5f 100644
+--- a/qemu/tcg/aarch64/tcg-target.inc.c
++++ b/qemu/tcg/aarch64/tcg-target.inc.c
+@@ -1771,7 +1771,8 @@ static bool tcg_out_tlb_read(TCGContext *s, TCGReg addr_reg, MemOp opc,
+                              tcg_insn_unit **label_ptr, int mem_index,
+                              bool is_read)
+ {
+-    if (s->vita_range_left && s->vita_range_loads == is_read && s->vita_range_index == mem_index && !get_alignment_bits(opc)) {
++    if (s->vita_range_left && s->vita_range_loads == is_read && s->vita_range_index == mem_index &&
++        get_alignment_bits(opc) <= 2) {
+         s->vita_range_left--;
+         *label_ptr = s->code_ptr;
+         tcg_out_insn(s, 3201, CBZ, 1, TCG_REG_X1, 0);
+@@ -1864,8 +1865,8 @@ static void tcg_out_vita_range(TCGContext *s, TCGReg addr_reg, unsigned bytes, i
+     tcg_out_ld(s, TCG_TYPE_TL, TCG_REG_X0, TCG_REG_X1, is_read ? offsetof(CPUTLBEntry, addr_read)
+                                                                : offsetof(CPUTLBEntry, addr_write));
+     tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_X1, TCG_REG_X1, offsetof(CPUTLBEntry, addend));
+-    tcg_out_insn(s, 3401, ADDI, 0, TCG_REG_X3, addr_reg, bytes - 1);
+-    tcg_out_logicali(s, I3404_ANDI, 0, TCG_REG_X3, TCG_REG_X3, (uint32_t)TARGET_PAGE_MASK);
++    tcg_out_insn(s, 3401, ADDI, 0, TCG_REG_X3, addr_reg, bytes - 4); /* the last word, and whether it is aligned */
++    tcg_out_logicali(s, I3404_ANDI, 0, TCG_REG_X3, TCG_REG_X3, (uint32_t)TARGET_PAGE_MASK | 3);
+     tcg_out_cmp(s, 0, TCG_REG_X0, TCG_REG_X3, 0);
+     tcg_out_insn_3506(s, I3506_CSEL, 1, TCG_REG_X1, TCG_REG_X1, TCG_REG_XZR, TCG_COND_EQ);
+     s->vita_range_left = count;
+diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
+index 0f14189f..353d6ae9 100644
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -1749,8 +1749,8 @@ static void tcg_out_vita_range(TCGContext *s, TCGReg addr, unsigned bytes, int m
+                          TLB_MASK_TABLE_OFS(mem_index) + offsetof(CPUTLBDescFast, mask));
+     tcg_out_modrm_offset(s, OPC_ADD_GvEv + P_REXW, TCG_REG_L0, TCG_AREG0,
+                          TLB_MASK_TABLE_OFS(mem_index) + offsetof(CPUTLBDescFast, table));
+-    tcg_out_modrm_offset(s, OPC_LEA, TCG_REG_L1, addr, bytes - 1);
+-    tgen_arithi(s, ARITH_AND, TCG_REG_L1, (uint32_t)TARGET_PAGE_MASK, 0);
++    tcg_out_modrm_offset(s, OPC_LEA, TCG_REG_L1, addr, bytes - 4); /* the last word, and whether it is aligned */
++    tgen_arithi(s, ARITH_AND, TCG_REG_L1, (uint32_t)TARGET_PAGE_MASK | 3, 0);
+     tcg_out_modrm_offset(s, OPC_CMP_GvEv, TCG_REG_L1, TCG_REG_L0,
+                          is_read ? offsetof(CPUTLBEntry, addr_read) : offsetof(CPUTLBEntry, addr_write));
+     tcg_out_opc(s, OPC_MOVL_Iv + LOWREGMASK(TCG_REG_L1), 0, TCG_REG_L1, 0); /* XOR would change the flags */
+@@ -1766,7 +1766,7 @@ static bool tcg_out_vita_ranged(TCGContext *s, TCGReg addr, int mem_index, MemOp
+                                 tcg_insn_unit **label_ptr)
+ {
+     if (!s->vita_range_left || s->vita_range_loads != is_read || s->vita_range_index != mem_index ||
+-        get_alignment_bits(opc) || (opc & MO_BSWAP)) {
++        get_alignment_bits(opc) > 2 || (opc & MO_BSWAP)) {
+         s->vita_range_left = 0;
+         return false;
+     }

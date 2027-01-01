@@ -719,3 +719,27 @@ the main loop is apart as well. A jump to another block goes there until it is l
 - What is too far for a call is called through one table for all blocks, not through a constant beside each.
 - `qemu/tcg/i386/tcg-target.inc.c`, `tcg-target.h`, `qemu/tcg/tcg.c`, `tcg.h`, `tcg-opc.h`, `exec-all.h`,
   `qemu/target/arm/translate.c`.
+
+### 0055-aligned-addresses.patch
+
+An ARMv7 processor takes a data abort for a misaligned address in many instructions whatever SCTLR.A says, and QEMU's
+translator asked for it in LDREX, STREX and SWP only.
+
+- LDM, STM, LDRD, STRD, RFE, SRS and the VFP's loads and stores want a multiple of 4, NEON's what the instruction names: 2 to
+  32 bytes. The first access of an instruction asks for it, in the comparison that looks the page up, so it costs nothing.
+- The one look-up of a page for a whole LDM or STM (0044, 0054) takes aligned addresses only.
+- A store over the end of a page is done byte by byte, and of these none is misaligned.
+- `qemu/target/arm/translate.c`, `translate-vfp.inc.c`, `qemu/accel/tcg/cputlb.c`, `tcg.h`, `tcg-target.inc.c` of both hosts.
+
+### 0056-what-maintenance-drops.patch
+
+Whoever has the caches (0031) is told which address translations the guest has dropped, for which address, which space and which
+cores, and that it empties the branch predictor: `UC_VITA_TOUCH_FORGET`. Without caches nothing changes.
+
+- `qemu/target/arm/helper.c`, `internals.h`, `unicorn_arm.c`, `unicorn.h`.
+
+### 0057-exclusive-stores-counted.patch
+
+STREX that stored and STREX that did not, for the performance monitor.
+
+- `qemu/target/arm/translate.c`, `unicorn.h`.

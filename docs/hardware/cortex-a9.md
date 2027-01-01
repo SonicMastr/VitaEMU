@@ -56,6 +56,7 @@ Each on this Unicorn in system mode, by the test named:
 | The MMU with short descriptors: sections and small pages, TTBCR.N = 2, AFE, domains as clients; translation fault to the guest with DFSR and DFAR; ATS1CPR and PAR; a device reached through a virtual address | `arm_mmu_short_descriptors` |
 | A 64 KiB page is one page from end to end, also when SCTLR was written without its fixed bits | `arm_mmu_large_page` |
 | `ldrex`/`strex`/`clrex` | `arm_ldrex_strex` |
+| A misaligned address is a data abort, with nothing done, for the instructions that ask for an aligned one even with SCTLR.A clear: 4 bytes for `ldm`, `stm`, `ldrd`, `strd`, `rfe`, `srs` and the VFP's loads and stores, for NEON's what the instruction names | `arm_aligned_only` |
 | Code changed behind the core's back is run after ICIALLU, ICIALLUIS or ICIMVAU, through either address of RAM mapped twice, and in the middle of a run | `arm_code_dropped_on_invalidate`, `arm_code_dropped_through_alias`, `arm_code_dropped_in_own_block` |
 | What is invalidated for every core is reported | `arm_shared_maintenance_reported` |
 | A prefetch abort from the guest's own page tables goes to the guest, with IFSR and IFAR | `arm_exception_storm_ends` |
@@ -89,7 +90,7 @@ the value read back and nothing else happens. Tested by `arm_impdef_registers`.
 
 | Register | Coordinates (`cp, opc1, crn, crm, opc2`) | Model | Banked |
 |---|---|---|---|
-| ACTLR, auxiliary control | `p15, 0, c1, c0, 1` | Storage, all 32 bits (patch 0004; QEMU has a constant 0). SMP, FW and the prefetch bits have no effect | no |
+| ACTLR, auxiliary control | `p15, 0, c1, c0, 1` | Storage, all 32 bits (patch 0004; QEMU has a constant 0), without effect. The firmware runs with `0x149`: FW (bit 0, maintenance for the other cores too), write full line of zeros (3), SMP (6) and alloc in one way (8). Both prefetchers (L1, bit 2; the hints for the level 2 cache, bit 1), exclusive caches (7) and parity (9) are off | no |
 | Diagnostic | `p15, 0, c15, c0, 1` | Storage (QEMU). The errata workarounds it selects do not exist here | no |
 | Power control | `p15, 0, c15, c0, 0` | Storage (QEMU) | no |
 | Preload engine: PLEIDR, PLEASR, PLEFSR, PLEUAR, PLEPCR | `p15, 0, c11, c0, 0` / `2` / `4`, `c1, 0` / `1` | One engine with 16 places, whether it works, how many places are free; who may use it, its limits and its pace. "The preload engine", below. Patches 0004, 0005, 0019, 0033 | no |
@@ -102,7 +103,8 @@ the value read back and nothing else happens. Tested by `arm_impdef_registers`.
 | CSSELR | `p15, 2, c0, c0, 0` | Low 4 bits kept (QEMU); selects what CCSIDR reads | yes |
 
 Branch-predictor and data cache maintenance (`arm_cache_ops_accepted`) is accepted and
-does nothing, because the model has neither. Instruction cache and TLB maintenance is
+changes nothing that is read: every core and device sees memory directly. With `--arm-caches`
+both are there for how long the cores wait ("The caches", below). Instruction cache and TLB maintenance is
 real, because the translator keeps both translated code and address translations; see
 "Maintenance" below.
 
@@ -121,7 +123,7 @@ this table, which are the ones the processor defines. Tested by
 | `p15, 0, c10, c0, 0` | TLB lockdown register | Storage (patch 0004 replaces QEMU's, which ignored a write and left a read's destination register unchanged). Nothing is locked down |
 | `p15, 0, c7, c1, 0` | ICIALLUIS | Drops translated code, on every core |
 | `p15, 0, c7, c5, 0` and `1` | ICIALLU, ICIMVAU | Drops translated code: all of it on this core; one line on every core |
-| `p15, 0, c7, c1, 6`, `p15, 0, c7, c5, 6` and `7` | BPIALLIS, BPIALL, BPIMVA | Nothing |
+| `p15, 0, c7, c1, 6`, `p15, 0, c7, c5, 6` and `7` | BPIALLIS, BPIALL, BPIMVA | Nothing; the first two with `--arm-caches` as said there |
 | `p15, 0, c7, c5, 4` | ISB | Nothing |
 | `p15, 0, c7, c6, 1` and `2` | DCIMVAC, DCISW | Nothing |
 | `p15, 0, c7, c8, 0..7` | ATS1CPR, ATS1CPW, ATS1CUR, ATS1CUW, ATS12NSOPR/PW/UR/UW | The translation, result in PAR (`p15, 0, c7, c4, 0`) |
@@ -239,6 +241,11 @@ kit's second memory has them.
 | Code | is asked for ahead: three lines along a stretch without a jump, else one |
 | Four cores | a line that another core has comes from there, as fast as from level 2. Who writes to it takes it from the others |
 
+An operation on the TLBs takes the entries that it names from them, on the core or on all: of a page, of an address space, or of both.
+What the branch predictor has of where branches go is dropped by BPIALL and BPIALLIS, and as all code is invalidated; that the
+counters and the remembered calls stay then is an assumption. Cleaning a line in the level 2 cache leaves nothing to write back
+later, and takes no time itself, which is too little.
+
 How a branch finds its counter was looked for by trying: the kit counted the wrong guesses of 123 routines, and of 12,000 ways to
 mix the branches before into a number one kind stood out (the last 16, folded by 7 bits, with the branch's address).
 Its counts are the kit's to a few in a hundred for most.
@@ -312,12 +319,13 @@ counter fits the timers, but does not say how long a Vita takes for one piece of
 | `0x09`, `0x0A`, `0x0B`, `0x93` | exceptions, returns from them, writes of CONTEXTIDR, IRQ and FIQ |
 | `0x0C`, `0x0D`, `0x12` | what changes the pc, immediate branches, branches; one not taken counts as a branch only |
 | `0x11`, `0x68` | cycles, instructions |
+| `0x63`, `0x64` | `strex` that stored, and that did not |
 | `0x90`, `0x91`, `0x92` | `isb`, `dsb`, `dmb` |
 | `0x00` | software, through PMSWINC |
 | `0xA0` to `0xA5` | the preload engine: lines asked for, lines skipped, flushes, channels done, channels lost to a full FIFO, channels programmed |
 | misses, stalls, wrong predictions, Java | stay at 0: there is none of it (`docs/STANDINS.md`, 314); the first three count with `--arm-caches` |
 
-A counter that is to run on any other event (`strex` that failed or not, a class of instruction, an
+A counter that is to run on any other event (misaligned accesses, a class of instruction, an
 external line) stops the run, and so does asking for the overflow interrupt: no module does by itself.
 What the code itself does is counted by the translated code, and only from the first time a counter asks for it, so a run that does not
 use them is not slowed. Tested by `arm_performance_monitor`, `arm_performance_events`, `arm_performance_refusals`.

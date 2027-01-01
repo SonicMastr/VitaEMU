@@ -1,0 +1,162 @@
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index b9c087f2..e51fffef 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1429,8 +1429,17 @@ typedef enum uc_vita_touch {
+     UC_VITA_TOUCH_CLEAN_DROP, /* dccimvac */
+     UC_VITA_TOUCH_WAY,   /* a set and way: hint is 1 for clean, 2 for drop, 3 for both */
+     UC_VITA_TOUCH_BARRIER, /* dmb, dsb */
++    UC_VITA_TOUCH_FORGET, /* the core is told to drop address translations or branches: hint has uc_vita_forget */
+ } uc_vita_touch;
+ 
++/* Translations, all of them where nothing else is said */
++typedef enum uc_vita_forget {
++    UC_VITA_FORGET_ADDRESS = 1,  /* those of address */
++    UC_VITA_FORGET_SPACE = 2,    /* those of space; if of address as well, also what it has for every space */
++    UC_VITA_FORGET_BRANCHES = 4, /* no translations, but what the branch predictor knows */
++    UC_VITA_FORGET_EVERYWHERE = 8, /* on all cores, and not on this one alone */
++} uc_vita_forget;
++
+ /* The memory's attributes, as the page tables have them */
+ #define UC_VITA_MEMORY_INNER 0x3  /* 0: not cached, 1: write-back, allocated on a write too, 2: write-through, 3: write-back */
+ #define UC_VITA_MEMORY_OUTER 0xc  /* the same for the level 2 cache */
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index 91c4e88c..8e4de388 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -279,6 +279,22 @@ void vita_preload_forget(CPUARMState *env, uint32_t asid, bool everywhere)
+     }
+ }
+ 
++/* VitaEMU: who keeps the caches has the TLBs, too. what: uc_vita_forget; value: the address and the ASID */
++void vita_tell_forgotten(CPUARMState *env, uint32_t what, uint32_t value)
++{
++    const uc_vita_memory_t *memory = env_cpu(env)->vita_memory;
++    uc_vita_touched_t touched = {0};
++
++    if (!memory) {
++        return;
++    }
++    touched.what = UC_VITA_TOUCH_FORGET;
++    touched.address = value & ~0xfffu;
++    touched.space = value & 0xff;
++    touched.hint = what;
++    memory->touch(&touched, memory->user_data);
++}
++
+ static void dacr_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
+ {
+     raw_write(env, ri, value);
+@@ -354,6 +370,7 @@ static void tlbiall_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     vita_note_shared_tlb(env, false, 0);
+     vita_forget_sections(env, NULL);
+     vita_preload_forget(env, 0x100, true);
++    vita_tell_forgotten(env, UC_VITA_FORGET_EVERYWHERE, 0);
+ }
+ 
+ static void tlbiasid_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -364,6 +381,7 @@ static void tlbiasid_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     tlb_flush_all_cpus_synced(cs);
+     vita_note_shared_tlb(env, false, 0);
+     vita_preload_forget(env, value & 0xff, true);
++    vita_tell_forgotten(env, UC_VITA_FORGET_SPACE | UC_VITA_FORGET_EVERYWHERE, value);
+ }
+ 
+ static void tlbimva_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -376,6 +394,7 @@ static void tlbimva_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     vita_note_shared_tlb(env, true, value & TARGET_PAGE_MASK);
+     vita_forget_sections(env, &value);
+     vita_preload_forget(env, value & 0xff, true);
++    vita_tell_forgotten(env, UC_VITA_FORGET_ADDRESS | UC_VITA_FORGET_SPACE | UC_VITA_FORGET_EVERYWHERE, value);
+ }
+ 
+ static void tlbimvaa_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -388,6 +407,7 @@ static void tlbimvaa_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     vita_note_shared_tlb(env, true, value & TARGET_PAGE_MASK);
+     vita_forget_sections(env, &value);
+     vita_preload_forget(env, 0x100, true);
++    vita_tell_forgotten(env, UC_VITA_FORGET_ADDRESS | UC_VITA_FORGET_EVERYWHERE, value);
+ }
+ 
+ /*
+@@ -414,6 +434,7 @@ static void tlbiall_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     }
+     vita_forget_sections(env, NULL);
+     vita_preload_forget(env, 0x100, false);
++    vita_tell_forgotten(env, 0, 0);
+ }
+ 
+ static void tlbimva_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -424,6 +445,7 @@ static void tlbimva_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     CPUState *cs = env_cpu(env);
+ 
+     vita_preload_forget(env, value & 0xff, false);
++    vita_tell_forgotten(env, UC_VITA_FORGET_ADDRESS | UC_VITA_FORGET_SPACE, value);
+     value &= TARGET_PAGE_MASK;
+     if (tlb_force_broadcast(env)) {
+         tlb_flush_page_all_cpus_synced(cs, value);
+@@ -440,6 +462,7 @@ static void tlbiasid_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     CPUState *cs = env_cpu(env);
+ 
+     vita_preload_forget(env, value & 0xff, false);
++    vita_tell_forgotten(env, UC_VITA_FORGET_SPACE, value);
+     if (tlb_force_broadcast(env)) {
+         tlb_flush_all_cpus_synced(cs);
+     } else {
+@@ -455,6 +478,7 @@ static void tlbimvaa_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     CPUState *cs = env_cpu(env);
+ 
+     vita_preload_forget(env, 0x100, false);
++    vita_tell_forgotten(env, UC_VITA_FORGET_ADDRESS, value);
+     value &= TARGET_PAGE_MASK;
+     if (tlb_force_broadcast(env)) {
+         tlb_flush_page_all_cpus_synced(cs, value);
+diff --git a/qemu/target/arm/internals.h b/qemu/target/arm/internals.h
+index f2645968..a47b3989 100644
+--- a/qemu/target/arm/internals.h
++++ b/qemu/target/arm/internals.h
+@@ -536,6 +536,7 @@ void vita_cp_given_up(CPUARMState *env);
+ uint32_t vita_ple_tell(CPUARMState *env, uc_vita_preload what, uint32_t first, uint32_t second);
+ /* The translations of an ASID go, or with 0x100 all */
+ void vita_preload_forget(CPUARMState *env, uint32_t asid, bool everywhere);
++void vita_tell_forgotten(CPUARMState *env, uint32_t what, uint32_t value);
+ 
+ /* Callback function for when a watchpoint or breakpoint triggers. */
+ void arm_debug_excp_handler(CPUState *cs);
+diff --git a/qemu/target/arm/unicorn_arm.c b/qemu/target/arm/unicorn_arm.c
+index a6e2837f..ec94008b 100644
+--- a/qemu/target/arm/unicorn_arm.c
++++ b/qemu/target/arm/unicorn_arm.c
+@@ -798,6 +798,18 @@ static void vita_note_code(CPUARMState *env, bool one_line, uint32_t line,
+     }
+ }
+ 
++static void vita_bpiall_write(CPUARMState *env, const ARMCPRegInfo *ri,
++                              uint64_t value)
++{
++    vita_tell_forgotten(env, UC_VITA_FORGET_BRANCHES, 0);
++}
++
++static void vita_bpiallis_write(CPUARMState *env, const ARMCPRegInfo *ri,
++                                uint64_t value)
++{
++    vita_tell_forgotten(env, UC_VITA_FORGET_BRANCHES | UC_VITA_FORGET_EVERYWHERE, 0);
++}
++
+ static void vita_iciallu_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                                uint64_t value)
+ {
+@@ -1159,6 +1171,13 @@ static const ARMCPRegInfo vita_a9_cp_reginfo[] = {
+     { .name = "VITA_ICIMVAU", .cp = 15, .crn = 7, .crm = 5, .opc1 = 0,
+       .opc2 = 1, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+       .writefn = vita_icimvau_write },
++    /* And that of the branch predictor */
++    { .name = "VITA_BPIALL", .cp = 15, .crn = 7, .crm = 5, .opc1 = 0,
++      .opc2 = 6, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
++      .writefn = vita_bpiall_write },
++    { .name = "VITA_BPIALLIS", .cp = 15, .crn = 7, .crm = 1, .opc1 = 0,
++      .opc2 = 6, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
++      .writefn = vita_bpiallis_write },
+     REGINFO_SENTINEL
+ };
+ 

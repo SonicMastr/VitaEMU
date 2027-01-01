@@ -13,7 +13,7 @@ namespace vitaemu {
 struct ArmCounts {
     std::uint64_t instructions = 0, clocks = 0, exceptions = 0, interrupts = 0, returns = 0, contexts = 0;
     std::uint64_t loads = 0, stores = 0, accesses = 0, immediate_branches = 0, jumps = 0, branches = 0, isb = 0,
-                  dsb = 0, dmb = 0;
+                  dsb = 0, dmb = 0, exclusive_done = 0, exclusive_failed = 0;  // strex that stored, and that did not
     // Of the caches, or nothing without them: ArmCaches. Waits are in clocks.
     std::uint64_t code_misses = 0, data_misses = 0, near_code_misses = 0, near_data_misses = 0, table_walks = 0,
                   evictions = 0, mispredicted = 0;

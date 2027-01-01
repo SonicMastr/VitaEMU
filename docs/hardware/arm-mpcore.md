@@ -160,10 +160,11 @@ asks for a reset; what the console then does is not known, so the run stops ("ar
 | `+0x770` | invalidate a line by physical address | 1152 lines, after `0x87` | no effect; reads 0 |
 | `+0x77C` | invalidate by way | writes `0xFFFF`, then reads until it is 0 | no effect; reads 0 |
 | `+0x7B0` | clean a line by physical address | what the Cmep has to see, line by line | no effect; reads 0 |
+| `+0x7F0` | clean and invalidate a line by physical address | not in the boot code | no effect; reads 0 |
 | `+0x7FC` | clean and invalidate by way | writes `0xFFFF`, then reads until it is 0 | no effect; reads 0 |
 
 The names are the PL310 technical reference manual's. The model has no level 2 cache:
 every core and device sees memory directly, so there is nothing to clean or invalidate,
 and an operation is over when it is asked for. With `--arm-caches` there is one that decides how long the cores wait
-([cortex-a9.md](cortex-a9.md#the-caches)): invalidating makes it forget what it has. The other operations and the lockdown
+([cortex-a9.md](cortex-a9.md#the-caches)): invalidating makes it forget what it has, and cleaning a line that there is something to write back. The other operations and the lockdown
 registers have not been seen in use and stop the run.

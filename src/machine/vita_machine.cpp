@@ -275,8 +275,10 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         cores_[n]->set_fresh(options.arm_fresh);
         cores_[n]->on_sev = [this, n] { on_sev(kArm0 + n); };
         cores_[n]->on_shared_maintenance = [this, n](const ArmMaintenance& what) {
-            if (two_)
-                return drop_everywhere(n, what);
+            if (two_) {
+                drop_everywhere(n, what);
+                return;
+            }
             if (what.what == ArmMaintenance::What::Code)
                 return;  // they share it
             for (unsigned other = 0; other < cores_.size(); other++) {
@@ -600,6 +602,7 @@ void VitaMachine::time_arm_caches() {
     pl310_->on_control = [caches](bool on) { caches->set_shared(on); };
     pl310_->on_drop_ways = [caches](std::uint32_t ways) { caches->drop_shared(ways); };
     pl310_->on_drop_line = [caches](std::uint32_t line) { caches->drop_shared_line(line); };
+    pl310_->on_clean_line = [caches](std::uint32_t line) { caches->clean_shared_line(line); };
     pl310_->count = [caches](unsigned event) { return caches->shared(event); };
     if (arm_clock_ != options_.arm_ps_per_instruction) {  // it runs already: else the clock's first change does it
         caches->set_shared(pl310_->on());
@@ -1539,8 +1542,10 @@ std::uint64_t VitaMachine::turns_alone(unsigned processor) const {
 // Inside the sender's run. With the others asleep, and none of them for an event, only their event registers
 // are set, and the sender runs on.
 void VitaMachine::on_sev(unsigned sender) {
-    if (apart_ones_)
-        return two_threads_sev(sender);
+    if (apart_ones_) {
+        two_threads_sev(sender);
+        return;
+    }
     for (unsigned p = kArm0; p < kArmEnd; p++) {
         if (p != sender && (!asleep(p) || cores_[p - kArm0]->awaits_event())) {
             sev_ = true;

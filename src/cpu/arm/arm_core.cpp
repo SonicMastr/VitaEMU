@@ -337,6 +337,8 @@ struct ArmCore::Impl {
         c.isb = n[UC_VITA_COUNT_ISB];
         c.dsb = n[UC_VITA_COUNT_DSB];
         c.dmb = n[UC_VITA_COUNT_DMB];
+        c.exclusive_failed = n[UC_VITA_COUNT_EXCLUSIVE_FAILED];
+        c.exclusive_done = n[UC_VITA_COUNT_EXCLUSIVE_STORES] - c.exclusive_failed;
         if (caches) {
             const ArmCaches::Counts& m = caches->counts(index);
             c.code_misses = m.code_misses;
@@ -508,6 +510,10 @@ struct ArmCore::Impl {
     // The caches are told what the core touches, and say how long it waits for that.
     static std::uint32_t on_touch(const uc_vita_touched_t* t, void* user) {
         Impl& s = *static_cast<Impl*>(user);
+        if (t->what == UC_VITA_TOUCH_FORGET) {
+            s.forget(*t);
+            return 0;
+        }
         const std::uint32_t at = t->physical;
         if (t->what < UC_VITA_TOUCH_WAY && std::none_of(
                                                s.shared->ram.begin(), s.shared->ram.end(),
@@ -531,6 +537,23 @@ struct ArmCore::Impl {
         if (s.shared->learns && waited)
             s.learn(waited, false);
         return waited;
+    }
+    // The guest has address translations dropped, or branches, by this core or by all.
+    void forget(const uc_vita_touched_t& t) const {
+        ArmCaches::Translations which;
+        if (t.hint & UC_VITA_FORGET_ADDRESS)
+            which.page = t.address;
+        if (t.hint & UC_VITA_FORGET_SPACE)
+            which.space = t.space;
+        for (unsigned n = 0; n < ArmCaches::kCores; n++) {
+            if (n != index && !(t.hint & UC_VITA_FORGET_EVERYWHERE))
+                continue;
+            if (t.hint & UC_VITA_FORGET_BRANCHES) {
+                caches->drop_branches(n);
+            } else {
+                caches->drop_translations(n, which);
+            }
+        }
     }
     static std::uint32_t on_branch(uc_vita_branch what, std::uint32_t from, std::uint32_t next, std::uint32_t to,
                                    void* user) {
@@ -756,13 +779,8 @@ struct ArmCore::Impl {
     }
 
     void drop(const ArmMaintenance& m) const {
-        if (caches) {
-            if (m.what == ArmMaintenance::What::Translations) {
-                caches->drop_translations(index);
-            } else {
-                caches->drop_code(index, m.line);
-            }
-        }
+        if (caches && m.what == ArmMaintenance::What::Code)
+            caches->drop_code(index, m.line);  // of translations they know already: `forget`
         if (m.what == ArmMaintenance::What::Translations) {
             must(uc_vita_drop(get(), m.line ? UC_VITA_DROP_PAGE : UC_VITA_DROP_TRANSLATIONS, m.line.value_or(0)),
                  "drop translations");
@@ -907,8 +925,10 @@ struct ArmCore::Impl {
         };
         const std::size_t parts = (count + kSome - 1) / kSome;
         Workers* const workers = parts > 1 ? static_cast<Shared*>(user)->workers() : nullptr;
-        if (workers)
-            return workers->run(parts, some);
+        if (workers) {
+            workers->run(parts, some);
+            return;
+        }
         for (std::size_t n = 0; n < parts; n++)
             some(0, n);
     }

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -101,6 +102,25 @@ TEST(arm_caches_levels) {
     c.go(Access::Drop, kMain);
     c.drop_shared(0xFFFF);
     CHECK(c.load(kMain) > 100 * kClock);
+
+    // What has been written is brought to the memory as another line takes its place, unless it was cleaned before.
+    const auto in_place_of_written = [](bool cleaned) {
+        constexpr std::uint32_t kApart = 0x2'0000;  // the same set
+        Caches l2;
+        l2.set_shared(true);
+        for (std::uint32_t at = kMain; at < kMain + 16 * kApart; at += kApart) {
+            l2.store(at);
+            l2.go(Access::Barrier, 0);
+            l2.go(Access::Clean, at);
+            if (cleaned)
+                l2.clean_shared_line(at + 4);
+        }
+        std::uint64_t waited = 0;
+        for (std::uint32_t n = 16; n < 32; n++)  // four on their way at a time
+            waited += l2.go(n % 4 == 3 ? Access::Load : Access::Preload, kMain + n * kApart, 4, kKept, 0, 0);
+        return waited;
+    };
+    CHECK(in_place_of_written(true) + 100 * kClock < in_place_of_written(false));
 
     // Nobody waits for what is needed only later, and a load on the way does not stop the core.
     c.reset();
@@ -206,6 +226,20 @@ TEST(arm_caches_translations) {
     const std::uint64_t walks = c.now().table_walks;
     CHECK(round(c, 64, 0x1000, 0) == 64 * 7 * kClock &&
           c.now().table_walks == walks);  // each has gone when its turn comes
+
+    // One page goes, whichever address of it is named, and is looked up again although its line was found at once.
+    c.reset();
+    round(c, 8, 0x1000, 0);
+    round(c, 8, 0x1000, 0);
+    const std::uint64_t before_it = c.now().table_walks;
+    c.drop_translations(0, {.page = kMain + 0x3FFC, .space = 5});  // these are of every space
+    CHECK(!c.at_once(Access::Load, kMain + 0x3060) && c.at_once(Access::Load, kMain + 0x2040));
+    CHECK(round(c, 8, 0x1000, 0) == 15 * kClock && c.now().table_walks == before_it + 1);
+    c.drop_translations(1);
+    c.drop_translations(0, {.page = {}, .space = 0});
+    CHECK(round(c, 8, 0x1000, 0) == 0 && c.now().table_walks == before_it + 1);
+    c.drop_translations(0);
+    CHECK(round(c, 8, 0x1000, 0) == 8 * 15 * kClock && c.now().table_walks == before_it + 9);
     c.reset();
     const std::uint64_t before = c.now().near_data_misses;
     round(c, 64, 0x1000, 2);
@@ -237,6 +271,15 @@ TEST(arm_caches_branches) {
     CHECK(c.branch(0, ArmBranch::Direct, 0x200, 0x204, 0x300) ==
           8 * kClock);  // where it goes is seen only when it is there
     CHECK(c.branch(0, ArmBranch::Direct, 0x200, 0x204, 0x300) == 0);
+    for (const bool with_code : {false, true}) {  // it is told to forget
+        if (with_code) {
+            c.drop_code(0, std::nullopt);
+        } else {
+            c.drop_branches(0);
+        }
+        CHECK(c.branch(0, ArmBranch::Direct, 0x200, 0x204, 0x300) == 8 * kClock);
+        CHECK(c.branch(0, ArmBranch::Direct, 0x200, 0x204, 0x300) == 0);
+    }
     // Three in 16 bytes are more than it keeps.
     for (unsigned n = 0; n < 10; n++) {
         for (std::uint32_t at = 0x400; at < 0x40C; at += 4)
@@ -526,7 +569,8 @@ TEST(arm_waits_learnt) {
     };
     constexpr std::uint64_t kLong = 3'000'000;
     const auto near = [](std::uint64_t a, std::uint64_t b) { return a * 100 > b * 97 && a * 100 < b * 103; };
-    ArmCaches caches, others;
+    ArmCaches caches;
+    ArmCaches others;
     ArmWaits learnt;
     const std::uint64_t plain = rounds(nullptr, nullptr, 0x100, kLong);
     const std::uint64_t slow = rounds(&caches, &learnt, 0x100, kLong);
@@ -557,7 +601,8 @@ TEST(arm_waits_learnt) {
     few.add(one);
     block = {.runs = 1000, .waited = 2500};
     few.learn();
-    unsigned here = 0, elsewhere = 0;
+    unsigned here = 0;
+    unsigned elsewhere = 0;
     for (std::uint32_t n = 0; n < 512; n += 2) {
         one.address = 0x1000 + n;
         one.code = 0xE1A0'0000;
@@ -616,6 +661,90 @@ TEST(arm_caches_outlived) {
     CHECK(caches.seen(0, Access::Load)[7] == 0x1234 && caches.seen(1, Access::Load)[7] == 0x1235);
 }
 
+// Which translations an instruction takes from the TLBs, of its own core or of both.
+TEST(arm_caches_pages_that_go) {
+    struct Case {
+        std::uint32_t operation;  // with r3
+        std::uint32_t r3;
+        unsigned own, other;  // pages looked up again, of these: the code's, one of every space, one of space 0
+    };
+    constexpr std::uint32_t kAll = 0xEE08'3F17;
+    constexpr std::uint32_t kPage = 0xEE08'3F37;
+    constexpr std::uint32_t kSpace = 0xEE08'3F57;
+    constexpr std::uint32_t kPageOfAll = 0xEE08'3F77;
+    constexpr std::uint32_t kEverywhere = 0xEE08'3F13 ^ kAll;
+    for (const Case& c : std::initializer_list<Case>{{kAll, 0, 3, 0},
+                                                     {kAll ^ kEverywhere, 0, 3, 3},
+                                                     {kPage, 0x10'0000, 1, 0},
+                                                     {kPage, 0x1F'F007, 1, 0},
+                                                     {kPage ^ kEverywhere, 0x10'0000, 1, 1},
+                                                     {kPage, 0x20'0000, 1, 0},
+                                                     {kPage, 0x20'0007, 0, 0},
+                                                     {kPage, 0x30'0000, 0, 0},
+                                                     {kPageOfAll, 0x20'0007, 1, 0},
+                                                     {kPageOfAll ^ kEverywhere, 0x20'0007, 1, 1},
+                                                     {kSpace, 0, 1, 0},
+                                                     {kSpace, 7, 0, 0},
+                                                     {kSpace ^ kEverywhere, 0, 1, 1}}) {
+        constexpr std::uint32_t kSize = 0x20'0000;
+        constexpr std::uint32_t kTables = 0x4000;
+        constexpr std::array<std::uint32_t, 17> kProgram = {
+            0xE3A0'0901,  // mov r0, #0x4000
+            0xEE02'0F10,  // TTBR0
+            0xE3E0'0000,  // mvn r0, #0
+            0xEE03'0F10,  // DACR
+            0xEE11'0F10,  // mrc SCTLR
+            0xE380'0B06,  // orr r0, #0x1800
+            0xE380'0005,  // orr r0, #5
+            0xEE01'0F10,  // mcr SCTLR
+            0xF57F'F06F,  // isb
+            0xE3A0'1601,  // mov r1, #0x100000
+            0xE3A0'2602,  // mov r2, #0x200000
+            0xE591'4000,  // ldr r4, [r1]
+            0xE592'4000,  // ldr r4, [r2]
+            0,            // the operation
+            0xE591'4000,  // ldr r4, [r1]
+            0xE592'4000,  // ldr r4, [r2]
+            0xEAFF'FFFE,  // b .
+        };
+        constexpr std::uint32_t kOperation = 13 * 4;
+        constexpr std::uint32_t kEnd = 16 * 4;
+        Bus bus;
+        Diagnostics diag;
+        const auto ram = std::make_shared<Ram>(kSize);
+        bus.map_ram(0, ram, 0, kSize, "ram");
+        const auto put = [&](std::uint32_t at, std::uint32_t word) { CHECK(bus.write(at, 4, word)); };
+        for (std::uint32_t n = 0; n < kProgram.size(); n++)
+            put(4 * n, kProgram[n]);
+        put(kOperation, c.operation);
+        put(kTables, 0x0001'1C0E);
+        put(kTables + 4, 0x0011'1C0E);
+        put(kTables + 8, 0x0013'1C0E);  // the same memory, for one space
+        ArmCaches caches;
+        ArmCore one(0, bus, diag);
+        ArmCore two(1, bus, diag);
+        one.on_shared_maintenance = [&](const ArmMaintenance& m) { two.apply(m); };
+        const auto run_to = [&](ArmCore& core, std::uint32_t at) {
+            while (core.pc() != at && !diag.stopped())
+                core.run(1);
+        };
+        for (ArmCore* const core : {&one, &two}) {
+            core->map_ram(0, ram->bytes().data(), kSize);
+            core->set_cost(&arm_work_hinted, 50);
+            core->set_caches(&caches);
+            run_to(*core, kOperation);
+        }
+        const auto walks = [&](unsigned n) { return caches.counts(n).table_walks; };
+        CHECK(walks(0) == 3 && walks(1) == 3);
+        one.set_reg(3, c.r3);
+        run_to(one, kEnd);
+        two.set_reg(15, kOperation + 4);
+        run_to(two, kEnd);
+        if (diag.stopped() || walks(0) != 3 + c.own || walks(1) != 3 + c.other)
+            throw TestFailure(std::format("{:08X} of {:X}: {} and {}", c.operation, c.r3, walks(0) - 3, walks(1) - 3));
+    }
+}
+
 // The controller tells whoever has the cache, and its counters count what that one does.
 TEST(arm_caches_controller) {
     std::string told;
@@ -624,13 +753,14 @@ TEST(arm_caches_controller) {
     l2.on_control = [&](bool on) { told += on ? "on " : "off "; };
     l2.on_drop_ways = [&](std::uint32_t ways) { told += "ways " + std::to_string(ways) + " "; };
     l2.on_drop_line = [&](std::uint32_t line) { told += "line " + std::to_string(line) + " "; };
+    l2.on_clean_line = [&](std::uint32_t line) { told += "clean " + std::to_string(line) + " "; };
     l2.count = [&](unsigned event) { return event == 3 ? reads : 0; };
     l2.write(0x77C, 4, 0xFFFF);
     l2.write(0x100, 4, 1);
     l2.write(0x770, 4, 0x40);
-    l2.write(0x7B0, 4, 0x60);  // to clean one changes nothing here
+    l2.write(0x7B0, 4, 0x60);
     l2.write(0x7FC, 4, 3);
-    CHECK(told == "ways 65535 on line 64 ways 3 ");
+    CHECK(told == "ways 65535 on line 64 clean 96 ways 3 ");
     l2.write(0x208, 4, 3 << 2);
     l2.write(0x200, 4, 3);
     reads += 7;

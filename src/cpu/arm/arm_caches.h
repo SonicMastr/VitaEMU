@@ -87,12 +87,19 @@ public:
     void reset(unsigned core);
     void reset();
     void drop_code(unsigned n, std::optional<Addr> line);
-    void drop_translations(unsigned n);
+    // Which of the TLBs' translations go: those of one address, or all; those of one space and, if it is of one
+    // address, what is there for every space, or those of all.
+    struct Translations {
+        std::optional<std::uint32_t> page, space;
+    };
+    void drop_translations(unsigned n, const Translations& which = {});
+    void drop_branches(unsigned n);  // where they went the last time
 
     // The level 2 cache's controller
     void set_shared(bool on);
     void drop_shared(std::uint32_t ways);  // by a bit for each
     void drop_shared_line(Addr physical);
+    void clean_shared_line(Addr physical);
 
     const Counts& counts(unsigned core) const { return cores_[core].counts; }
     const Shared& shared() const { return shared_counts_; }
@@ -162,6 +169,7 @@ private:
     static void forget(Core& core, Line& line, bool code);
     static void note(Core& core, Line& line, const Touch& t, unsigned which);
     Line& make_room(unsigned n, Cache& cache, std::uint32_t line, bool code, std::uint64_t at);
+    SharedLine* find_shared(std::uint32_t line);
     bool in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty);
     std::uint64_t fill(unsigned n, std::uint32_t line, bool own, bool fetch, bool outer, std::uint64_t at);
     std::uint64_t from_memory(Core& core, std::uint32_t line, bool dirty, std::uint64_t at);
