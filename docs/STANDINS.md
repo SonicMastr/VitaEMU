@@ -365,8 +365,14 @@ this page, it is a bug.
 | 426 | The radio chip's timers count at 8 MHz, divided by what two registers say: one for timer 0, one for the other three. A new value for a timer that runs begins it again | The program divides by 8 and then counts microseconds, and has timer 0 come every 10 ms, which gives the 8 MHz. What a timer does with a value while it runs is a guess | `RadioTimers` (`src/hw/radio/radio_timers.cpp`); `radio_timers` | The same |
 | 427 | The radio chip's two copy engines take no time. They know the settings that the program uses, upwards and downwards, bytes and lines of 32, and stop the run at any other | How long a copy takes, and its other settings | `CopyEngines` (`src/hw/radio/copy_engines.cpp`); `radio_copy_engines` | The same |
 | 428 | The radio chip's ROM is not run while it takes the program from the kernel: `ProgramLoader` does that in its place, at once, and has the processor begin at address 0 after the last block. Every reset, the kernel's of the card too, begins with that | The ROM does it itself. Where the processor starts there, what it does before the first block, and when the bits in the card's status register go, is not known | `src/hw/radio/program_loader.cpp`, `SdioFunctions`; `radio_loader`, `radio_chip_runs_a_program`. The kernel's 390 blocks are all taken and their checksums right | A copy of the ROM |
-| 429 | Of the radio chip's blocks there are the interrupt controller, the timers, the ROM's patches, the copy engines and the three functions of the card. At a register of any other the run stops: for the firmware's program that is the first one it writes as it starts. The chip may be up to 20 us behind the console while nobody looks at it | Clocks and power, the radio with its two 8051 controllers, the MAC, Bluetooth's link controller, the keys' engine, the one-time memory; and the ROM, which the program calls from its start on and no update has | `RadioChip`; `docs/hardware/radio.md`; `radio_chip_*` | A copy of the ROM from a console, which is the owner's to decide, and then block after block as the program asks for them |
+| 429 | Of the radio chip there is no 8051 of its two radios, no link controller of Bluetooth, no engine for the keys and nothing in the air. At a register that no block here has, and when the program sends a radio's 8051 its program, the run stops. The chip may be up to 20 us behind the console while nobody looks at it | The blocks there are answer what its program asks as it starts; the ROM, which that calls from its start on, no update has | `RadioChip`; `docs/hardware/radio.md`; `radio_chip_*` | A copy of the ROM from a console, which is the owner's to decide, and then block after block as the program asks for them |
 | 430 | What an SD controller says it is capable of (`0x40`, `0x48`) and its register `0x80` read 0 | A kit's driver prints them on the console's text line when nobody answers a command, as for the first ones to a Wi-Fi chip, and uses none of them | `Sdif::read` (`src/hw/soc/sdif.cpp`); `sdif_registers_a_driver_prints` | What a kit prints there, or a program of ours that reads them |
+| 431 | The radio chip has a crystal of 26 MHz and is of revision B2 (`0x40`), the radio never has its frequency, and its thermometer always says 64. Its multiplier runs at 40 MHz as the program begins | The program knows ten crystals and compares the revision with several; what a console's straps and register say is not known. The 40 MHz it takes for granted | `RadioClocks` (`src/hw/radio/radio_clocks.cpp`); `radio_clocks_*` | Those registers of a console's chip |
+| 432 | The radio chip's slow clock has exactly 32,768 Hz, and a measurement of it takes as many whole ticks as the program asks for, and one | That is the clock the program reckons with; a real one is off by a little, which is why it is measured | `SlowClock` (`src/hw/radio/slow_clock.cpp`); `radio_slow_clock*` | The same |
+| 433 | A transfer on the radio chip's serial bus is over at once. The radios and the analog part keep what is written and answer with "ready" where the program waits for that; the crystal's trim is in the middle of its range. No flash or EEPROM is behind it | What each register does in the radio is not published, and the program only waits for a few bits | `RadioSerial`, `RadioUnit` (`src/hw/radio/radio_serial.cpp`, `radio_units.cpp`); `radio_serial*`, `radio_units*` | A program of ours on the chip |
+| 434 | The radio chip's baseband is through with every measurement at once and finds 0 | As with the radios | `RadioBaseband` (`src/hw/radio/radio_baseband.cpp`); `radio_baseband` | The same |
+| 435 | Nothing is written in the radio chip's memory for what was measured of it | A maker may leave it empty, and the program then takes its own values; whether a console's is, is not known | `RadioPins` (`src/hw/radio/radio_pins.cpp`); `radio_pins` | That memory of a console's chip |
+| 436 | What takes the radio chip's frames from the air has nobody in the air: it stops and holds a queue at once, and no frame comes or goes | Stage 3 of the chip's design | `RadioMac` (`src/hw/radio/radio_mac.cpp`); `radio_mac_*` | The work itself, once the program runs |
 
 ## What the open ones wait for
 
@@ -379,14 +385,14 @@ the row.
 21, 34, 40, 44, 45, 51, 55, 56, 60, 77, 80, 84, 85, 96-98, 102-105, 116, 135, 136, 165-168, 170,
 171, 183, 210, 214, 220, 222, 260, 262, 275, 314, 320, 321, 359.
 
-**Needs a part to measure or to copy from** (220). A development kit, a console, a card, a chip or a
+**Needs a part to measure or to copy from** (226). A development kit, a console, a card, a chip or a
 dump of one: no source we have says what the real one does.
 1, 3-11, 13, 16, 18-20, 23-27, 30, 31, 35, 36, 39, 41, 42, 50, 54, 58, 64, 65, 68, 70, 71, 73, 76,
 82, 83, 87-94, 99-101, 106, 108, 111-113, 117, 123-125, 128-130, 132, 137-139, 141, 142, 144, 151,
 153, 154, 158, 160-163, 169, 173-176, 178, 179, 181, 182, 187-190, 192, 195, 196, 199-204, 206-209,
 211-213, 216, 218, 219, 221, 227, 230, 233-236, 238, 246-256, 261, 263, 266, 268, 272, 274, 276,
 277, 280-286, 288, 292, 296-298, 304-307, 310, 315, 317-319, 323-325, 336-338, 342-345, 358,
-363-374, 377-381, 385, 387-403, 405, 407, 409-411, 413, 416-420, 424-428, 430.
+363-374, 377-381, 385, 387-403, 405, 407, 409-411, 413, 416-420, 424-428, 430-436.
 
 **Not described anywhere, and no program we have uses it** (31). There is nothing to build from and
 nothing to try it with yet.

@@ -6,9 +6,9 @@ every start. VitaEMU has two of this chip, and both are off unless asked for:
 | | |
 |---|---|
 | `--wifi` | a chip that is made up: it takes the program, throws it away and answers in its place. It works, with an access point and a keyboard: [network.md](network.md#wi-fi) |
-| `--wifi --wifi-rom <file>` | the chip itself, which runs that program. Begun: it loads and starts it, and the run stops at the first register that is not modelled. It needs a copy of the chip's own ROM, 288 KB, which no update has |
+| `--wifi --wifi-rom <file>` | the chip itself, which runs that program. Begun: it loads and starts it, and the run stops at the first thing that is not modelled. It needs a copy of the chip's own ROM, 288 KB, which no update has |
 
-The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 in
+The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 and 431 to 436 in
 [STANDINS](../STANDINS.md).
 
 | Part | Where |
@@ -17,7 +17,7 @@ The design and the order of what comes next are in `docs/superpowers/specs/2027-
 | The one that is made up | `src/hw/board/wifi_chip.*`, `bluetooth_half.*`, `bluetooth_keyboard.*` |
 | The processor, ARMv5TE, interpreted | `src/cpu/armv5` |
 | The chip, with its clock and memories | `src/hw/radio/radio_chip.*` |
-| Its blocks | `src/hw/radio`: `radio_interrupts`, `radio_timers`, `rom_patches`, `copy_engines`, `sdio_functions`, `program_loader` |
+| Its blocks | `src/hw/radio`: `radio_interrupts`, `radio_timers`, `rom_patches`, `copy_engines`, `sdio_functions`, `program_loader`, `radio_clocks`, `slow_clock`, `radio_serial`, `radio_units`, `radio_baseband`, `radio_pins`, `radio_mac` |
 
 Below is what the blocks do as far as the program shows it. Registers are 32 bits wide if nothing is said.
 
@@ -76,7 +76,51 @@ Two. Length `0x00`, source `0x10`, destination `0x20`, control `0x40`, each with
 to 5 the ways of source and destination (0 upwards, 1 downwards), 6 to 8 how much at a time (5 one byte, 7 32), bit 12 starts it, bit 20 ends it. Downwards, the
 addresses are those of the last piece. When it is through, the length is 0.
 
+## Clocks and power: `0x80002000`
+
+| Offset | |
+|---|---|
+| `0x00` | what the board has: bits 9 to 11 the crystal (4: 26 MHz), bit 4 a slow clock from outside |
+| `0x18` | the chip's revision, in the lowest byte |
+| `0x70` | bit 17: the radio's synthesizer has its frequency |
+| `0x80`, `0x88`, `0x8C` | events on line 22: two registers of which may interrupt, and which came. Writing a 0 clears |
+| `0x190`, `0x198`, `0x19C` | the same for the radio's on line 30 |
+| `0xE4`, `0xF8` | the thermometer: bit 13 of the first starts it, bit 17 of the second says that it is through, bits 18 to 25 the value |
+| `0x108` | bits 16 to 19: the processor's speed, a choice of 16 |
+| `0x10C`, `0x110`; `0x17C`, `0x180`; `0x184`, `0x1A0` | what each choice means, four bits each: which clock of the multiplier, which of the second one, how far the crystal is divided |
+| `0x120` | which of them it is: bits 30 and 31 are 2 for the multiplier's |
+
+## The slow clock: `0x80002400`
+
+32,768 Hz, which also counts while the chip sleeps: `0x34`. Bit 15 of `0x04` measures it against the crystal, for at least as many of the
+crystal's cycles as `0x30` says; `0x24` and `0x2C` are then the cycles and the ticks, and bit 0 of `0x38` says so. Bit 5 of `0x08` counts
+down from `0x90` and wakes the chip, by event 5 of line 22.
+
+## The serial bus: `0x90000800`
+
+To the radios and the analog part, which are lists of registers of a byte. `0x04` says to whom (bit 3 the Wi-Fi radio, 11 the analog part, 12 the
+Bluetooth radio; bit 14 means the memory of its processor), `0x28` the register, `0x24` the value, `0x08` starts, `0x1C` says how it went
+(bit 3: nobody answered). Each of the radios has an 8051, whose program comes over this bus too: first its length, then two bytes at a
+time, then the sum of all.
+
+## The baseband: `0x90002000`
+
+Registers of a byte, one in every word. `0x10D` asks for its clock (bit 7) and says that it runs (bit 6); `0x3B7` and `0x3B8` begin a
+measurement and say that it is through.
+
+## Pins and the chip's own measurements: `0x90000000`
+
+What a pin is for at `0x200`, `0x204`, `0x25C` and `0x260`, its level at `0x20C` and `0x268`. At `0x400`, 32 bytes of which each can be written once:
+the maker keeps there what was measured of this chip.
+
+At `0x90014000` the program reads after it has changed a clock, and throws away what it gets: the read waits for the change.
+
+## What takes frames from the air: `0x8000A000`
+
+`0x254` holds a queue and `0x258` says that it is held; `0x650` stops all, and bits 4 and 5 of `0x658` say that it stands. `0x310` reads (bit 9) and
+writes (bit 10) a table of addresses through `0x314` and `0x318`. `0x600` and `0x604` are the clock that all in a network share, in microseconds.
+
 ## What was seen
 
-With 3.74's kernel on a console from a shop: it finds the chip, sends the 390 parts, each of which has the right checksum, and the program starts. It stops at
-its first register, the one at `0x8000200C` of the block for clocks and power. That was with an empty file in the ROM's place, which is enough to get there.
+With 3.74's kernel on a console from a shop: it finds the chip, sends the 390 parts, each of which has the right checksum, and the program starts. It sets
+clocks and interrupts and goes on in the ROM. With an empty file in the ROM's place, which is enough to get there, the run stops behind the ROM's end.

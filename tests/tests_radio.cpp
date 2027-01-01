@@ -2,15 +2,23 @@
 // in by the kernel's protocol. tests_wifi.cpp is about the chip that is made up.
 #include <algorithm>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <string>
 
 #include "hw/radio/copy_engines.h"
 #include "hw/radio/program_loader.h"
+#include "hw/radio/radio_baseband.h"
 #include "hw/radio/radio_chip.h"
+#include "hw/radio/radio_clocks.h"
 #include "hw/radio/radio_interrupts.h"
+#include "hw/radio/radio_mac.h"
+#include "hw/radio/radio_pins.h"
+#include "hw/radio/radio_serial.h"
 #include "hw/radio/radio_timers.h"
+#include "hw/radio/radio_units.h"
 #include "hw/radio/rom_patches.h"
+#include "hw/radio/slow_clock.h"
 #include "test_util.h"
 
 namespace vitaemu {
@@ -225,6 +233,175 @@ TEST(radio_copy_engines) {
     CHECK(!diag.stopped());
     copies(0, 0x1000, 0x1FF0, 64, 0x1BC0);
     CHECK(diag.stopped());
+}
+
+TEST(radio_clocks_of_the_processor) {
+    Around around;
+    RadioClocks clocks(around.wires);
+    CHECK(clocks.read(0, 4) >> 9 == 4);  // a crystal of 26 MHz
+    CHECK(clocks.cycle() == 25'000);     // as the ROM leaves it
+    clocks.write(0x118, 4, 0);
+    CHECK(clocks.read(0x120, 4) == 6);  // from the crystal now
+    CHECK(clocks.cycle() == 10'000'000 / (260 / 32));
+    clocks.write(0x184, 4, 0x0000'0040);  // the slowest choice but one: the crystal, by 2
+    clocks.write(0x108, 4, 1u << 16);
+    CHECK(clocks.read(0x120, 4) == 4u << 8);
+    CHECK(clocks.cycle() == 10'000'000 / 130);
+
+    clocks.write(0x110, 4, 0x0000'0900);  // choice 10: the multiplier's tenth clock, 80 MHz
+    clocks.write(0x108, 4, 10u << 16);
+    CHECK(clocks.read(0x120, 4) >> 30 == 0);  // it does not run yet
+    clocks.write(0x118, 4, 1u << 26);
+    CHECK(clocks.read(0x120, 4) == (2u << 30 | 9));
+    CHECK(clocks.cycle() == 12'500);
+}
+
+TEST(radio_clocks_wake_up) {
+    Around around;
+    RadioClocks clocks(around.wires);
+    clocks.raise(0x30);
+    CHECK(around.lines == 0 && clocks.read(0x8C, 4) == 0x30);
+    clocks.write(0x80, 4, 0x20);
+    CHECK(around.lines == 1u << 22);
+    clocks.write(0x8C, 4, ~0x20u);
+    CHECK(around.lines == 0 && clocks.read(0x8C, 4) == 0x10);
+    clocks.write(0x74, 4, 1u << 31 | 3);  // what is behind an index
+    clocks.write(0x78, 4, 0x1234);
+    clocks.write(0x74, 4, 3);
+    CHECK(clocks.read(0x78, 4) == 0x1234);
+    clocks.write(0x78, 4, 0x5678);
+    CHECK(clocks.read(0x78, 4) == 0x1234);
+}
+
+TEST(radio_slow_clock) {
+    Around around;
+    unsigned woken = 0;
+    SlowClock clock(around.wires, [&] { woken++; });
+    CHECK(clock.read(0x34, 4) == 0);
+    around.scheduler.advance(1'000'000 * kUs);
+    CHECK(clock.read(0x34, 4) == 32'768);
+
+    clock.write(0x30, 4, 26'000);  // at least a millisecond of the crystal
+    clock.write(0x04, 4, 1u << 15);
+    CHECK(!(clock.read(0x38, 4) & 1));
+    around.scheduler.advance(1'100 * kUs);
+    CHECK(clock.read(0x38, 4) & 1);
+    CHECK(clock.read(0x2C, 4) == 33 && clock.read(0x24, 4) == 33 * 26'000'000ull / 32'768);
+
+    clock.write(0x90, 4, 32);
+    clock.write(0x08, 4, 1u << 5);
+    CHECK(clock.read(0x8C, 4) == 32 && !woken);
+    around.scheduler.advance(1'100 * kUs);
+    CHECK(woken == 1 && clock.read(0x8C, 4) == 0);
+    clock.write(0x08, 4, 0);
+    clock.write(0x08, 4, 1u << 5);
+    clock.write(0x08, 4, 0);  // stopped before it is through
+    around.scheduler.advance(1'100 * kUs);
+    CHECK(woken == 1);
+}
+
+struct Unit final : SerialUnit {
+    std::map<std::uint16_t, unsigned> registers, program;
+    std::uint8_t read(std::uint16_t at) override { return static_cast<std::uint8_t>(registers[at]); }
+    void write(std::uint16_t at, std::uint8_t value) override { registers[at] = value; }
+    void load(std::uint16_t at, std::uint16_t value) override { program[at] = value; }
+};
+
+TEST(radio_serial_bus) {
+    Unit wifi;
+    Unit analog;
+    Unit bluetooth;
+    RadioSerial bus({wifi, analog, bluetooth});
+    const auto put = [&bus](std::uint32_t configuration, std::uint32_t at, std::uint32_t value) {
+        bus.write(0x04, 2, configuration);
+        bus.write(0x28, 2, at);
+        bus.write(0x24, 2, value);
+    };
+    put(0x358, 7, 0x12);
+    CHECK(bus.read(0x24, 1) == 0x12 && bus.read(0x1C, 2) == 0);
+    put(0xB50, 7, 0x34);
+    put(0x1350, 7, 0x56);
+    put(0x5350, 0x8000, 0x789A);
+    CHECK(wifi.registers[7] == 0x12 && analog.registers[7] == 0x34 && bluetooth.registers[7] == 0x56);
+    CHECK(bluetooth.program[0x8000] == 0x789A && !bluetooth.registers.contains(0x8000));
+    put(2, 7, 0x77);  // an EEPROM, which is not there
+    CHECK(bus.read(0x24, 1) == 0xFF && bus.read(0x1C, 1) == 8);
+    CHECK(throws<UnmappedOffset>([&] { bus.read(0x14, 2); }));
+}
+
+TEST(radio_baseband) {
+    RadioBaseband baseband;
+    baseband.write(4 * 0x10D, 4, 0x80);
+    CHECK(baseband.read(4 * 0x10D, 1) == 0xC0);
+    baseband.write(4 * 0x10D, 4, 0x40);
+    CHECK(baseband.read(4 * 0x10D, 1) == 0);
+    baseband.write(4 * 0x3B8, 4, 0x18);
+    CHECK(baseband.read(4 * 0x3B8, 4) == 0x18);
+    baseband.write(4 * 0x3B7, 4, 0x80);
+    CHECK(baseband.read(4 * 0x3B8, 4) == 0x98);
+    baseband.write(4 * 0x3B7, 4, 0);
+    CHECK(baseband.read(4 * 0x3B8, 4) == 0x18);
+}
+
+TEST(radio_pins) {
+    RadioPins pins;
+    pins.write(0x20C, 4, 0x8001);
+    CHECK(pins.read(0x20C, 4) == 0x8001);
+    CHECK(pins.read(0x404, 2) == 0);
+    CHECK(throws<UnmappedOffset>([&] { pins.write(0x404, 2, 1); }));
+    CHECK(throws<UnmappedOffset>([&] { pins.read(0x800 - 4, 4); }));
+}
+
+TEST(radio_units_say_when_they_are_ready) {
+    Diagnostics diag;
+    WifiRadio wifi(diag);
+    AnalogPart analog(diag);
+    BluetoothRadio bluetooth(diag);
+    wifi.write(0xC7, 0x03);
+    CHECK(wifi.read(0xC7) == 0x03 && wifi.read(0xC8) == 0x01);
+    wifi.write(0xC7, 0x05);
+    CHECK(wifi.read(0xC8) == 0x02);
+    CHECK(analog.read(0x0F) == 0x66 && !(analog.read(0x11) & 0x40) && !analog.read(0x14));
+    analog.write(0x34, 0x06);
+    analog.write(0x39, 0x80);
+    CHECK(analog.read(0x11) == (0x40 | 51) && analog.read(0x14) == 0x10);
+    CHECK(bluetooth.read(0x170) == 0);
+    bluetooth.write(0x16F, 0x0F);
+    CHECK(bluetooth.read(0x170) == 0x0F);
+    CHECK(!diag.stopped());
+    bluetooth.load(0x8000, 0x1384);
+    CHECK(diag.stopped());
+}
+
+TEST(radio_mac_without_an_air) {
+    Around around;
+    RadioMac mac(around.wires);
+    mac.write(0x254, 4, 5);
+    CHECK(mac.read(0x258, 4) == 5);
+    CHECK(mac.read(0x658, 4) == 0);
+    mac.write(0x650, 4, 3);
+    mac.write(0x658, 4, 0);
+    CHECK(mac.read(0x658, 4) == 0x30);
+
+    mac.write(0x314, 4, 0x33221100);
+    mac.write(0x318, 4, 0x5544);
+    mac.write(0x310, 4, 0x4C1);
+    mac.write(0x314, 4, 0);
+    mac.write(0x318, 4, 0);
+    mac.write(0x310, 4, 0x2C0);  // another one
+    CHECK(mac.read(0x310, 4) == 0 && mac.read(0x314, 4) == 0);
+    mac.write(0x310, 4, 0x2C1);
+    CHECK(mac.read(0x314, 4) == 0x33221100 && mac.read(0x318, 4) == 0x5544);
+
+    mac.write(0x604, 4, 2);
+    mac.write(0x600, 4, 0xFFFFFFFF);
+    CHECK(mac.read(0x604, 4) == 2 && mac.read(0x600, 4) == 0xFFFFFFFF);
+    around.scheduler.advance(1 * kUs);
+    CHECK(mac.read(0x604, 4) == 3 && mac.read(0x600, 4) == 0);
+    around.scheduler.advance(9 * kUs);
+    mac.write(0x600, 4, 5);  // back
+    CHECK(mac.read(0x604, 4) == 3 && mac.read(0x600, 4) == 5);
+    CHECK(throws<UnmappedOffset>([&] { mac.read(0x00C, 4); }));
 }
 
 // ---------------------------------------------------------------- the whole chip

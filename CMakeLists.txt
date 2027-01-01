@@ -425,11 +425,18 @@ target_link_libraries(vitaemu_armv5 PUBLIC vitaemu_core)
 add_library(vitaemu_radio STATIC
     src/hw/radio/copy_engines.cpp
     src/hw/radio/program_loader.cpp
+    src/hw/radio/radio_baseband.cpp
     src/hw/radio/radio_chip.cpp
+    src/hw/radio/radio_clocks.cpp
     src/hw/radio/radio_interrupts.cpp
+    src/hw/radio/radio_mac.cpp
+    src/hw/radio/radio_pins.cpp
+    src/hw/radio/radio_serial.cpp
     src/hw/radio/radio_timers.cpp
+    src/hw/radio/radio_units.cpp
     src/hw/radio/rom_patches.cpp
-    src/hw/radio/sdio_functions.cpp)
+    src/hw/radio/sdio_functions.cpp
+    src/hw/radio/slow_clock.cpp)
 target_link_libraries(vitaemu_radio PUBLIC vitaemu_armv5 vitaemu_hw)
 
 add_library(vitaemu_ge STATIC

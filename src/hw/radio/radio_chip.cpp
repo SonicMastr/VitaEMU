@@ -1,16 +1,25 @@
 #include "hw/radio/radio_chip.h"
 
 #include <algorithm>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
 #include "hw/radio/copy_engines.h"
 #include "hw/radio/program_loader.h"
+#include "hw/radio/radio_baseband.h"
+#include "hw/radio/radio_clocks.h"
 #include "hw/radio/radio_interrupts.h"
+#include "hw/radio/radio_mac.h"
+#include "hw/radio/radio_pins.h"
+#include "hw/radio/radio_serial.h"
 #include "hw/radio/radio_timers.h"
+#include "hw/radio/radio_units.h"
 #include "hw/radio/radio_wires.h"
 #include "hw/radio/rom_patches.h"
 #include "hw/radio/sdio_functions.h"
+#include "hw/radio/slow_clock.h"
+#include "hw/register_list.h"
 
 namespace vitaemu {
 
@@ -18,11 +27,12 @@ namespace {
 constexpr Addr kProgram = 0, kRom = 0x03F0'0000, kData = 0x0400'0000, kPackets = 0xC000'0000;
 constexpr std::size_t kProgramSize = 0x10'0000, kDataSize = 0x1'0000, kPacketsSize = 0x4'0000;
 
-constexpr Picoseconds kCycle = 25'000;     // of the processor: 40 MHz
 constexpr Picoseconds kTurn = 20'000'000;  // so long it may be behind the console, unless somebody looks at it
 
 constexpr std::uint32_t kSeveral = 0x1000;  // an address that stands for several ports
 constexpr std::size_t kBlock = 256;         // each of their packets begins at one
+
+constexpr std::uint32_t kAwake = 1u << 5;  // of what the chip wakes up for: the slow clock's countdown
 
 std::shared_ptr<Ram> filled(ByteSpan data) {
     auto ram = std::make_shared<Ram>(data.size());
@@ -56,12 +66,24 @@ struct RadioChip::Chip {
     std::shared_ptr<Ram> packets = std::make_shared<Ram>(kPacketsSize);
     Bytes rom_code;  // as the processor fetches it
     ArmV5 cpu;
-    bool started = false;    // it has its program
-    bool executing = false;  // the processor is in the middle of a run
+    bool started = false;   // it has its program
+    Picoseconds cycle = 0;  // the processor's, while it is in the middle of a run; 0 when it is not
     RadioWires wires;
     std::shared_ptr<RadioInterrupts> interrupts = std::make_shared<RadioInterrupts>();
     std::shared_ptr<RadioTimers> timers = std::make_shared<RadioTimers>(wires);
     std::shared_ptr<RomPatches> patches;
+    std::shared_ptr<RadioClocks> clocks = std::make_shared<RadioClocks>(wires);
+    std::shared_ptr<SlowClock> slow_clock = std::make_shared<SlowClock>(wires, [this] { clocks->raise(kAwake); });
+    WifiRadio wifi{diag};
+    AnalogPart analog{diag};
+    BluetoothRadio bluetooth{diag};
+    std::shared_ptr<RadioSerial> serial = std::make_shared<RadioSerial>(RadioSerial::Units{wifi, analog, bluetooth});
+    std::shared_ptr<RadioMac> mac = std::make_shared<RadioMac>(wires);
+    std::shared_ptr<RadioBaseband> baseband = std::make_shared<RadioBaseband>();
+    std::shared_ptr<RadioPins> pins = std::make_shared<RadioPins>();
+    // The program reads here after it has changed a clock, to wait for that, and throws the answer away.
+    std::shared_ptr<RegisterList> bus_end = std::make_shared<RegisterList>(
+        "radio chip bus", std::map<Addr, RegisterList::Kind>{{0, RegisterList::Kind::ReadZero}});
     std::shared_ptr<CopyEngines> copies = std::make_shared<CopyEngines>(bus, diag);
     std::shared_ptr<SdioFunctions> sdio = std::make_shared<SdioFunctions>(wires, bus);
     ProgramLoader loader{bus, diag};
@@ -76,7 +98,7 @@ struct RadioChip::Chip {
                {kData, data->bytes()},
                {kPackets, packets->bytes()}},
               bus, diag),
-          wires{diag, scheduler, [this] { return scheduler.now() + (executing ? cpu.cycles_so_far() * kCycle : 0); },
+          wires{diag, scheduler, [this] { return scheduler.now() + cpu.cycles_so_far() * cycle; },
                 [this](unsigned line, bool level) { interrupts->set_line(line, level); }, [this] { cpu.end_run(); }},
           patches(std::make_shared<RomPatches>(rom->bytes(), rom_code, [this] { return cpu.last_trap(); })) {
         bus.map_ram(kProgram, program, 0, kProgramSize, "radio chip program");
@@ -84,10 +106,17 @@ struct RadioChip::Chip {
         bus.map_ram(kData, data, 0, kDataSize, "radio chip data");
         bus.map_ram(kPackets, packets, 0, kPacketsSize, "radio chip packets");
         bus.map_device(0x8000'0100, SdioFunctions::kFunctions * SdioFunctions::kEach, sdio);
+        bus.map_device(0x8000'2000, RadioClocks::kSize, clocks);
+        bus.map_device(0x8000'2400, SlowClock::kSize, slow_clock);
         bus.map_device(0x8000'2800, 0x200, interrupts);
         bus.map_device(0x8000'3000, 0x100, timers);
         bus.map_device(0x8000'3800, 0x100, patches);
+        bus.map_device(0x8000'A000, RadioMac::kSize, mac);
         bus.map_device(0x8000'E800, 0x100, copies);
+        bus.map_device(0x9000'0000, RadioPins::kSize, pins);
+        bus.map_device(0x9000'0800, RadioSerial::kSize, serial);
+        bus.map_device(0x9000'2000, RadioBaseband::kSize, baseband);
+        bus.map_device(0x9001'4000, 4, bus_end);
         bus.set_observer(&diag);
         interrupts->on_change = [this](bool irq, bool fiq) {
             cpu.set_irq(ArmV5::kIrq, irq);
@@ -101,6 +130,15 @@ struct RadioChip::Chip {
         patches->reset();
         copies->reset();
         sdio->reset();
+        clocks->reset();
+        slow_clock->reset();
+        serial->reset();
+        mac->reset();
+        baseband->reset();
+        pins->reset();
+        wifi.reset();
+        analog.reset();
+        bluetooth.reset();
         loader.reset();
         for (const auto& memory : {program, data, packets})
             std::ranges::fill(memory->bytes(), std::uint8_t{0});
@@ -128,10 +166,9 @@ struct RadioChip::Chip {
                 scheduler.advance(next);
                 continue;
             }
-            executing = true;
-            const RunResult result = cpu.run((next + kCycle - 1) / kCycle);
-            executing = false;
-            scheduler.advance(result.cycles * kCycle);
+            cycle = clocks->cycle();
+            const RunResult result = cpu.run((next + cycle - 1) / cycle);
+            scheduler.advance(result.cycles * std::exchange(cycle, 0));
         }
     }
 };

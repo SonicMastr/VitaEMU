@@ -62,6 +62,9 @@ and stops at its first register (`0x8000200C`).
 With the ROM: from the loader to "I am ready" (`0xFEDC` in the scratch register) and the answer to the kernel's first question, what
 the chip is. Needs the clock and power registers, the radio's serial bus, the two 8051 with their programs, and calibration data.
 
+Begun on 2027-01-01, without the ROM: clocks and power, the slow clock, the serial bus with the radios and the analog part as lists of
+registers, the baseband, the pins, and the MAC without an air. The program now gets as far as its first call of the ROM.
+
 ### Stage 3: an air for Wi-Fi
 
 The radio's queues in packet memory, its clock, beacons. Behind it an access point like the one `--network` has now, but at the level of
