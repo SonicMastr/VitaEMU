@@ -292,7 +292,7 @@ struct Scene : World {
         end.push_back({0xFB24'0000 | gamma, 0x0120'0082 | mean});
         Words details(64, 0);
         // What the library and the driver send with every picture
-        details[8] = samples ? 2 : 0;
+        details[8] = samples == 0x4000'0000 ? 1 : samples ? 2 : 0;
         details[6] = 0x80;
         details[9] = 0xE9;
         details[21] = details[22] = 0x1E3C'E508;
