@@ -3,7 +3,7 @@
 A development kit gets a wired network through its multi connector: a USB Ethernet adapter there makes USB port 2 a host.
 The 3.65 update for kits has drivers for two adapters, SMSC's LAN9500 and Realtek's RTL8152; VitaEMU
 has both. `--network-adapter realtek` takes the second, and SMSC's is the default except for a PS TV.
-The Wi-Fi chip is not there unless `--wifi` puts [a made-up one](#wi-fi) in: the real one runs firmware that the kernel sends it on top of a ROM nobody has published. The design with
+The Wi-Fi chip is not there unless `--wifi` puts [a made-up one](#wi-fi) in: the real one runs firmware that the kernel sends it on top of a ROM nobody has published. It is [begun](radio.md). The design with
 the ways that were compared is `docs/superpowers/specs/2026-12-24-network-design.md`.
 
 ```

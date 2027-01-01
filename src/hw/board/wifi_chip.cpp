@@ -12,10 +12,7 @@
 namespace vitaemu {
 
 namespace {
-// The card's own registers
-constexpr unsigned kEnable = 0x02, kReady = 0x03, kInterrupts = 0x04, kPending = 0x05, kAbort = 0x06;
-constexpr std::uint32_t kCis = 0x1000, kCisSize = 0x100;  // of each function
-// Those of a function
+// Registers of a function
 constexpr unsigned kAskMask = 0x02, kAsks = 0x03, kLoadLength = 0x40, kCardStatus = 0x30, kScratch = 0x60,
                    kPortAt = 0x78;
 constexpr std::uint32_t kSeveral = 0x1000;  // in a port's address
@@ -38,33 +35,6 @@ constexpr std::uint8_t kSleeps = 0x0B, kSentAway = 0x08, kLetIn = 0x2B;  // even
 constexpr std::uint8_t kLoadReady = 0x01, kIoReady = 0x08;
 constexpr std::uint16_t kRuns = 0xFEDC;
 constexpr std::uint32_t kHeader = 16, kMostAtOnce = 2048;
-
-Bytes cis(unsigned function) {
-    Bytes out;
-    const auto put = [&](std::uint8_t kind, std::initializer_list<int> body) {
-        out.push_back(kind);
-        out.push_back(static_cast<std::uint8_t>(body.size()));
-        for (const int b : body)
-            out.push_back(static_cast<std::uint8_t>(b));
-    };
-    const int product = 0x18 + static_cast<int>(function);  // 0x9119 Wi-Fi, 0x911A Bluetooth
-    put(0x20, {0xDF, 0x02, product, 0x91});
-    put(0x21, {0x0C, 0x00});
-    if (!function) {
-        put(0x22, {0x00, 0x00, 0x02, 0x32});
-    } else {
-        Bytes body(42);
-        body[0] = 1;
-        body[1] = 1;
-        body[13] = 2;  // blocks of up to 512 bytes
-        out.push_back(0x22);
-        out.push_back(42);
-        out.insert(out.end(), body.begin(), body.end());
-    }
-    out.push_back(0xFF);
-    out.resize(kCisSize, 0xFF);
-    return out;
-}
 
 std::uint32_t le16(ByteSpan data, std::size_t at) { return static_cast<std::uint32_t>(data[at] | data[at + 1] << 8); }
 
@@ -111,7 +81,7 @@ std::string words(ByteSpan data, std::size_t most) {
 
 WifiChip::WifiChip(Diagnostics& diag, Scheduler& scheduler, const Mac& mac, NetLink* network, NetLink::Turn turn,
                    const std::string& password)
-    : diag_(diag),
+    : RadioCard(diag),
       scheduler_(scheduler),
       bluetooth(diag, scheduler, mac),
       mac_(mac),
@@ -134,13 +104,7 @@ void WifiChip::leave() {
     }
 }
 
-void WifiChip::reset() {
-    common_.fill(0);
-    common_[0x00] = 0x32;  // SDIO 2.0
-    common_[0x01] = 0x02;
-    common_[0x08] = 0x13;  // reads while it writes, many blocks at once, and asks between them
-    common_[0x13] = 0x01;  // high speed
-    common_[0x0A] = kCis >> 8;
+void WifiChip::functions_reset() {
     for (auto& regs : regs_)
         regs.fill(0);
     auto& wifi = regs_[1];
@@ -150,7 +114,7 @@ void WifiChip::reset() {
         for (unsigned n = 0; n < 3; n++)
             regs_[f][kPortAt + n] = static_cast<std::uint8_t>(kPort >> 8 * n);
     }
-    selected_ = awake_ = runs_ = false;
+    runs_ = false;
     kind_ = left_ = 0;
     taken_ = 0;
     for (auto& queue : out_)
@@ -160,172 +124,27 @@ void WifiChip::reset() {
     given_.clear();
     bluetooth.reset();
     leave();
-    line();
 }
 
-void WifiChip::line() {
-    bool level = false;
-    for (unsigned f = 1; f < kFunctions; f++) {
-        if ((common_[kInterrupts] & 1) && (common_[kInterrupts] >> f & 1) && (regs_[f][kAsks] & regs_[f][kAskMask]))
-            level = true;
-    }
-    if (level != level_) {
-        level_ = level;
-        if (on_interrupt)
-            on_interrupt(level);
-    }
+bool WifiChip::asks(unsigned function) const { return regs_[function][kAsks] & regs_[function][kAskMask]; }
+
+std::uint8_t WifiChip::read_register(unsigned function, std::uint32_t at) {
+    if (at >= regs_[function].size())
+        return 0;
+    const std::uint8_t value = regs_[function][at];
+    if (at == kAsks)
+        regs_[function][at] = 0;  // reading is what ends it
+    return value;
 }
 
-std::uint8_t WifiChip::read(unsigned function, std::uint32_t at) {
-    if (function) {
-        if (at >= regs_[function].size())
-            return 0;
-        const std::uint8_t value = regs_[function][at];
-        if (at == kAsks) {  // reading is what ends it
-            regs_[function][at] = 0;
-            line();
-        }
-        return value;
-    }
-    if (at >= kCis && at < kCis + kFunctions * kCisSize)
-        return cis((at - kCis) / kCisSize)[(at - kCis) % kCisSize];
-    if (at >= 0x100 && at < 0x100 * kFunctions) {  // what each function is
-        const unsigned f = at / 0x100;
-        const std::uint32_t there = kCis + f * kCisSize;
-        switch (at % 0x100) {
-        case 0x09: return static_cast<std::uint8_t>(there);
-        case 0x0A: return static_cast<std::uint8_t>(there >> 8);
-        case 0x0B: return static_cast<std::uint8_t>(there >> 16);
-        case 0x10: return regs_[f][0xF0];
-        case 0x11: return regs_[f][0xF1];
-        default: return 0;
-        }
-    }
-    if (at == kReady)
-        return common_[kEnable];
-    if (at == kPending) {
-        std::uint8_t out = 0;
-        for (unsigned f = 1; f < kFunctions; f++)
-            out |= static_cast<std::uint8_t>((regs_[f][kAsks] & regs_[f][kAskMask] ? 1 : 0) << f);
-        return out;
-    }
-    return at < 0x100 ? common_[at] : 0;
+void WifiChip::write_register(unsigned function, std::uint32_t at, std::uint8_t value) {
+    if (at < regs_[function].size())
+        regs_[function][at] = value;
 }
 
-void WifiChip::write(unsigned function, std::uint32_t at, std::uint8_t value) {
-    if (function) {
-        if (at < regs_[function].size()) {
-            regs_[function][at] = value;
-        }
-    } else if (at == kAbort && (value & 8)) {
-        reset();
-    } else if (at >= 0x100 && at < 0x100 * kFunctions && (at % 0x100 == 0x10 || at % 0x100 == 0x11)) {
-        regs_[at / 0x100][0xF0 + at % 0x10] = value;
-    } else if (at < 0x100) {
-        common_[at] = value;
-    }
-    line();
-}
-
-std::size_t WifiChip::size_of(std::uint32_t argument) const {
-    const unsigned count = argument & 0x1FF;
-    if (!(argument >> 27 & 1))
-        return count ? count : 512;
-    const unsigned function = argument >> 28 & 7;
-    const std::size_t block =
-        function ? regs_[function][0xF0] | regs_[function][0xF1] << 8 : common_[0x10] | common_[0x11] << 8;
-    return count * block;
-}
-
-void WifiChip::set_power(bool on) {
-    note([&] { return on ? "power on" : "power off"; });
-    powered_ = on;
-    reset();  // the program goes with it
-}
-
-bool WifiChip::command(unsigned index, std::uint32_t argument, Reply& reply) {
-    reply = {};
-    if (!powered_)
-        return false;
-    switch (index) {
-    case 0:
-        selected_ = false;
-        note([] { return "CMD0"; });
-        return true;
-    case 5:
-        awake_ = true;
-        reply.kind = Kind::R3;
-        reply.word = 0x8000'0000 | (kFunctions - 1) << 28 | 0xFF'8000;
-        note([&] { return "CMD5 " + hex_number(argument); });
-        return true;
-    case 3:
-        // Not before it has been asked for its voltage: the kernel takes an answer to mean that it need not begin anew.
-        if (!awake_) {
-            note([] { return "CMD3: no answer"; });
-            return false;
-        }
-        reply.kind = Kind::R1;
-        reply.word = 0x0001'0000;
-        note([] { return "CMD3"; });
-        return true;
-    case 7:
-        selected_ = argument >> 16 == 1;
-        note([&] { return "CMD7 " + hex_number(argument); });
-        if (!selected_)
-            return false;
-        reply.kind = Kind::R1b;
-        reply.word = 0x1E00;
-        return true;
-    case 52: {
-        const unsigned function = argument >> 28 & 7;
-        const std::uint32_t at = argument >> 9 & 0x1'FFFF;
-        if (function >= kFunctions)
-            return false;
-        auto value = static_cast<std::uint8_t>(argument);
-        const bool writes = argument >> 31;
-        if (writes)
-            write(function, at, value);
-        if (!writes || (argument >> 27 & 1))
-            value = read(function, at);
-        note([&] { return std::format("{} {}:{:05x} {:02x}", writes ? "W" : "R", function, at, value); });
-        reply.kind = Kind::R1;
-        reply.word = 0x1000u | value;
-        return true;
-    }
-    case 53: {
-        const unsigned function = argument >> 28 & 7;
-        const std::uint32_t at = argument >> 9 & 0x1'FFFF;
-        if (function >= kFunctions)
-            return false;
-        const std::size_t size = size_of(argument);
-        note([&] {
-            return std::format("{} many {}:{:05x} {} bytes{}", argument >> 31 ? "W" : "R", function, at, size,
-                               argument >> 27 & 1 ? " in blocks" : "");
-        });
-        reply.kind = Kind::R1;
-        reply.word = 0x2000;
-        if (argument >> 31) {
-            reply.wants = size;
-            writes_ = argument;
-        } else {
-            reply.data = read_many(argument, size);
-        }
-        return true;
-    }
-    default:
-        note([&] { return "CMD" + std::to_string(index) + " " + hex_number(argument) + ": no answer"; });
-        return false;
-    }
-}
-
-Bytes WifiChip::read_many(std::uint32_t argument, std::size_t size) {
-    const unsigned function = argument >> 28 & 7;
-    const std::uint32_t at = argument >> 9 & 0x1'FFFF;
+Bytes WifiChip::read_port(unsigned function, std::uint32_t /*at*/, std::size_t size) {
     Bytes out(size);
-    if (at < kPort) {
-        for (std::size_t n = 0; n < size; n++)
-            out[n] = read(function, at + static_cast<std::uint32_t>(n));  // also when told to stay at one address
-    } else if (shown_[function]) {
+    if (shown_[function]) {
         const Bytes& data = out_[function].front();
         std::copy_n(data.begin(), std::min(size, data.size()), out.begin());
         out_[function].pop_front();
@@ -336,18 +155,7 @@ Bytes WifiChip::read_many(std::uint32_t argument, std::size_t size) {
     return out;
 }
 
-void WifiChip::take(ByteSpan data) {
-    const unsigned function = writes_ >> 28 & 7;
-    const std::uint32_t at = writes_ >> 9 & 0x1'FFFF;
-    if (at >= kPort) {
-        to_port(function, at, data);
-        return;
-    }
-    for (std::size_t n = 0; n < data.size(); n++)
-        write(function, at + static_cast<std::uint32_t>(n), data[n]);
-}
-
-void WifiChip::to_port(unsigned function, std::uint32_t at, ByteSpan data) {
+void WifiChip::write_port(unsigned function, std::uint32_t at, ByteSpan data) {
     if (function == 1 && !runs_) {
         load(data);
         return;
@@ -373,7 +181,6 @@ void WifiChip::to_port(unsigned function, std::uint32_t at, ByteSpan data) {
         bluetooth.take(data);
     }
     regs_[function][kAsks] |= kTaken;
-    line();
 }
 
 void WifiChip::packet(ByteSpan data) {

@@ -123,6 +123,7 @@ struct RunRequest {  // NOLINT(bugprone-exception-escape): MSVC's std::map alloc
     // A DualShock 3 in the USB socket of a PS TV has the buttons and sticks (VitaMachine::attach_controller).
     bool controller = false;
     bool wifi = false;          // VitaMachine::attach_wifi
+    Bytes wifi_rom;             // with wifi: the chip itself and not one that is made up (VitaMachine::attach_radio)
     std::string wifi_password;  // of its access point; empty: an open one
     bool keyboard = false;      // with wifi: VitaMachine::attach_keyboard
     // A monitor on HDMI, in from the start. Without it there is no transmitter either, and the firmware

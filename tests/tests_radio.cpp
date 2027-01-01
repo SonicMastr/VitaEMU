@@ -1,0 +1,450 @@
+// The console's radio chip as it is: its blocks by themselves, and then all of it with a program of ours, which goes
+// in by the kernel's protocol. tests_wifi.cpp is about the chip that is made up.
+#include <algorithm>
+#include <initializer_list>
+#include <memory>
+#include <string>
+
+#include "hw/radio/copy_engines.h"
+#include "hw/radio/program_loader.h"
+#include "hw/radio/radio_chip.h"
+#include "hw/radio/radio_interrupts.h"
+#include "hw/radio/radio_timers.h"
+#include "hw/radio/rom_patches.h"
+#include "test_util.h"
+
+namespace vitaemu {
+
+namespace {
+
+constexpr Picoseconds kUs = 1'000'000, kMs = 1000 * kUs;
+
+void put_sum(Bytes& data) {
+    const std::uint32_t sum = loader_checksum(data);
+    for (const int shift : {24, 16, 8, 0})
+        data.push_back(static_cast<std::uint8_t>(sum >> shift));
+}
+
+Bytes header(std::uint32_t kind, std::uint32_t address, std::uint32_t size) {
+    Bytes out(12);
+    wr32(out, 0, kind);
+    wr32(out, 4, address);
+    wr32(out, 8, size);
+    put_sum(out);
+    return out;
+}
+
+Bytes words(std::initializer_list<std::uint32_t> values) {
+    Bytes out(4 * values.size());
+    std::size_t at = 0;
+    for (const std::uint32_t value : values) {
+        wr32(out, at, value);
+        at += 4;
+    }
+    return out;
+}
+
+// What the blocks have around them, without a processor.
+struct Around {
+    Diagnostics diag;
+    Scheduler scheduler;
+    std::uint32_t lines = 0;
+    RadioWires wires{diag, scheduler, [this] { return scheduler.now(); },
+                     [this](unsigned line, bool level) { lines = (lines & ~(1u << line)) | (level ? 1u << line : 0); },
+                     [] {}};
+};
+
+TEST(radio_loader_checksum) {
+    // The check value that catalogues of CRCs give for this polynomial, begun and ended with 0 (CRC-32/CKSUM's, before
+    // it is turned round)
+    const std::string digits = "123456789";
+    CHECK(loader_checksum(Bytes(digits.begin(), digits.end())) == ~0x765E7680u);
+}
+
+TEST(radio_loader) {
+    Diagnostics diag;
+    Bus bus;
+    const auto ram = std::make_shared<Ram>(0x1000);
+    bus.map_ram(0, ram, 0, 0x1000, "ram");
+    ProgramLoader loader(bus, diag);
+    CHECK(loader.wants() == 16);
+
+    Bytes body = words({0x11111111, 0x22222222});
+    put_sum(body);
+    Bytes head = header(1, 0x200, static_cast<std::uint32_t>(body.size()));
+    Bytes wrong = head;
+    wrong[4] ^= 1;
+    loader.take(wrong);
+    CHECK(loader.wants() == 17);  // once more
+    head.resize(256);             // what fills the card's block is not looked at
+    loader.take(head);
+    CHECK(loader.wants() == 12);
+    wrong = body;
+    wrong[0] ^= 0x80;
+    loader.take(wrong);
+    CHECK(loader.wants() == 13 && ram->bytes()[0x200] == 0);
+    loader.take(body);
+    CHECK(loader.wants() == 16 && !loader.complete());
+    CHECK(rd32(ram->bytes(), 0x200) == 0x11111111 && rd32(ram->bytes(), 0x204) == 0x22222222);
+    CHECK(rd32(ram->bytes(), 0x208) == 0);  // the checksum is not for the memory
+    loader.take(header(4, 0, 0));
+    CHECK(loader.complete() && !diag.stopped());
+
+    loader.reset();
+    CHECK(!loader.complete());
+    loader.take(header(7, 0, 0));
+    CHECK(diag.stopped());
+}
+
+TEST(radio_interrupt_controller) {
+    RadioInterrupts block;
+    bool irq = false;
+    bool fiq = false;
+    block.on_change = [&](bool i, bool f) {
+        irq = i;
+        fiq = f;
+    };
+    block.set_line(8, true);
+    CHECK(!irq && block.read(0x100, 4) == 0x100 && block.read(0, 4) == 0);
+    block.write(0x08, 4, 0x110);
+    CHECK(irq && block.read(0, 4) == 0x100 && block.read(0x08, 4) == 0x110);
+    block.write(0x0C, 4, 0x100);
+    CHECK(!irq && block.read(0x08, 4) == 0x10);
+    block.write(0x08, 4, 0x100);
+    block.set_line(8, false);
+    CHECK(!irq);
+    block.write(0x108, 4, 1u << 23);
+    block.set_line(23, true);
+    CHECK(fiq && !irq);
+    block.reset();
+    CHECK(!fiq && block.read(0x08, 4) == 0);
+    CHECK(throws<UnmappedOffset>([&] { block.read(0x20, 4); }));
+}
+
+TEST(radio_timers) {
+    Around around;
+    RadioTimers block(around.wires);
+    block.write(0x30, 4, 7);  // a count is 1 us
+    block.write(0x28, 4, 0xF);
+
+    block.write(0x08, 4, 99);  // timer 2, once
+    block.write(0x10, 4, 0xA00);
+    CHECK(block.read(0x1C, 4) == 99);
+    around.scheduler.advance(40 * kUs);
+    CHECK(block.read(0x1C, 4) == 59 && !around.lines);
+    around.scheduler.advance(60 * kUs - 1);
+    CHECK(block.read(0x1C, 4) == 0 && !around.lines);
+    around.scheduler.advance(1);
+    CHECK(around.lines == 1u << 6 && block.read(0x24, 4) == 4 && !(block.read(0x10, 4) & 0x200));
+    block.write(0x24, 4, ~4u);
+    CHECK(!around.lines && block.read(0x24, 4) == 0);
+
+    block.write(0x0C, 4, 9);  // timer 3, again and again
+    block.write(0x10, 4, 0xB000);
+    around.scheduler.advance(10 * kUs);
+    CHECK(around.lines == 1u << 7);
+    block.write(0x24, 4, ~8u);
+    around.scheduler.advance(9 * kUs);
+    CHECK(!around.lines);
+    block.write(0x28, 4, 7);  // nobody wants to know, but it is written down
+    around.scheduler.advance(1 * kUs);
+    CHECK(!around.lines && block.read(0x24, 4) == 8);
+    around.scheduler.advance(3 * kUs);
+    block.write(0x10, 4, 0);  // stands where it is
+    around.scheduler.advance(50 * kUs);
+    CHECK(block.read(0x20, 4) == 6);
+
+    block.write(0x2C, 4, 7999);  // timer 0 has a divider of its own: a count is 1 ms
+    block.write(0x00, 4, 9);
+    block.write(0x10, 4, 0xB);
+    block.write(0x28, 4, 1);
+    around.scheduler.advance(10 * kMs - 1);
+    CHECK(!around.lines);
+    around.scheduler.advance(1);
+    CHECK(around.lines == 1u << 4);
+    block.reset();
+    CHECK(!around.lines && around.scheduler.events() == 0 && !around.diag.stopped());
+}
+
+TEST(radio_rom_patches) {
+    Bytes rom = words({1, 2, 3, 4});
+    Bytes code = rom;
+    std::uint32_t trap = 0;
+    RomPatches block(rom, code, [&] { return trap; });
+    block.write(0x00, 4, 0xC000'0000 | 0x3F0'0004);
+    block.write(0x80, 4, 0xEF000000);
+    block.write(0x04, 4, 0xC000'0000 | 0x3F0'000C);
+    block.write(0x84, 4, 0xDF00);
+    block.write(0x08, 4, 0x3F0'0000);  // not in use
+    CHECK(code == rom);
+    block.write(0xB8, 4, 1);
+    CHECK(code == words({1, 0xEF000000, 3, 0xDF00}) && rom == words({1, 2, 3, 4}));
+    trap = 0x03F0'000C;
+    CHECK(block.read(0xB0, 4) == 1);
+    trap = 0x03F0'0004;
+    CHECK(block.read(0xB0, 4) == 0);
+    block.write(0x04, 4, 0);
+    CHECK(code == words({1, 0xEF000000, 3, 4}));
+    block.reset();
+    CHECK(code == rom);
+}
+
+TEST(radio_copy_engines) {
+    Diagnostics diag;
+    Bus bus;
+    const auto ram = std::make_shared<Ram>(0x400);
+    bus.map_ram(0x1000, ram, 0, 0x400, "ram");
+    CopyEngines block(bus, diag);
+    const auto fill = [&] {
+        for (std::size_t n = 0; n < 0x400; n++)
+            ram->bytes()[n] = static_cast<std::uint8_t>(n * 7 + n / 256);
+    };
+    const auto copies = [&](unsigned engine, std::uint32_t from, std::uint32_t to, std::uint32_t size,
+                            std::uint32_t control) {
+        block.write(4 * engine, 4, size);
+        block.write(0x10 + 4 * engine, 4, from);
+        block.write(0x20 + 4 * engine, 4, to);
+        block.write(0x40 + 4 * engine, 4, control);
+        return block.read(4 * engine, 4) == 0 && !(block.read(0x40 + 4 * engine, 4) & 0x5000);
+    };
+    const auto same = [&](std::uint32_t at, const Bytes& data) {
+        return std::ranges::equal(ram->bytes().subspan(at - 0x1000, data.size()), data);
+    };
+    const auto piece = [&](std::uint32_t at, std::uint32_t size) {
+        const auto data = ram->bytes().subspan(at - 0x1000, size);
+        return Bytes(data.begin(), data.end());
+    };
+    fill();
+    Bytes wanted = piece(0x1003, 70);
+    CHECK(copies(0, 0x1003, 0x1200, 70, 0x1BC0) && same(0x1200, wanted));
+    // Downwards, over itself: in lines of 32, from the last one's beginning, and byte by byte, from the last byte
+    wanted = piece(0x1000, 96);
+    CHECK(copies(1, 0x1040, 0x1048, 96, 0x1A14 | 0x1C0) && same(0x1008, wanted));
+    wanted = piece(0x1100, 10);
+    CHECK(copies(1, 0x1109, 0x110B, 10, 0x1B54) && same(0x1102, wanted));
+    CHECK(!diag.stopped());
+    copies(0, 0x1000, 0x1FF0, 64, 0x1BC0);
+    CHECK(diag.stopped());
+}
+
+// ---------------------------------------------------------------- the whole chip
+
+struct Rig {
+    Diagnostics diag;
+    Scheduler scheduler;
+    std::unique_ptr<RadioChip> chip;
+    bool asks = false;
+
+    Rig() {
+        chip = std::make_unique<RadioChip>(Bytes(RadioChip::kRomSize), diag,
+                                           RadioChip::Console{scheduler, [this] { return scheduler.now(); }, [] {}, 1});
+        chip->on_interrupt = [this](bool level) { asks = level; };
+        chip->set_power(true);
+    }
+    unsigned r(unsigned function, unsigned at) const {
+        SdifCard::Reply reply;
+        CHECK(chip->command(52, function << 28 | at << 9, reply));
+        return reply.word & 0xFF;
+    }
+    void w(unsigned function, unsigned at, unsigned value) const {
+        SdifCard::Reply reply;
+        CHECK(chip->command(52, 1u << 31 | function << 28 | at << 9 | value, reply));
+    }
+    void put(unsigned function, unsigned at, Bytes data) const {
+        data.resize((data.size() + 255) / 256 * 256);
+        SdifCard::Reply reply;
+        const auto blocks = static_cast<std::uint32_t>(data.size() / 256);
+        CHECK(chip->command(53, 1u << 31 | function << 28 | 1u << 27 | at << 9 | blocks, reply));
+        CHECK(reply.wants == data.size());
+        chip->take(data);
+    }
+    Bytes get(unsigned function, unsigned at, unsigned blocks) const {
+        SdifCard::Reply reply;
+        CHECK(chip->command(53, function << 28 | 1u << 27 | at << 9 | blocks, reply));
+        return reply.data;
+    }
+    void wake() const {
+        SdifCard::Reply reply;
+        CHECK(chip->command(5, 0, reply) && chip->command(3, 0, reply) && chip->command(7, 0x10000, reply));
+        w(0, 0x111, 1);  // blocks of 256
+        w(0, 0x02, 2);
+        w(0, 0x04, 3);
+    }
+    unsigned wanted() const {
+        CHECK((r(1, 0x30) & 9) == 9);
+        return r(1, 0x40) | r(1, 0x41) << 8;
+    }
+    void load(std::uint32_t address, Bytes program) const {
+        put_sum(program);
+        CHECK(wanted() == 16);
+        put(1, 0x10000, header(1, address, static_cast<std::uint32_t>(program.size())));
+        CHECK(wanted() == program.size());
+        put(1, 0x10000, program);
+    }
+    void start() const {
+        CHECK(wanted() == 16 && !chip->runs());
+        put(1, 0x10000, header(4, 0, 0));
+        CHECK(chip->runs());
+    }
+};
+
+// Takes a packet at port 0, adds 1 to its third word and gives it back. In between it sleeps.
+const std::initializer_list<std::uint32_t> kEcho = {
+    0xEA000006,  // 00  b 20
+    0,          0,          0,          0,     0,
+    0xEA000011,  // 18  b 64
+    0,
+    0xE59F007C,  // 20  ldr r0, =0x80000100
+    0xE59F107C,  // 24  ldr r1, =0xC0000000
+    0xE59F207C,  // 28  ldr r2, =0x80002800
+    0xE5801044,  // 2C  str r1, [r0, #0x44]     the packets from the kernel go there
+    0xE5801040,  // 30  str r1, [r0, #0x40]     and come from there
+    0xE3A03007,  // 34  mov r3, #7
+    0xE5C03034,  // 38  strb r3, [r0, #0x34]    it wants to know all that the kernel does
+    0xE3A03C01,  // 3C  mov r3, #0x100
+    0xE5823008,  // 40  str r3, [r2, #8]        by line 8
+    0xE59F3064,  // 44  ldr r3, =0xFEDC
+    0xE1C036B0,  // 48  strh r3, [r0, #0x60]    "the program runs"
+    0xE3A03001,  // 4C  mov r3, #1
+    0xE1C030B6,  // 50  strh r3, [r0, #6]       port 0 is free
+    0xE5C03030,  // 54  strb r3, [r0, #0x30]
+    0xE321F013,  // 58  msr cpsr_c, #0x13       interrupts on
+    0xEE070F90,  // 5C  mcr p15, 0, r0, c7, c0, 4
+    0xEAFFFFFD,  // 60  b 5C
+    0xE5D04038,  // 64  ldrb r4, [r0, #0x38]    what the kernel has done
+    0xE1E05004,  // 68  mvn r5, r4
+    0xE5C05038,  // 6C  strb r5, [r0, #0x38]
+    0xE3140001,  // 70  tst r4, #1              has it written?
+    0x025EF004,  // 74  subseq pc, lr, #4
+    0xE5914008,  // 78  ldr r4, [r1, #8]
+    0xE2844001,  // 7C  add r4, r4, #1
+    0xE5814008,  // 80  str r4, [r1, #8]
+    0xE3A04010,  // 84  mov r4, #16
+    0xE1C040B8,  // 88  strh r4, [r0, #8]       so long is the answer
+    0xE3A04001,  // 8C  mov r4, #1
+    0xE1C040B4,  // 90  strh r4, [r0, #4]       it waits at port 0
+    0xE1C040B6,  // 94  strh r4, [r0, #6]       which is free again too
+    0xE3A04003,  // 98  mov r4, #3
+    0xE5C04030,  // 9C  strb r4, [r0, #0x30]
+    0xE25EF004,  // A0  subs pc, lr, #4
+    0x80000100, 0xC0000000, 0x80002800, 0xFEDC};
+
+// Sleeps for 201 us, and then says that there is something to read.
+const std::initializer_list<std::uint32_t> kAlarm = {0xE59F003C,  // 00  ldr r0, =0x80000100
+                                                     0xE59F103C,  // 04  ldr r1, =0x80003000
+                                                     0xE59F203C,  // 08  ldr r2, =0x80002800
+                                                     0xE3A03007,  // 0C  mov r3, #7
+                                                     0xE5813030,  // 10  str r3, [r1, #0x30]     a count is 1 us
+                                                     0xE3A030C8,  // 14  mov r3, #200
+                                                     0xE5813004,  // 18  str r3, [r1, #4]
+                                                     0xE3A03002,  // 1C  mov r3, #2
+                                                     0xE5813028,  // 20  str r3, [r1, #0x28]
+                                                     0xE3A03020,  // 24  mov r3, #0x20
+                                                     0xE5823008,  // 28  str r3, [r2, #8]        line 5
+                                                     0xE3A030A0,  // 2C  mov r3, #0xA0
+                                                     0xE5813010,  // 30  str r3, [r1, #0x10]
+                                                     0xEE070F90,  // 34  mcr p15, 0, r0, c7, c0, 4
+                                                     0xE3A03002,  // 38  mov r3, #2
+                                                     0xE5C03030,  // 3C  strb r3, [r0, #0x30]
+                                                     0xEAFFFFFE,  // 40  b .
+                                                     0x80000100, 0x80003000, 0x80002800};
+constexpr Addr kWifi = 0x8000'0100, kPackets = 0xC000'0000;
+
+TEST(radio_chip_runs_a_program) {
+    Rig rig;
+    rig.wake();
+    rig.load(0, words(kEcho));
+    CHECK(rig.r(1, 0x60) == 0);
+    rig.start();
+    rig.w(1, 2, 3);  // the kernel wants to know of both
+    rig.scheduler.advance(50 * kUs);
+    CHECK(rig.r(1, 0x60) == 0xDC && rig.r(1, 0x61) == 0xFE && rig.chip->cpu().sleeping());
+    CHECK(rig.asks && rig.r(1, 3) == 2 && !rig.asks);  // it may write, and reading that ends the interrupt
+    CHECK(rig.r(1, 6) == 1 && rig.r(1, 4) == 0);
+
+    for (const std::uint32_t number : {41u, 0xFFFFFFFFu}) {
+        rig.put(1, 0x10000, words({16, 0x12345678, number, 99}));
+        CHECK(rig.r(1, 6) == 0 && !rig.asks);
+        rig.scheduler.advance(50 * kUs);
+        CHECK(rig.asks && rig.r(1, 3) == 3 && rig.r(1, 4) == 1 && rig.r(1, 6) == 1 && rig.r(1, 8) == 16);
+        Bytes answer = rig.get(1, 0x10000, 1);
+        answer.resize(16);
+        CHECK(answer == words({16, 0x12345678, number + 1, 99}) && rig.r(1, 4) == 0);
+        rig.scheduler.advance(50 * kUs);
+    }
+    CHECK(rig.scheduler.events() == 0);  // it sleeps, and nothing is to come
+    CHECK(!rig.diag.stopped());
+}
+
+TEST(radio_chip_comes_by_itself) {
+    Rig rig;
+    rig.wake();
+    rig.load(0, words(kAlarm));
+    rig.w(1, 2, 1);
+    rig.start();
+    rig.scheduler.advance(200 * kUs);
+    CHECK(!rig.asks && rig.chip->cpu().sleeping());
+    rig.scheduler.advance(30 * kUs);
+    CHECK(rig.asks && !rig.chip->cpu().sleeping());
+    const std::uint64_t before = rig.chip->instructions();
+    rig.scheduler.advance(1 * kMs);
+    CHECK(rig.chip->instructions() > before);
+
+    rig.chip->set_power(false);
+    SdifCard::Reply reply;
+    CHECK(!rig.asks && rig.scheduler.events() == 0 && !rig.chip->command(5, 0, reply));
+    rig.scheduler.advance(1 * kMs);
+    rig.chip->set_power(true);  // without its program
+    rig.wake();
+    CHECK(rig.wanted() == 16 && !rig.chip->runs() && !rig.diag.stopped());
+}
+
+TEST(radio_chip_several_ports_at_once) {
+    Rig rig;
+    rig.wake();
+    rig.load(0, words({0xEE070F90, 0xEAFFFFFD}));  // mcr p15, 0, r0, c7, c0, 4; b 0
+    rig.start();
+    Bus& bus = rig.chip->bus();
+    const auto buffer = [&](unsigned slot, unsigned window, unsigned port, Addr where) {
+        CHECK(bus.write(kWifi + slot, 1, port) && bus.write(kWifi + window, 4, where));
+    };
+    // From the kernel: to port 15 and, as 0 is left out, to port 1
+    buffer(0x49, 0x44, 15, kPackets);
+    buffer(0x49, 0x44, 1, kPackets + 0x1000);
+    CHECK(bus.write(kWifi + 6, 2, 0x8000) && bus.write(kWifi + 6, 2, 0x0006));  // one offer more, not instead
+    Bytes two(768);
+    wr32(two, 0, 300);  // two blocks
+    wr32(two, 512, 20);
+    wr32(two, 516, 0xABCD);
+    rig.put(1, 0x1'1000 | 5 << 4 | 15, two);
+    std::uint32_t value = 0;
+    CHECK(bus.read(kPackets, 4, value) && value == 300);
+    CHECK(bus.read(kPackets + 0x1004, 4, value) && value == 0xABCD);
+    CHECK(bus.read(kWifi + 6, 2, value) && value == 4);  // port 2 is free still
+
+    // To the kernel: from ports 1 and 2
+    buffer(0x48, 0x40, 1, kPackets + 0x1000);
+    buffer(0x48, 0x40, 2, kPackets);
+    CHECK(bus.write(kWifi + 0x0A, 2, 20) && bus.write(kWifi + 0x0C, 2, 300) && bus.write(kWifi + 4, 2, 6));
+    const Bytes both = rig.get(1, 0x1'1000 | 3 << 4 | 1, 3);
+    CHECK(rd32(both, 0) == 20 && rd32(both, 4) == 0xABCD && rd32(both, 256) == 300 && rig.r(1, 4) == 0);
+    CHECK(bus.write(kWifi + 6, 2, 0) && bus.read(kWifi + 6, 2, value) && value == 0);  // all of them taken back
+    CHECK(!rig.diag.stopped());
+
+    rig.get(1, 0x1'0001, 1);  // nothing waits there
+    CHECK(rig.diag.stopped());
+}
+
+TEST(radio_chip_stops_at_what_is_not_there) {
+    Rig rig;
+    rig.wake();
+    rig.load(0, words({0xE3A00102, 0xE5901000}));  // mov r0, #0x80000000; ldr r1, [r0]
+    rig.start();
+    rig.scheduler.advance(50 * kUs);
+    CHECK(rig.diag.stopped() && rig.diag.report().detail.find("80000000") != std::string::npos);
+    CHECK(throws<std::invalid_argument>(
+        [&] { RadioChip(Bytes(100), rig.diag, {rig.scheduler, [] { return Picoseconds{0}; }, [] {}, 1}); }));
+}
+
+}  // namespace
+}  // namespace vitaemu

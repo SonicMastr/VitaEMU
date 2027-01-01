@@ -613,8 +613,11 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         }
         if (request.controller)
             on->attach_controller();
-        if (request.wifi)
+        if (!request.wifi_rom.empty()) {
+            on->attach_radio(request.wifi_rom);
+        } else if (request.wifi) {
             on->attach_wifi(mac, network.get(), request.wifi_password);
+        }
         if (request.keyboard)
             on->attach_keyboard();
         if (request.memory_stick) {

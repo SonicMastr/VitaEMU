@@ -35,6 +35,7 @@
 #include "hw/board/card_auth.h"
 #include "hw/board/hdmi_transmitter.h"
 #include "hw/board/oled_panel.h"
+#include "hw/board/radio_card.h"
 #include "hw/board/wifi_chip.h"
 #include "hw/devkit/cp.h"
 #include "hw/devkit/debug_sdio.h"
@@ -213,9 +214,11 @@ public:
     // `run`.
     void exact_psp();
 
-    // A chip for Wi-Fi and Bluetooth on the third SD controller. Before the first `run`.
+    // A chip for Wi-Fi and Bluetooth on the third SD controller, made up. Before the first `run`.
     void attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password = {});
-    // A Bluetooth keyboard in reach of that chip, to be paired in Settings; Controls::keys are its.
+    // Or the chip itself, which runs the program that the kernel sends it, with a copy of its ROM (RadioChip).
+    void attach_radio(Bytes rom);
+    // A Bluetooth keyboard in reach of the chip that is made up, to be paired in Settings; Controls::keys are its.
     void attach_keyboard();
     // The HDMI transmitter on I2C 1, with its line on GPIO 0's pin 13, and a monitor for its cable.
     // Before the first `run`; without it nobody answers there, and the firmware does without HDMI.
@@ -389,9 +392,9 @@ private:
         kNobody = kProcessors
     };
     static constexpr unsigned kSyscon = 5, kVenezia0 = 6, kVip0 = kVenezia0 + Venezia::kCores,
-                              kPsp0 = kVip0 + Vip::kCores,
-                              kMotion = kPsp0 + 1;  // for diagnostics, where each core counts
-    static_assert(kMotion + 1 == Diagnostics::kProcessors);
+                              kPsp0 = kVip0 + Vip::kCores, kMotion = kPsp0 + 1,
+                              kRadio = kMotion + 1;  // for diagnostics, where each core counts
+    static_assert(kRadio + 1 == Diagnostics::kProcessors);
     static_assert(std::tuple_size_v<decltype(Work::turns)> == kProcessors);
     static constexpr bool is_arm(unsigned processor) { return processor >= kArm0 && processor < kArmEnd; }
     // The first of the processor's numbers in the diagnostics.
@@ -537,7 +540,10 @@ private:
     std::function<void()> catch_up_sound_;  // all that has been heard until now is made
     std::unique_ptr<HdmiTransmitter> hdmi_;
     std::shared_ptr<Sdif> wifi_slot_;
-    std::unique_ptr<WifiChip> wifi_;
+    std::unique_ptr<RadioCard> radio_;
+    WifiChip* wifi_ = nullptr;  // the same, if it is the one that is made up
+    void plug_radio(std::unique_ptr<RadioCard> chip);
+    void no_radio_yet() const;  // std::logic_error if there is one, or cannot be one
     Controls::Keys keys_{};
     std::shared_ptr<Msif> msif_;
     void slot_is_free() const;  // std::logic_error if it is not

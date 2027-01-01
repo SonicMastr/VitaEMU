@@ -1,0 +1,251 @@
+#include "hw/radio/radio_chip.h"
+
+#include <algorithm>
+#include <stdexcept>
+#include <utility>
+
+#include "hw/radio/copy_engines.h"
+#include "hw/radio/program_loader.h"
+#include "hw/radio/radio_interrupts.h"
+#include "hw/radio/radio_timers.h"
+#include "hw/radio/radio_wires.h"
+#include "hw/radio/rom_patches.h"
+#include "hw/radio/sdio_functions.h"
+
+namespace vitaemu {
+
+namespace {
+constexpr Addr kProgram = 0, kRom = 0x03F0'0000, kData = 0x0400'0000, kPackets = 0xC000'0000;
+constexpr std::size_t kProgramSize = 0x10'0000, kDataSize = 0x1'0000, kPacketsSize = 0x4'0000;
+
+constexpr Picoseconds kCycle = 25'000;     // of the processor: 40 MHz
+constexpr Picoseconds kTurn = 20'000'000;  // so long it may be behind the console, unless somebody looks at it
+
+constexpr std::uint32_t kSeveral = 0x1000;  // an address that stands for several ports
+constexpr std::size_t kBlock = 256;         // each of their packets begins at one
+
+std::shared_ptr<Ram> filled(ByteSpan data) {
+    auto ram = std::make_shared<Ram>(data.size());
+    std::ranges::copy(data, ram->bytes().begin());
+    return ram;
+}
+
+// The ports that an address means: one, or those from one on that have a bit, where 0 comes again after 15.
+std::vector<unsigned> ports_of(std::uint32_t at) {
+    const unsigned first = at & 0xF;
+    if (!(at & kSeveral))
+        return {first};
+    std::vector<unsigned> out;
+    for (unsigned n = 0; n < 8; n++) {
+        if (at >> (4 + n) & 1)
+            out.push_back((first + n) & 0xF);
+    }
+    return out;
+}
+
+std::size_t whole_blocks(std::size_t size) { return (size + kBlock - 1) / kBlock * kBlock; }
+}  // namespace
+
+struct RadioChip::Chip {
+    Diagnostics& diag;
+    Scheduler scheduler;
+    Bus bus;
+    std::shared_ptr<Ram> program = std::make_shared<Ram>(kProgramSize);
+    std::shared_ptr<Ram> rom;
+    std::shared_ptr<Ram> data = std::make_shared<Ram>(kDataSize);
+    std::shared_ptr<Ram> packets = std::make_shared<Ram>(kPacketsSize);
+    Bytes rom_code;  // as the processor fetches it
+    ArmV5 cpu;
+    bool started = false;    // it has its program
+    bool executing = false;  // the processor is in the middle of a run
+    RadioWires wires;
+    std::shared_ptr<RadioInterrupts> interrupts = std::make_shared<RadioInterrupts>();
+    std::shared_ptr<RadioTimers> timers = std::make_shared<RadioTimers>(wires);
+    std::shared_ptr<RomPatches> patches;
+    std::shared_ptr<CopyEngines> copies = std::make_shared<CopyEngines>(bus, diag);
+    std::shared_ptr<SdioFunctions> sdio = std::make_shared<SdioFunctions>(wires, bus);
+    ProgramLoader loader{bus, diag};
+
+    Chip(ByteSpan rom_file, Diagnostics& diagnostics, Picoseconds begin)
+        : diag(diagnostics),
+          scheduler(begin),
+          rom(filled(rom_file)),
+          rom_code(rom_file.begin(), rom_file.end()),
+          cpu({{kProgram, program->bytes()},
+               {kRom, rom->bytes(), false, rom_code},
+               {kData, data->bytes()},
+               {kPackets, packets->bytes()}},
+              bus, diag),
+          wires{diag, scheduler, [this] { return scheduler.now() + (executing ? cpu.cycles_so_far() * kCycle : 0); },
+                [this](unsigned line, bool level) { interrupts->set_line(line, level); }, [this] { cpu.end_run(); }},
+          patches(std::make_shared<RomPatches>(rom->bytes(), rom_code, [this] { return cpu.last_trap(); })) {
+        bus.map_ram(kProgram, program, 0, kProgramSize, "radio chip program");
+        bus.map_ram(kRom, rom, 0, kRomSize, "radio chip ROM");
+        bus.map_ram(kData, data, 0, kDataSize, "radio chip data");
+        bus.map_ram(kPackets, packets, 0, kPacketsSize, "radio chip packets");
+        bus.map_device(0x8000'0100, SdioFunctions::kFunctions * SdioFunctions::kEach, sdio);
+        bus.map_device(0x8000'2800, 0x200, interrupts);
+        bus.map_device(0x8000'3000, 0x100, timers);
+        bus.map_device(0x8000'3800, 0x100, patches);
+        bus.map_device(0x8000'E800, 0x100, copies);
+        bus.set_observer(&diag);
+        interrupts->on_change = [this](bool irq, bool fiq) {
+            cpu.set_irq(ArmV5::kIrq, irq);
+            cpu.set_irq(ArmV5::kFiq, fiq);
+        };
+    }
+
+    void reset() {
+        interrupts->reset();
+        timers->reset();
+        patches->reset();
+        copies->reset();
+        sdio->reset();
+        loader.reset();
+        for (const auto& memory : {program, data, packets})
+            std::ranges::fill(memory->bytes(), std::uint8_t{0});
+        cpu.reset();
+        started = false;
+        sdio->ask_for_program(loader.wants());
+    }
+
+    void load(ByteSpan part) {
+        loader.take(part);
+        if (loader.complete()) {
+            started = true;
+            sdio->end_of_program();
+        } else {
+            sdio->ask_for_program(loader.wants());
+        }
+    }
+
+    bool sleeps() const { return !started || cpu.sleeping(); }
+
+    void run_until(Picoseconds time) {
+        while (!diag.stopped() && scheduler.now() < time) {
+            const Picoseconds next = std::min(time - scheduler.now(), scheduler.until_next_event());
+            if (sleeps() || !next) {
+                scheduler.advance(next);
+                continue;
+            }
+            executing = true;
+            const RunResult result = cpu.run((next + kCycle - 1) / kCycle);
+            executing = false;
+            scheduler.advance(result.cycles * kCycle);
+        }
+    }
+};
+
+RadioChip::RadioChip(Bytes rom, Diagnostics& diagnostics, Console console)
+    : RadioCard(diagnostics), console_(std::move(console)) {
+    if (rom.size() != kRomSize) {
+        throw std::invalid_argument("the radio chip's ROM has " + std::to_string(kRomSize) + " bytes, and this file " +
+                                    std::to_string(rom.size()));
+    }
+    chip_ = std::make_unique<Chip>(rom, diagnostics, console_.scheduler.now());
+}
+
+RadioChip::~RadioChip() { console_.scheduler.cancel(turn_); }
+
+bool RadioChip::runs() const { return chip_->started; }
+std::uint64_t RadioChip::instructions() const { return chip_->cpu.instructions(); }
+Bus& RadioChip::bus() { return chip_->bus; }
+ArmV5& RadioChip::cpu() { return chip_->cpu; }
+
+// ---------------------------------------------------------------- its time
+
+void RadioChip::catch_up() {
+    const unsigned processor = diag_.selected_processor();
+    const std::uint32_t pc = diag_.pc();
+    diag_.select_processor(console_.processor);
+    chip_->run_until(console_.now());
+    diag_.select_processor(processor);
+    diag_.set_pc(pc);
+    line();
+}
+
+// It comes by itself when it has something to do, and so an interrupt of its own reaches the console.
+void RadioChip::plan_turn() {
+    if (!powered())
+        return;
+    const Picoseconds wait = chip_->sleeps() ? chip_->scheduler.until_next_event() : kTurn;
+    if (wait == UINT64_MAX)
+        return;
+    const Picoseconds due = console_.now() + wait;
+    if (turn_ && due_ <= due)
+        return;
+    console_.scheduler.cancel(turn_);
+    due_ = due;
+    turn_ = console_.scheduler.schedule(due - console_.scheduler.now(), [this] { turn(); });
+    console_.on_alarm_set();
+}
+
+void RadioChip::turn() {
+    turn_ = 0;
+    catch_up();
+    plan_turn();
+}
+
+// ---------------------------------------------------------------- the card
+
+void RadioChip::set_power(bool on) {
+    catch_up();
+    RadioCard::set_power(on);
+    if (!on)
+        console_.scheduler.cancel(std::exchange(turn_, 0));
+}
+
+bool RadioChip::command(unsigned index, std::uint32_t argument, Reply& reply) {
+    catch_up();
+    const bool answers = RadioCard::command(index, argument, reply);
+    plan_turn();
+    return answers;
+}
+
+void RadioChip::take(ByteSpan data) {
+    catch_up();
+    RadioCard::take(data);
+    plan_turn();
+}
+
+void RadioChip::functions_reset() { chip_->reset(); }
+
+std::uint8_t RadioChip::read_register(unsigned function, std::uint32_t at) {
+    return chip_->sdio->host_read(function - 1, at);
+}
+
+void RadioChip::write_register(unsigned function, std::uint32_t at, std::uint8_t value) {
+    chip_->sdio->host_write(function - 1, at, value);
+}
+
+bool RadioChip::asks(unsigned function) const { return chip_->sdio->asks_host(function - 1); }
+
+Bytes RadioChip::read_port(unsigned function, std::uint32_t at, std::size_t size) {
+    if (!(at & kSeveral))
+        return chip_->sdio->host_takes(function - 1, at & 0xF, size);
+    Bytes out;
+    for (const unsigned port : ports_of(at)) {
+        const Bytes packet =
+            chip_->sdio->host_takes(function - 1, port, whole_blocks(chip_->sdio->offered(function - 1, port)));
+        out.insert(out.end(), packet.begin(), packet.end());
+    }
+    out.resize(size);
+    return out;
+}
+
+void RadioChip::write_port(unsigned function, std::uint32_t at, ByteSpan data) {
+    if (!chip_->started) {
+        if (function == 1)
+            chip_->load(data);
+        return;
+    }
+    for (const unsigned port : ports_of(at)) {
+        // A packet says how long it is; the kernel fills the block up.
+        const std::size_t size =
+            (at & kSeveral) && data.size() >= 2 ? std::min(data.size(), whole_blocks(rd16(data, 0))) : data.size();
+        chip_->sdio->host_gives(function - 1, port, data.first(size));
+        data = data.subspan(size);
+    }
+}
+
+}  // namespace vitaemu

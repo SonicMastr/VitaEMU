@@ -15,6 +15,7 @@
 #include "hw/board/camera_sensor.h"
 #include "hw/board/clock_generator.h"
 #include "hw/board/hdmi_monitor.h"
+#include "hw/radio/radio_chip.h"
 #include "hw/register_list.h"
 #include "hw/soc/camera_port.h"
 #include "hw/soc/dmac.h"
@@ -1055,26 +1056,45 @@ void VitaMachine::set_memory_stick(bool in) {
     cmep.pervasive().set_memory_card(in);
 }
 
-void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password) {
-    if (wifi_ || !ernie_)
+void VitaMachine::no_radio_yet() const {
+    if (radio_ || !ernie_)
         throw std::logic_error("VitaMachine: the Wi-Fi chip needs a syscon, and there is one of it");
-    wifi_ =
+}
+
+void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password) {
+    no_radio_yet();
+    auto chip =
         std::make_unique<WifiChip>(cmep.diag, scheduler, mac, network,
                                    NetLink::Turn{[this] { return now(); }, [this] { wake_ends_slice(); }}, password);
-    wifi_->on_interrupt = [slot = wifi_slot_.get()](bool level) { slot->card_interrupt(level); };
-    wifi_->on_alarm_set = [this] { wake_ends_slice(); };
-    wifi_slot_->attach(wifi_.get());
+    chip->on_alarm_set = [this] { wake_ends_slice(); };
+    wifi_ = chip.get();
+    plug_radio(std::move(chip));
+}
+
+void VitaMachine::attach_radio(Bytes rom) {
+    no_radio_yet();
+    cmep.diag.name_processor(kRadio, "radio chip");
+    cmep.diag.set_apart(kRadio);
+    plug_radio(std::make_unique<RadioChip>(
+        std::move(rom), cmep.diag,
+        RadioChip::Console{scheduler, [this] { return now(); }, [this] { wake_ends_slice(); }, kRadio}));
+}
+
+void VitaMachine::plug_radio(std::unique_ptr<RadioCard> chip) {
+    radio_ = std::move(chip);
+    radio_->on_interrupt = [slot = wifi_slot_.get()](bool level) { slot->card_interrupt(level); };
+    wifi_slot_->attach(radio_.get());
     ernie_->on_wifi_power([this](bool on) {
         // when no core is running
-        scheduler.schedule(now() - scheduler.now(), [this, on] { wifi_->set_power(on); });
+        scheduler.schedule(now() - scheduler.now(), [this, on] { radio_->set_power(on); });
         wake_ends_slice();
     });
-    wifi_->set_power(ernie_->wifi_power());
+    radio_->set_power(ernie_->wifi_power());
 }
 
 void VitaMachine::attach_keyboard() {
     if (!wifi_)
-        throw std::logic_error("VitaMachine: a Bluetooth keyboard needs the chip");
+        throw std::logic_error("VitaMachine: a Bluetooth keyboard needs the chip that is made up");
     wifi_->bluetooth.add_keyboard();
 }
 

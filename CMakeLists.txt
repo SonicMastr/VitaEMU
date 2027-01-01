@@ -352,6 +352,7 @@ add_library(vitaemu_hw STATIC
     src/hw/display/pixel_rows.cpp
     src/hw/board/bluetooth_half.cpp
     src/hw/board/bluetooth_keyboard.cpp
+    src/hw/board/radio_card.cpp
     src/hw/board/wifi_chip.cpp
     src/hw/emmc/card.cpp
     src/hw/register_list.cpp
@@ -415,6 +416,22 @@ add_library(vitaemu_motion STATIC
     src/hw/motion/stm32_spi.cpp)
 target_link_libraries(vitaemu_motion PUBLIC vitaemu_cortexm vitaemu_motion_sensors vitaemu_hw)
 
+# The radio chip that runs its own program.
+add_library(vitaemu_armv5 STATIC
+    src/cpu/armv5/arm_v5.cpp
+    src/cpu/armv5/arm_v5_thumb.cpp)
+target_link_libraries(vitaemu_armv5 PUBLIC vitaemu_core)
+
+add_library(vitaemu_radio STATIC
+    src/hw/radio/copy_engines.cpp
+    src/hw/radio/program_loader.cpp
+    src/hw/radio/radio_chip.cpp
+    src/hw/radio/radio_interrupts.cpp
+    src/hw/radio/radio_timers.cpp
+    src/hw/radio/rom_patches.cpp
+    src/hw/radio/sdio_functions.cpp)
+target_link_libraries(vitaemu_radio PUBLIC vitaemu_armv5 vitaemu_hw)
+
 add_library(vitaemu_ge STATIC
     src/hw/psp/ge.cpp
     src/hw/psp/ge_draw.cpp
@@ -459,6 +476,7 @@ target_link_libraries(vitaemu_machine PUBLIC
     vitaemu_ernie
     vitaemu_psp
     vitaemu_motion
+    vitaemu_radio
     vitaemu_usb_host)
 
 # The PC's end of the emulated USB cable.
@@ -660,6 +678,8 @@ add_executable(vitaemu_tests
     tests/tests_h264.cpp
     tests/tests_hdmi.cpp
     tests/tests_wifi.cpp
+    tests/tests_armv5.cpp
+    tests/tests_radio.cpp
     tests/tests_hw.cpp
     tests/tests_ivc2.cpp
     tests/tests_jit.cpp
@@ -747,6 +767,7 @@ target_link_libraries(vitaemu_tests PRIVATE
     vitaemu_kit
     vitaemu_debug
     vitaemu_motion
+    vitaemu_radio
     vitaemu_router
     vitaemu_outside)
 
