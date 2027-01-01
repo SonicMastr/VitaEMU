@@ -72,7 +72,7 @@ constexpr std::uint32_t kNoOutputs =
 
 // What the runs of a program did, on whatever threads.
 struct Tally {
-    std::atomic<std::uint64_t> lanes, instructions, loads;
+    std::atomic<std::uint64_t> lanes, instructions, loads, written, lines;
     void add(const UsseMachine::Ran& ran) {
         lanes += ran.lanes;
         instructions += ran.instructions;
@@ -243,10 +243,13 @@ struct Renderer::Shading {
                                                   ? tallied->each(tallied->instructions)
                                                   : static_cast<double>(program->instructions.size() - program->added),
                               .loads = tallied ? tallied->each(tallied->loads) : 0,
+                              .written = tallied ? static_cast<double>(tallied->written) : 0,
+                              .lines = tallied ? static_cast<double>(tallied->lines) : 0,
                               .tiles = std::min(draw.tiles, draw.within),
                               .asked = static_cast<std::uint32_t>(textures.size()),
                               .late = late,
-                              .opaque = opaque};
+                              .opaque = opaque,
+                              .branches = program->branches};
         const auto reads = [&](const Texture* from) {
             const double all = double{1} * from->width * from->height;
             out.textures++;
@@ -341,6 +344,7 @@ struct Renderer::Picture {
     Addr directory = 0;
     bool reads_memory = false, writes_memory = false;
     bool tallied = false;                          // it is drawn at once, and then timed by what its programs did
+    std::vector<double> work;                      // of each tile then, line by line: instructions
     std::atomic<std::uint32_t>* counts = nullptr;  // of visible samples, for each counter those of the four cores
     // The chip's tiles are 32 x 32 samples: how many pixels that is
     unsigned chip_wide() const { return kTile / fine_x(); }
@@ -492,10 +496,13 @@ struct Renderer::Tile {
     std::array<Covered, kSamples> covered{};
     std::array<Covered, kSamples>
         shape{};  // the same before the program takes any away, where an input is to be taken inside
-    std::array<int, kSamples> sample_x{}, sample_y{};  // of the picture
-    Group group;                                       // that the program ran for last
-    Covered parted{};                                  // where not one shape alone gave all the samples what is there
-    std::uint32_t inside[kSamples][kTile]{};           // of the triangle at hand, line by line
+    std::array<int, kSamples> sample_x{}, sample_y{};     // of the picture
+    Group group;                                          // that the program ran for last
+    WrittenLines written;                                 // by programs, in this tile
+    double work = 0, opaque_work = 0, opaque_pixels = 0;  // for the time of a picture that is tallied
+    void worked(const Triangle* triangle, double lanes, double instructions);
+    Covered parted{};                         // where not one shape alone gave all the samples what is there
+    std::uint32_t inside[kSamples][kTile]{};  // of the triangle at hand, line by line
     float texels[4][kLanes]{};
     unsigned words = 1;                      // of a pixel
     unsigned samples = 1;                    // that are used
@@ -2482,7 +2489,7 @@ GpuWork Renderer::scene(Addr directory, std::uint32_t of, const Background& back
     const auto elsewhere = picture.surface.moved(true, in_main);
     const bool colour = picture.colour.written() && in_main(picture.colour.at());
     const unsigned colours = picture.every ? picture.samples : 1;
-    const PictureTime::Picture whole{
+    PictureTime::Picture whole{
         .width = picture.width,
         .height = picture.height,
         .samples = picture.samples,
@@ -2494,9 +2501,13 @@ GpuWork Renderer::scene(Addr directory, std::uint32_t of, const Background& back
     if (!picture.tallied)
         add_up(*job);
     const bool tallied = picture.tallied;
-    hand_over(job);
     if (tallied)
+        picture.work.assign(picture.tiles(), 0);
+    hand_over(job);
+    if (tallied) {
         add_up(*job);
+        whole.uneven = busiest_core(picture.work, (picture.width + kTile - 1) / kTile);
+    }
     const GpuWork work = time.work(whole, mhz_);
     if (part)  // the next one has to know what this one leaves
         finish();
@@ -2727,6 +2738,12 @@ void Renderer::draw_picture(Job& job, Hand& hand) {
         const auto x = static_cast<unsigned>(n % across);
         const auto y = static_cast<unsigned>(n / across);
         draw_tile(picture, x, y, *hand.tiles[worker], picture.repeats ? &kept_tiles_[kept_at(x, y)] : nullptr);
+        if (!picture.work.empty()) {
+            const Tile& tile = *hand.tiles[worker];
+            const double pixels =
+                double{1} * std::min(kTile, picture.width - x * kTile) * std::min(kTile, picture.height - y * kTile);
+            picture.work[n] = tile.work + tile.opaque_work * std::min(1.0, pixels / std::max(1.0, tile.opaque_pixels));
+        }
     };
     if (picture.writes_memory || picture.surface.overlaps()) {
         for (std::size_t n = 0; n < picture.tiles(); n++)  // what they leave goes there in their order
@@ -3010,6 +3027,15 @@ bool Renderer::Tile::describe(const Picture& picture) {
     return true;
 }
 
+void Renderer::Tile::worked(const Triangle* triangle, double lanes, double instructions) {
+    if (!triangle)
+        return;
+    const double all = std::max(1.55 * lanes, instructions);  // as in PictureTime
+    const bool opaque = (triangle->front >> 25 & 7) == 0;
+    (opaque ? opaque_work : work) += all;
+    opaque_pixels += opaque ? lanes : 0;
+}
+
 template <typename Bits, typename Work>
 void Renderer::Tile::groups(const Shading& shading, unsigned first, unsigned last, std::uint32_t columns,
                             const Bits& bits, const Work& work) {
@@ -3108,7 +3134,9 @@ void Renderer::Tile::shade(Shading& shading, const Triangle* t, unsigned tile_x,
                 pixels += static_cast<unsigned>(std::popcount(any));
             }
             shading.tally->lanes += pixels;
-            shading.tally->instructions += pixels * (shading.program->instructions.size() - shading.program->added);
+            const std::uint64_t instructions = pixels * (shading.program->instructions.size() - shading.program->added);
+            shading.tally->instructions += instructions;
+            worked(t, static_cast<double>(pixels), static_cast<double>(instructions));
         }
         for (unsigned k = 0; k < samples; k++) {
             for (unsigned o = 0; o < words; o++) {
@@ -3351,7 +3379,7 @@ void Renderer::Tile::run(const Shading& s, const Triangle* t, unsigned tile_x, u
             to[n] += (from ? below : over)[n];
     };
     const auto registers = [&](unsigned reg) {
-        return reinterpret_cast<std::uint32_t(*)[kLanes]>(&machine.primary[reg]);
+        return reinterpret_cast<std::uint32_t (*)[kLanes]>(&machine.primary[reg]);
     };
     unsigned reg = 0;
     for (const Shading::Input& i : s.inputs) {
@@ -3465,8 +3493,21 @@ void Renderer::Tile::run(const Shading& s, const Triangle* t, unsigned tile_x, u
     machine.run(*program, *uniforms, s.textures, lanes, view ? &*view : nullptr, true,
                 program->reaches || s.tally ? &counts : nullptr);
     machine.add_to(nullptr);
-    if (s.tally)
+    if (s.tally) {
         s.tally->add(ran);
+        worked(t, static_cast<double>(ran.lanes),
+               static_cast<double>(ran.instructions) * (program->branches ? PictureTime::kApart : 1));
+        std::uint64_t bytes = 0;
+        std::uint64_t lines = 0;
+        for (const UsseMachine::Write& what : machine.writes()) {
+            if (!counts[what.lane])
+                continue;
+            bytes += what.size;
+            lines += written.comes(what.at) ? 1 : 0;
+        }
+        s.tally->written += bytes;
+        s.tally->lines += lines;
+    }
 }
 
 namespace {
@@ -3528,6 +3569,8 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
     // What of the samples is looked at at all. The background gives every pixel its colour.
     bool depths = loaded || picture.surface.stores();
     bool marks = depths;
+    tile.written.clear();
+    tile.work = tile.opaque_work = tile.opaque_pixels = 0;
     tile.triangles.clear();
     for (const Portion& portion : picture.portions) {
         tile.triangles.insert(tile.triangles.end(), portion.binned.begin() + portion.starts[here],
@@ -3621,8 +3664,8 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
     const int top = static_cast<int>(tile_y * kTile);
     // Of each part for the depth, whether some shape is in it, if only at its edge and whether or not a pixel is
     unsigned touched = picture.every_tile ? (1u << parts) - 1 : 0;
-    const auto touch = [&](const Triangle& t, const std::int64_t(&at_corner)[3], const std::int64_t(&across)[3],
-                           const std::int64_t(&down)[3]) {
+    const auto touch = [&](const Triangle& t, const std::int64_t (&at_corner)[3], const std::int64_t (&across)[3],
+                           const std::int64_t (&down)[3]) {
         for (unsigned p = 0; p < parts; p++) {
             const int x = static_cast<int>(p % picture.fine_x() * part_wide);
             const int y = static_cast<int>(p / picture.fine_x() * part_high);

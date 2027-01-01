@@ -342,6 +342,105 @@ TEST(gpu_time_at_every_clock) {
     }
 }
 
+// Sheets whose program writes to memory, on the Vita at 222 and 111 MHz: words side by side or apart, each sheet to a
+// place of its own or all to the same
+TEST(gpu_time_of_writes) {
+    constexpr unsigned kWide = 960, kHigh = 544, kTile = 32;
+    constexpr double kAll = kWide * kHigh;
+    struct Sheets {
+        unsigned count, step, words;  // from pixel to pixel, and of each: words
+        bool same;
+        double fast, slow, part;
+    };
+    for (const Sheets& s : std::vector<Sheets>{{1, 1, 1, true, 6448, 7550, 0.15},
+                                               {4, 1, 1, false, 23675, 27317, 0.15},
+                                               {4, 2, 2, false, 43467, 49018, 0.15},
+                                               {8, 2, 2, false, 87208, 98514, 0.15},
+                                               {4, 4, 4, false, 96042, 110228, 0.15},
+                                               {4, 4, 1, false, 67547, 76831, 0.15},
+                                               {2, 8, 1, false, 75583, 84263, 0.15},
+                                               {4, 2, 2, true, 16691, 24201, 0.25},
+                                               {4, 4, 4, true, 42340, 51524, 0.25}}) {
+        PictureTime time;
+        WrittenLines written;
+        std::vector<double> lines(s.count);
+        for (unsigned tile = 0; tile < kWide / kTile * (kHigh / kTile); tile++) {
+            written.clear();
+            for (unsigned n = 0; n < s.count; n++) {
+                for (unsigned at = 0; at < kTile * kTile; at++) {
+                    const unsigned x = tile % (kWide / kTile) * kTile + at % kTile;
+                    const unsigned y = tile / (kWide / kTile) * kTile + at / kTile;
+                    // The sheets of the Vita began in the middle of a line
+                    const unsigned pixel = (s.same ? 0 : n * 0x8'0000) + y * kWide + x;
+                    for (unsigned w = 0; w < s.words; w++)
+                        lines[n] += written.comes(4 * (pixel * s.step + s.step / 2 + w));
+                }
+            }
+        }
+        for (unsigned n = 0; n < s.count; n++) {
+            time.draw({.pixels = kAll,
+                       .shapes = 2,
+                       .instructions = 10.0 + s.words,
+                       .written = kAll * 4 * s.words,
+                       .lines = lines[n],
+                       .tiles = 557,
+                       .opaque = false});
+        }
+        const double fast =
+            static_cast<double>(time.work({.width = kWide, .height = kHigh, .shop = true}, 222).clocks) / 222;
+        const double slow =
+            static_cast<double>(time.work({.width = kWide, .height = kHigh, .shop = true}, 111).clocks) / 111;
+        CHECK(std::abs(fast - s.fast) <= s.part * s.fast);
+        CHECK(std::abs(slow - s.slow) <= s.part * s.slow);
+    }
+    // What a tile wrote is forgotten for the next, and what was long ago as well
+    WrittenLines written;
+    CHECK(written.comes(0x1000) && !written.comes(0x101F) && written.comes(0x1020) && !written.comes(0x1000));
+    for (std::uint32_t n = 0; n < 0x4000; n++)
+        written.comes(0x10'0000 + n * WrittenLines::kLine);
+    CHECK(written.comes(0x1000));
+    written.clear();
+    CHECK(written.comes(0x1000));
+}
+
+// The same long program as it is and behind a branch that all pixels take, on the Vita at 222 MHz
+TEST(gpu_time_of_programs_that_branch) {
+    const auto took = [](double instructions, bool branches) {
+        PictureTime time;
+        time.draw({.pixels = 960 * 544,
+                   .shapes = 2,
+                   .instructions = instructions,
+                   .tiles = 557,
+                   .opaque = false,
+                   .branches = branches});
+        return static_cast<double>(time.work({.width = 960, .height = 544, .shop = true}, 222).clocks) / 222;
+    };
+    const auto close = [](double a, double b) { return std::abs(a - b) <= 0.1 * b; };
+    CHECK(close(took(148, false), 22400) && close(took(160, true), 31603));
+    CHECK(close(took(170, false), 26709) && close(took(182, true), 38571));
+}
+
+// Which core has most to do, on the Vita: rectangles of so many tiles, with 200 sheets of a long program, against one
+// tile
+TEST(gpu_time_busiest_core) {
+    constexpr std::size_t kAcross = 30, kDown = 17;
+    struct Box {
+        std::size_t wide, high;
+        double took;  // as many times as one tile
+    };
+    for (const Box& b :
+         {Box{1, 1, 1}, {2, 1, 1}, {1, 2, 2}, {2, 2, 2}, {4, 1, 1}, {1, 4, 4}, {4, 4, 4}, {8, 1, 2}, {8, 8, 16.7}}) {
+        std::vector<double> work(kAcross * kDown);
+        for (std::size_t y = 4; y < 4 + b.high; y++) {
+            for (std::size_t x = 8; x < 8 + b.wide; x++)
+                work[y * kAcross + x] = 1;
+        }
+        const double most = busiest_core(work, kAcross) * static_cast<double>(b.wide * b.high) / 4;
+        CHECK(std::abs(most - b.took) <= 0.05 * b.took);
+    }
+    CHECK(busiest_core(std::vector<double>(kAcross * kDown), kAcross) == 1);
+}
+
 TEST(gpu_time_vertices_fetched) {
     const auto fetched = [](const Words& corners) {
         Words when(64);
@@ -549,9 +648,15 @@ TEST(gpu_time_of_branches) {
     CHECK(all > 2 * brief);
     const Program always = with({none, skip(0, kLong + 1)}, kLong, end);
     const Program some = with({none, skip(1, kLong + 1)}, kLong, end);  // those with a zero
-    CHECK(close(picture(always), brief));
-    CHECK(close(picture(some, 0.5f), (all + brief) / 2));
-    CHECK(close(picture(some, 0.8f), all * 0.2 + brief * 0.8));
+    const auto near = [](double a, double b) { return std::abs(a - b) <= 0.03 * b; };
+    // Six tiles of a picture of 80 x 48 for four cores, which get them in turns: the first core has most of the pixels,
+    // 1,536 of 3,840. Of those from 40 on the second has most, 1,024, and of those from 64 on the third, 512.
+    const double skipped = picture(always);
+    const double full = picture(some, 0.0f);
+    CHECK(skipped >= brief && near(skipped, brief));
+    CHECK(near(full - skipped, (all - brief) * PictureTime::kApart * 1536 / 960));
+    CHECK(near(picture(some, 0.5f), skipped + (full - skipped) * 1024 / 1536));
+    CHECK(near(picture(some, 0.8f), skipped + (full - skipped) * 512 / 1536));
     for (const unsigned workers : {1u, 4u})
         CHECK(picture(some, 0.8f, workers) == picture(some, 0.8f));
     // What is opaque is only worked out where it is seen, here too

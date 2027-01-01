@@ -1018,6 +1018,15 @@ memory or goes there.
 - A program that branches takes what each pixel or vertex goes through. That is known when it has run: a picture with
   such a program is drawn at once and not beside the console, as those whose programs reach for memory are anyway. With
   the whole program counted, a picture that sorts what shows through by pixel took four times what it takes on a Vita.
+  On a Vita of the shops the same long program took a third longer behind a branch that all pixels take: there each of
+  its instructions counts 1.3 times.
+- What a program writes to memory goes there by lines of 32 bytes: each line that is not among the last 768 of its tile
+  takes 1.9 and 51 ns, each byte 0.66 ns. The cores hardly wait for that, so nearly the slower of the two counts (the
+  fourth root of the sum of both fourth powers).
+- The four cores get the tiles in turns, one after another in columns of eight, also those where nothing is drawn, and
+  hold up to eight each. The busiest one counts. It showed with a program that gives its core as the colour: tiles below
+  each other were one core's, and four of them took four times as long as one. This is looked at only for a picture that
+  is timed after it was drawn, with a program that branches or uses memory; the others count as evenly shared.
 - The memory of a Vita of the shops is slower: there a byte of a texture takes 0.39 ns and a shape 42 instead of 5.1. So it
   goes by the console that is emulated (`Sgx::have_retail_memory`). It may as well be that the program that ran there had
   something in main memory; only the same program on both could tell.
@@ -1043,8 +1052,9 @@ here it goes on. Pictures took up to 11 % longer beside a transfer of a whole sc
 Not exact either: three thousand draws that each change their state take 22 % longer here than on the kit at 111 MHz, and
 46 % at 222; on the shop's Vita a thousand with constants of their own took a third to a half longer than was reckoned here
 then. How much of a texture is read is not looked at, only its size and the pixels: one that is seen eight times as
-large took a sixth less on the chip at 111 MHz, and a third less at 222. What it
-takes to write memory from a program was not measured; it counts as an instruction. Which pixels a shape covers
+large took a sixth less on the chip at 111 MHz, and a third less at 222. What programs write was measured on a Vita of
+the shops alone: of 41 such pictures 35 are within a quarter at 222 MHz and 38 at 111; one whose program writes to
+several places far apart at once takes up to 1.8 times as long here. Which pixels a shape covers
 is estimated from its corners where no program branches, for the console must not wait for the host's drawing. Those
 that the rectangle of tiles keeps out do not count. Blended pixels that lie behind something opaque do, though the chip
 runs nothing for them: in a fight of a game that sorts by depth they were 1 to 8 % of a scene's time. The clock is
@@ -1053,7 +1063,8 @@ it to 41 MHz between a finished picture and the next refresh.
 
 Tested by `gpu_time_of_bare_scenes`, `gpu_time_of_vertices`, `gpu_time_of_sheets`, `gpu_time_of_small_shapes`,
 `gpu_time_in_main_memory`, `gpu_time_of_transfers` and `gpu_time_beside_a_picture` (against numbers from the kit),
-`gpu_time_at_every_clock` (from the shop's Vita), `gpu_time_of_branches`, `gpu_time_vertices_fetched`,
+`gpu_time_at_every_clock`, `gpu_time_of_writes`, `gpu_time_of_programs_that_branch` and `gpu_time_busiest_core` (from
+the shop's Vita), `gpu_time_of_branches`, `gpu_time_vertices_fetched`,
 `gpu_parts_together`, `gpu_time_of_pictures`, `gpu_transfer_time` and `gpu_time_kick`; that the microkernel waits beside a
 picture by `gpu_units_beside_a_picture`, and that its share is not counted twice by `gpu_units_not_twice`.
 

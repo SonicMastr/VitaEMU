@@ -51,6 +51,8 @@ public:
         std::uint32_t shapes = 0;
         double instructions = 0;     // for each pixel
         double loads = 0;            // words of memory that it reads itself, for each pixel
+        double written = 0;          // bytes that it writes there, for all pixels
+        double lines = 0;            // of memory that these are in, see WrittenLines
         double tiles = 0;            // that its shapes touch, each counted once
         std::uint32_t textures = 0;  // read for each
         std::uint32_t asked = 0;     // of those: where the program itself works out where it reads
@@ -59,7 +61,9 @@ public:
         double main_texels = 0;  // from the console's main memory
         bool late = false;       // the program works out which pixels stay, or how deep they are
         bool opaque = true;
+        bool branches = false;  // the program does
     };
+    static constexpr double kApart = 1.3;  // times what an instruction of a program without branches takes
     void draw(const Draw& draw);
     struct Picture {
         unsigned width = 0, height = 0, samples = 1;
@@ -67,18 +71,36 @@ public:
         unsigned loads = 0, stores = 0;  // bytes of a pixel's depth that come from the GPU's own memory, or go there
         unsigned main = 0;               // bytes of a pixel, whatever they are, that go between it and main memory
         bool shop = false;               // on a console from a shop, whose memory is slower than a kit's
+        double uneven = 1;  // what the busiest core has to run, in shares of what each would (busiest_core)
     };
     GpuWork work(const Picture& picture, double mhz) const;
 
 private:
     struct Work {
-        double pixels, clocks, texels;
+        double pixels, clocks, texels, written, lines;
         double program;  // clocks of its instructions alone, times how many a pixel does until it waits
         bool opaque;
     };
     std::vector<Work> work_;
     double shapes_ = 0, drawn_ = 0, tiles_ = 0;  // drawn_: those of draws that have pixels
     double main_texels_ = 0;
+};
+
+// Who draws which tile, and what follows: the work of the core that has the most, in shares of a fourth of it all.
+// work: of each tile, line by line, 0 where nothing is drawn; across: tiles in a line.
+double busiest_core(std::span<const double> work, std::size_t across);
+
+// The lines of memory that programs wrote last while a tile was drawn: what goes to one of them again costs nothing.
+class WrittenLines {
+public:
+    static constexpr std::uint32_t kLine = 32;
+    bool comes(std::uint32_t address);  // whether its line was not there
+    void clear();
+
+private:
+    static constexpr unsigned kSets = 192, kWays = 4;
+    std::array<std::array<std::uint32_t, kWays>, kSets> sets_{};  // a line's number and 1, the last one first
+    bool any_ = false;
 };
 
 // What the 2D engine does for pixels: those that are written, or, where it halves a picture, that are read
