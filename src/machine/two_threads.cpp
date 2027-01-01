@@ -416,7 +416,8 @@ std::optional<VitaMachine::End> VitaMachine::run_two_threads(std::uint64_t max_i
             }
             woken_ &= ~(1u << p);
             const std::uint64_t each = is_arm(p) ? arm_instruction_ / arm_clock_ : 1;
-            const std::uint64_t left = until_event(p), wanted = each * slice(p);
+            const std::uint64_t left = until_event(p);
+            const std::uint64_t wanted = each * slice(p);
             const Picoseconds before = time_[p];
             const RunResult result =
                 run_slice(p, std::min(left, wanted),

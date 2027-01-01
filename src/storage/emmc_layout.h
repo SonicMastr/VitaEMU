@@ -64,10 +64,10 @@ struct MasterBlock {
 };
 
 struct LayoutRequest {
-    PartCode code;
-    PartType type;
-    bool active;
-    std::uint32_t min_sectors;
+    PartCode code{};
+    PartType type{};
+    bool active = false;
+    std::uint32_t min_sectors = 0;
     std::uint16_t rights = 0;
 };
 

@@ -1884,7 +1884,8 @@ TEST(vita_machine_pause_and_step) {
     p.b(loop);
     load_arm(m, p);
     start_releasing_cmep(m);
-    int asked = 0, held = 0;
+    int asked = 0;
+    int held = 0;
     m.core(0).on_stop = [&](const ArmStopped& s) {
         CHECK(s.pc == loop);
         if (++asked != 3)
@@ -1922,7 +1923,8 @@ struct SmallGdb {
     // The next packet's body; it takes the acknowledgements out.
     std::string hear() {
         for (int i = 0; i < 10000; i++) {
-            const std::size_t from = in.find('$'), to_ = in.find('#');
+            const std::size_t from = in.find('$');
+            const std::size_t to_ = in.find('#');
             if (from != std::string::npos && to_ != std::string::npos && in.size() >= to_ + 3) {
                 std::string body = in.substr(from + 1, to_ - from - 1);
                 in.erase(0, to_ + 3);
@@ -1982,7 +1984,8 @@ void check_gdb_port(const MachineOptions& options) {
         m.run(20000);
     pc.join();
     port.detached();
-    const std::string at = std::format("{:02x}000000", loop), then = std::format("{:02x}000000", loop + 4);
+    const std::string at = std::format("{:02x}000000", loop);
+    const std::string then = std::format("{:02x}000000", loop + 4);
     CHECK(failed.empty());
     CHECK(heard.size() == 17);
     CHECK(heard[0].starts_with("T02thread:1;") && heard[1] == "m1,2,3,4" && heard[2] == "OK" && heard[3] == "OK");
@@ -2007,7 +2010,8 @@ TEST(vita_machine_gdb_monitor) {
     p.op(arm::str(1, 0, 0));
     p.op(arm::mov_imm(0, 1));
     p.op(arm::mcr15(0, 1, 1, 0));  // SCR: not secure from here on
-    const std::uint32_t vectors = 0x100, loop = 0x140;
+    const std::uint32_t vectors = 0x100;
+    const std::uint32_t loop = 0x140;
     p.li(0, vectors);
     p.op(arm::mcr15(0, 12, 0, 0));  // VBAR
     p.op(0xF1020010);               // cps #16: a program
@@ -4293,7 +4297,9 @@ void two_threads_or_skip() {
 // Four cores count together: in a word, in two of them, and behind a lock whose holder tells the others.
 TEST(vita_machine_two_threads_count) {
     two_threads_or_skip();
-    constexpr Addr word = 0x40002000, pair = 0x40002040, lock = 0x40002080;
+    constexpr Addr word = 0x40002000;
+    constexpr Addr pair = 0x40002040;
+    constexpr Addr lock = 0x40002080;
     constexpr std::uint32_t kTimes = 3000;
     arm::Prog p = per_core_prologue();
     p.li(0, word);
@@ -4449,7 +4455,9 @@ TEST(vita_machine_two_threads_interrupts) {
 // One core writes a function anew, says so to the instruction caches of all, and another one calls it.
 TEST(vita_machine_two_threads_new_code) {
     two_threads_or_skip();
-    constexpr Addr code = 0x40003000, word = 0x40002000, wrong = 0x40002040;
+    constexpr Addr code = 0x40003000;
+    constexpr Addr word = 0x40002000;
+    constexpr Addr wrong = 0x40002040;
     constexpr std::uint32_t kTimes = 200;
     for (const Threads threads : kThreads) {
         for (const unsigned writer : {0u, 1u}) {
@@ -4603,7 +4611,8 @@ TEST(vita_machine_two_threads_stand_still) {
     p.b(loop);
     load_arm(m, p);
     start_releasing_cmep(m);
-    unsigned looked = 0, two = 0;
+    unsigned looked = 0;
+    unsigned two = 0;
     std::uint32_t last = 0;
     std::function<void()> look = [&] {
         m.stand_still();

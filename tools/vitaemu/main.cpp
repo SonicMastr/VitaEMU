@@ -795,9 +795,10 @@ int run(const Options& options) {
     if (const auto it = options.find(slot_option(request)); it != options.end()) {
         const bool keep = options.contains("keep-writes");
         if (request.sd_card && std::filesystem::is_directory(it->second)) {
-            if (options.contains("resume"))
+            if (options.contains("resume")) {
                 throw UsageError(
                     "--resume needs a card that is a file: a sleeping system counts on where all of it lies");
+            }
             request.memory_stick = std::make_shared<FolderCard>(it->second, keep, [](const std::string& text) {
                 std::printf("sd card: %s\n", text.c_str());
                 std::fflush(stdout);

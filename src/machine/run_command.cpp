@@ -648,9 +648,10 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         const auto look_at_threads = [&] {
             if (!options.two_threads)
                 return;
-            if (const bool now = on->on_two_threads(); std::exchange(two_threads, now) != now)
+            if (const bool now = on->on_two_threads(); std::exchange(two_threads, now) != now) {
                 say(now ? "two threads: core 1 has one of its own, and this run is like no other one from here on"
                         : "two threads: one again");
+            }
             on->set_two_threads((request.two_threads_from && time() >= *request.two_threads_from) !=
                                 (request.two_threads_turned && request.two_threads_turned()));
         };

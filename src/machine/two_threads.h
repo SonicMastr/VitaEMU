@@ -29,6 +29,10 @@ public:
 
     explicit TwoThreads(VitaMachine& machine) : m_(machine) {}
     ~TwoThreads() override;
+    TwoThreads(const TwoThreads&) = delete;
+    TwoThreads& operator=(const TwoThreads&) = delete;
+    TwoThreads(TwoThreads&&) = delete;
+    TwoThreads& operator=(TwoThreads&&) = delete;
 
     void enter(unsigned core) override;
     void leave(unsigned core) override;

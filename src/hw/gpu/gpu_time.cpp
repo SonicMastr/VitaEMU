@@ -151,13 +151,15 @@ GpuWork PictureTime::work(const Picture& p, double mhz) const {
 double busiest_core(std::span<const double> work, std::size_t across) {
     // The cores take turns, tile by tile in columns of eight, and where nothing is drawn is a turn as well. So tiles
     // below each other are one core's, whether or not others are free, until that one has as many to do as it can hold.
-    constexpr std::size_t kColumn = 8, kHeld = 8;
+    constexpr std::size_t kColumn = 8;
+    constexpr std::size_t kHeld = 8;
     struct Core {
         std::deque<double> ends;  // of the tiles that it has
         double last = 0, all = 0;
     };
     std::array<Core, 4> cores;
-    double now = 0, all = 0;
+    double now = 0;
+    double all = 0;
     std::size_t turn = 0;
     const std::size_t down = across ? work.size() / across : 0;
     const auto give = [&](double what) {

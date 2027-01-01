@@ -72,7 +72,9 @@ std::vector<LayoutRequest> layout_requests(const PupImages& pup) {
     const Bytes* slb2 = image_of(pup, "boot_slb2");
     const std::uint32_t boot = std::max(kSlb2Sectors, slb2 ? sectors_for(slb2->size()) : 0);
     const std::uint32_t os0 = partition_sectors(pup, "os0", 16 * kMiB);
-    constexpr std::uint16_t kIds = 0x0F1F, kFirmware = 0x0F0F, kData = 0x0FFF;
+    constexpr std::uint16_t kIds = 0x0F1F;
+    constexpr std::uint16_t kFirmware = 0x0F0F;
+    constexpr std::uint16_t kData = 0x0FFF;
     return {
         {PartCode::IdStorage, PartType::Raw, false, static_cast<std::uint32_t>(kIdStorageSectors), kIds},
         {PartCode::Slb2, PartType::Raw, true, boot, kFirmware},

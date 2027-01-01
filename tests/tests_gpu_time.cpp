@@ -345,7 +345,9 @@ TEST(gpu_time_at_every_clock) {
 // Sheets whose program writes to memory, on the Vita at 222 and 111 MHz: words side by side or apart, each sheet to a
 // place of its own or all to the same
 TEST(gpu_time_of_writes) {
-    constexpr unsigned kWide = 960, kHigh = 544, kTile = 32;
+    constexpr unsigned kWide = 960;
+    constexpr unsigned kHigh = 544;
+    constexpr unsigned kTile = 32;
     constexpr double kAll = kWide * kHigh;
     struct Sheets {
         unsigned count, step, words;  // from pixel to pixel, and of each: words
@@ -423,7 +425,8 @@ TEST(gpu_time_of_programs_that_branch) {
 // Which core has most to do, on the Vita: rectangles of so many tiles, with 200 sheets of a long program, against one
 // tile
 TEST(gpu_time_busiest_core) {
-    constexpr std::size_t kAcross = 30, kDown = 17;
+    constexpr std::size_t kAcross = 30;
+    constexpr std::size_t kDown = 17;
     struct Box {
         std::size_t wide, high;
         double took;  // as many times as one tile

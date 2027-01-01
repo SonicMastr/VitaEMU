@@ -78,10 +78,11 @@ void Diagnostics::on_access(std::uint32_t pc, Addr addr, unsigned size, bool wri
             clear_from_ = 0;
             clear_to_ = std::uint64_t{1} << 32;
             for (const auto& [base, length] : masks_) {
-                if (base > addr)
+                if (base > addr) {
                     clear_to_ = std::min<std::uint64_t>(clear_to_, base);
-                else
+                } else {
                     clear_from_ = std::max(clear_from_, std::uint64_t{base} + length);
+                }
             }
         }
     }

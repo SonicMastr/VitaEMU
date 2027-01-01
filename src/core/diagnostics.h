@@ -56,10 +56,11 @@ public:
     // The CPU loop reports progress here.
     void note_instructions(std::uint64_t count) {
         Window& w = windows_[selected_];
-        if (w.addresses == 0)
+        if (w.addresses == 0) {
             w.instructions = w.excused = 0;  // nothing is being polled: a computation, not a wait
-        else
+        } else {
             waited(w, count);
+        }
     }
     // So many can be reported before that may stop the run, whatever is read in between.
     std::uint64_t instructions_before_stop() const {

@@ -1847,7 +1847,8 @@ TEST(gpu_picture_stencil_apart) {
         s.state_words = {{2, 7u << 25 | 2u << 16 | 0xFFFF}};  // always, and it is replaced
         s.draw(sheet(-1, -1, 1, 1, 0.5f, 1, 0, 0, 1), {0, 1, 2, 3}, 3);
         s.render();
-        Words words(1), bytes(1);
+        Words words(1);
+        Words bytes(1);
         s.memory().read(depth + 4 * (10 * 96 + 28), words.data(), 4);
         s.memory().read(stencil + 10 * 96 + 28, bytes.data(), 4);
         CHECK(words[0] == (apart ? 0x00C0'0000u : 0x5AC0'0000u));
@@ -1878,7 +1879,9 @@ TEST(gpu_picture_short_depth_rows) {
 // However short the rows are, the surface has every sample that the picture may ask for.
 TEST(gpu_depth_rows_much_shorter) {
     Scene s;
-    constexpr unsigned kRow = 32, kWidth = 2048, kHeight = 32;
+    constexpr unsigned kRow = 32;
+    constexpr unsigned kWidth = 2048;
+    constexpr unsigned kHeight = 32;
     constexpr unsigned kLast = (kHeight - 1) * kRow + kWidth - 1;
     const std::uint32_t depth = s.put(Words(kLast + 1, 0), 4096);
     GpuView view = s.view();
