@@ -2564,7 +2564,7 @@ TEST(vita_machine_arm_reads_emmc) {
         CHECK(m.arm_bus.read(base + 0x24, 4, v) && v == 0x00020000);
         CHECK(m.arm_bus.write(base + 0x36, 2, 0xFFFF) && m.arm_bus.write(base + 0x0E, 2, 0) &&
               m.arm_bus.read(base + 0x30, 2, v) && v == 0x8000);
-        CHECK(!m.arm_bus.read(base + 0x40, 4, v) && !m.cmep.bus.read(base + 0x24, 4, v));
+        CHECK(!m.arm_bus.read(base + 0x44, 4, v) && !m.cmep.bus.read(base + 0x24, 4, v));
     }
 }
 

@@ -54,8 +54,9 @@ them is in the plan of milestone 5, stage 3. What it does with them:
 
 - **Pins.** P4.6 is the power button, low when pressed, and also INTP1. P9.5 switches the
   board's power on, P5.6 opens the link to the SoC, P1.7 lets the SoC out of reset 23 ms after. P12.6 reads low (the modem's
-  line). P14.0 is the supply of the chip for Wi-Fi and Bluetooth (high on the boards of the shops' consoles; a kit's drives
-  it low for the chip, and P3.1 high, which of the two is the supply is not known), and P13.1, high, lets it out of reset; it has both while the console is awake. Every other input reads high.
+  line). P14.0 is the supply of the chip for Wi-Fi and Bluetooth: high on the boards of the shops' consoles. A kit's drives
+  it low for the chip, and P3.1 high; which of the two is the supply there is not known. P13.1, high, lets the chip out of
+  reset. It has both while the console is awake. Every other input reads high.
 - **The chip's timers.** TM10 ticks every 4.000 ms (vector `0x56`) and drives everything. TM02 and
   TM03 count once, for short waits. The RTC interrupts every half second (vector `0x36`).
 - **I2C.** A power controller at `0xD0`, and a charger with the battery's gauge at `0xA4`
