@@ -493,7 +493,7 @@ instruction and see whether that is what `softfloat.c` gives: operands and resul
 the nearest, and "inexact" is among the flags already. If not, `softfloat.c` does it as before, flags and all. So are
 NEON's estimates and steps of reciprocals and roots. The look at the flags behind each such instruction, for
 `watch_float()`, no longer ends a block of QEMU's intermediate code, which made it write all registers back.
-Other hosts have what they had. `arm_singles_alike` compares the two ways.
+0053 does the same for x86-64. `arm_singles_alike` compares the two ways.
 
 - `qemu/tcg/aarch64/vita-float.inc.c` (new), `tcg-target.inc.c`, `tcg-target.h`, `qemu/tcg/tcg.c`, `qemu/include/tcg/tcg.h`,
   `tcg-opc.h`, `qemu/target/arm/translate.c`, `translate-vfp.inc.c`.
@@ -684,3 +684,38 @@ Exclusive stores are then atomic instructions of the host's, and the guest's bar
 
 What one instance is to forget (translated code, address translations) the other one has to be told by its caller. Without the
 call the generated code is what it was.
+
+### 0053-host-floats-on-x86-64.patch
+
+What 0037 does on ARM64, for an x86-64 host with AVX. Nanoseconds for one of the guest's instructions, on a Ryzen 9 7950X:
+
+| | Before | After |
+|---|---|---|
+| A product of matrices, VMUL and VMLA on four singles | 32 | 2.4 |
+| VADD and VMLA of the VFP | 6.2 | 1.55 |
+| Lengths made 1, with VRSQRTE and VRSQRTS | 237 | 3.1 |
+
+- The routines are behind the prologue and have nine registers of their own, which neither the translated code nor a call from
+  it ever holds anything in.
+- NEON's two estimates are worked out from ARM's formulas in whole numbers. `arm_estimates` goes through all 512 operands that
+  they tell apart.
+- `qemu/tcg/i386/vita-float.inc.c` and `qemu/tcg/vita-singles.inc.c` (new: what both kinds of host do in all other cases),
+  `tcg-target.inc.c` and `tcg-target.h` of both, `tcg.h`, `tcg-opc.h`.
+
+### 0054-compact-code-on-x86-64.patch
+
+A third of the time in translated code was waiting for the code itself. Of 71 bytes of it for each of the guest's
+instructions 36 are left, and 24 that hardly ever run are in the stretch that 0039 has for them. The firmware's first 31
+seconds take a quarter less time. What ARM64 hosts have had since 0038 to 0040 is there for x86-64 now:
+
+- The count of a block is taken and, in the rare case, given back by three instructions.
+- Carry and overflow of a sum come from the host's flags.
+- LDM and STM look a page up once.
+- The slow paths of loads and stores are apart, and a block that lacks count gets more without leaving the code.
+
+And what only x86-64 has, as its jumps reach any stretch (`TCG_TARGET_HAS_vita_cold_exits`): all that a block does to leave for
+the main loop is apart as well. A jump to another block goes there until it is linked.
+
+- What is too far for a call is called through one table for all blocks, not through a constant beside each.
+- `qemu/tcg/i386/tcg-target.inc.c`, `tcg-target.h`, `qemu/tcg/tcg.c`, `tcg.h`, `tcg-opc.h`, `exec-all.h`,
+  `qemu/target/arm/translate.c`.

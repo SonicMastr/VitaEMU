@@ -677,6 +677,39 @@ TEST(arm_singles_alike) {
     }
 }
 
+// The estimates of reciprocals and roots for every number they can tell apart, as the ARM manual calculates them.
+TEST(arm_estimates) {
+    constexpr std::uint32_t kIn = 0x4000;
+    constexpr std::uint32_t kOut = 0x8000;
+    constexpr std::uint32_t kFractions = 256;
+    Rig rig;
+    rig.load(0, {0xE3A0'060F, 0xEE01'0F50, 0xE3A0'0101, 0xEEE8'0A10,  // vmsr fpexc, #0x40000000
+                 0xE3A0'0901, 0xE3A0'1902, 0xE3A0'2C02,               // r0 = kIn, r1 = kOut, r2 = 512
+                 0xF460'0A8D, 0xF3FB'2560, 0xF3FB'45E0,               // vld1.32 {q8}, [r0]!; vrecpe.f32 q9, q8; vrsqrte
+                 0xF441'2A8D, 0xF441'4A8D, 0xE252'2004, 0x1AFF'FFF8,  // vst1.32 {q9}, [r1]!; {q10}; subs r2, #4; bne
+                 0xEAFF'FFFE});
+    const auto number = [](std::uint32_t i) {  // both kinds of exponent, and what an estimate leaves out
+        return (i < kFractions ? 0x3F80'7FFFu : 0x4000'0001u) + (i % kFractions << 15);
+    };
+    for (std::uint32_t i = 0; i < 2 * kFractions; i++)
+        rig.load(kIn + 4 * i, {number(i)});
+    rig.core.run(7 + 2 * kFractions / 4 * 7 + 1);
+    CHECK(rig.core.pc() == 0x38 && !rig.diag.stopped());
+    for (std::uint32_t i = 0; i < 2 * kFractions; i++) {
+        const std::uint32_t exponent = number(i) >> 23;
+        const std::uint32_t scaled = number(i) >> 15 & 0xFF;
+        const std::uint32_t reciprocal = ((1u << 19) / ((0x100 | scaled) * 2 + 1) + 1) / 2;
+        // An odd exponent leaves the number between 1/4 and 1/2, with a bit less of it.
+        const std::uint32_t whole = (0x101 | (scaled & 0xFE)) * (exponent % 2 ? 1 : 2);
+        std::uint32_t root = 512;
+        while (whole * (root + 1) * (root + 1) < 1u << 28)
+            root++;
+        const std::uint32_t at = kOut + i / 4 * 32 + i % 4 * 4;
+        CHECK(rig.mem32(at) == ((253 - exponent) << 23 | (reciprocal & 0xFF) << 15));
+        CHECK(rig.mem32(at + 16) == ((380 - exponent) / 2 << 23 | ((root + 1) / 2 & 0xFF) << 15));
+    }
+}
+
 // Clocks an instruction, as programs of our own took on a dev kit.
 TEST(arm_costs_as_measured) {
     // The middle of a page full of the same few instructions, which end with a branch back when they are a loop.

@@ -1,0 +1,681 @@
+diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
+index f1196674..19a1b44b 100644
+--- a/qemu/include/exec/exec-all.h
++++ b/qemu/include/exec/exec-all.h
+@@ -340,8 +340,8 @@ struct TranslationBlock {
+      * setting one of the jump targets (or patching the jump instruction). Only
+      * two of such jumps are supported.
+      */
+-    uint16_t jmp_reset_offset[2]; /* offset of original jump target */
+-#define TB_JMP_RESET_OFFSET_INVALID 0xffff /* indicates no jump generated */
++    uint32_t jmp_reset_offset[2]; /* offset of original jump target; VitaEMU: which may be far away */
++#define TB_JMP_RESET_OFFSET_INVALID UINT32_MAX /* indicates no jump generated */
+     uintptr_t jmp_target_arg[2];  /* target address or offset */
+ 
+     /*
+diff --git a/qemu/include/tcg/tcg-opc.h b/qemu/include/tcg/tcg-opc.h
+index eff46e42..b25a066e 100644
+--- a/qemu/include/tcg/tcg-opc.h
++++ b/qemu/include/tcg/tcg-opc.h
+@@ -51,7 +51,7 @@ DEF(mb, 0, 0, 1, 0)
+ /* VitaEMU: see tcg.h */
+ DEF(vita_adds, 3, 2, 0, IMPL(TCG_TARGET_HAS_vita_flags))
+ DEF(vita_subs, 3, 2, 0, IMPL(TCG_TARGET_HAS_vita_flags))
+-DEF(vita_rbit, 1, 1, 0, IMPL(TCG_TARGET_HAS_vita_flags))
++DEF(vita_rbit, 1, 1, 0, IMPL(TCG_TARGET_HAS_vita_rbit))
+ DEF(vita_range, 0, 1, 3, TCG_OPF_CALL_CLOBBER | IMPL(TCG_TARGET_HAS_vita_range))
+ DEF(vita_vfp, 0, 0, 4, TCG_OPF_SIDE_EFFECTS)
+ DEF(vita_neon, 0, 0, 4, TCG_OPF_SIDE_EFFECTS)
+diff --git a/qemu/include/tcg/tcg.h b/qemu/include/tcg/tcg.h
+index f568dcb2..a7a51487 100644
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -159,6 +159,9 @@ typedef uint64_t TCGRegSet;
+ #ifndef TCG_TARGET_HAS_vita_flags
+ #define TCG_TARGET_HAS_vita_flags 0
+ #endif
++#ifndef TCG_TARGET_HAS_vita_rbit
++#define TCG_TARGET_HAS_vita_rbit TCG_TARGET_HAS_vita_flags
++#endif
+ /*
+  * vita_range ADDRESS, BYTES, MMU INDEX, COUNT * 2 + LOADS: as many loads or stores follow, all of them in these bytes and
+  * with nothing between that ends a block. It may look for the page once for all of them, or do nothing.
+@@ -172,6 +175,10 @@ typedef uint64_t TCGRegSet;
+ #ifndef TCG_TARGET_HAS_vita_cold
+ #define TCG_TARGET_HAS_vita_cold 0
+ #endif
++/* Whether what a block does to leave for the main loop is there as well. It needs jumps that reach any stretch. */
++#ifndef TCG_TARGET_HAS_vita_cold_exits
++#define TCG_TARGET_HAS_vita_cold_exits 0
++#endif
+ #ifndef TCG_TARGET_HAS_vita_next
+ #define TCG_TARGET_HAS_vita_next 0
+ #endif
+@@ -676,7 +683,7 @@ struct TCGContext {
+ 
+     /* goto_tb support */
+     tcg_insn_unit *code_buf;
+-    uint16_t *tb_jmp_reset_offset; /* tb->jmp_reset_offset */
++    uint32_t *tb_jmp_reset_offset; /* tb->jmp_reset_offset */
+     uintptr_t *tb_jmp_insn_offset; /* tb->jmp_target_arg if direct_jump */
+     uintptr_t *tb_jmp_target_addr; /* tb->jmp_target_arg if !direct_jump */
+ 
+@@ -718,8 +725,9 @@ struct TCGContext {
+      */
+     void *vita_hot_end, *vita_cold_ptr, *vita_cold_end;
+     void *vita_cold_next; /* vita_cold_ptr, once the block at hand is complete */
++    void *vita_hot_ptr, *vita_hot_highwater; /* to go on with at vita_turn_hot(), NULL outside of it */
+     bool vita_full; /* a block did not fit */
+-    void *vita_vias; /* what tcg_out_call() calls for what is far away, 16 bytes each */
++    void *vita_vias; /* what tcg_out_call() calls for what is far away */
+ 
+     size_t tb_phys_invalidate_count;
+ 
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index b23ecc1f..1711e9e2 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -993,7 +993,7 @@ static void vita_shift_cc(TCGContext *tcg_ctx, TCGv_i32 var, int shiftop, TCGv_i
+ 
+ static void vita_rbit(TCGContext *tcg_ctx, TCGv_i32 to, TCGv_i32 from)
+ {
+-    if (TCG_TARGET_HAS_vita_flags) {
++    if (TCG_TARGET_HAS_vita_rbit) {
+         tcg_gen_op2_i32(tcg_ctx, INDEX_op_vita_rbit, to, from);
+     } else {
+         gen_helper_rbit(tcg_ctx, to, from);
+diff --git a/qemu/tcg/i386/tcg-target.h b/qemu/tcg/i386/tcg-target.h
+index bf481aa5..93e78b4d 100644
+--- a/qemu/tcg/i386/tcg-target.h
++++ b/qemu/tcg/i386/tcg-target.h
+@@ -177,6 +177,15 @@ extern bool have_avx2;
+ #define TCG_TARGET_HAS_v64              have_avx1
+ #define TCG_TARGET_HAS_v128             have_avx1
+ #define TCG_TARGET_HAS_v256             have_avx2
++#if TCG_TARGET_REG_BITS == 64
++#define TCG_TARGET_HAS_vita_start       1
++#define TCG_TARGET_HAS_vita_flags       1
++#define TCG_TARGET_HAS_vita_rbit        0
++#define TCG_TARGET_HAS_vita_range       1
++#define TCG_TARGET_HAS_vita_next        1
++#define TCG_TARGET_HAS_vita_cold        1
++#define TCG_TARGET_HAS_vita_cold_exits  1
++#endif
+ #define TCG_TARGET_HAS_vita_vfp         (TCG_TARGET_REG_BITS == 64 && have_avx1) /* VitaEMU */
+ 
+ #define TCG_TARGET_HAS_andc_vec         1
+@@ -209,6 +218,10 @@ static inline void flush_icache_range(uintptr_t start, uintptr_t stop)
+ {
+ }
+ 
++static inline void vita_flush_both(uintptr_t start, uintptr_t stop, uintptr_t second, uintptr_t second_stop)
++{
++}
++
+ static inline void tb_target_set_jmp_target(uintptr_t tc_ptr,
+                                             uintptr_t jmp_addr, uintptr_t addr)
+ {
+diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
+index a32e893e..0f14189f 100644
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -48,6 +48,10 @@ static const int tcg_target_reg_alloc_order[] = {
+ #if TCG_TARGET_REG_BITS == 64
+     TCG_REG_RBP,
+     TCG_REG_RBX,
++#ifdef _WIN64
++    TCG_REG_RSI, /* VitaEMU: a call keeps them there, and the instructions are a byte shorter */
++    TCG_REG_RDI,
++#endif
+     TCG_REG_R12,
+     TCG_REG_R13,
+     TCG_REG_R14,
+@@ -58,8 +62,10 @@ static const int tcg_target_reg_alloc_order[] = {
+     TCG_REG_R8,
+     TCG_REG_RCX,
+     TCG_REG_RDX,
++#ifndef _WIN64
+     TCG_REG_RSI,
+     TCG_REG_RDI,
++#endif
+     TCG_REG_RAX,
+ #else
+     TCG_REG_EBX,
+@@ -834,10 +840,21 @@ static inline void tgen_arithr(TCGContext *s, int subop, int dest, int src)
+     tcg_out_modrm(s, OPC_ARITH_GvEv + (subop << 3) + ext, dest, src);
+ }
+ 
++/* VitaEMU: L1 is no longer what tcg_out_vita_range() made of it */
++static inline void vita_range_over(TCGContext *s, TCGReg changed)
++{
++#if TCG_TARGET_REG_BITS == 64
++    if (changed == tcg_target_call_iarg_regs[1]) {
++        s->vita_range_left = 0;
++    }
++#endif
++}
++
+ static bool tcg_out_mov(TCGContext *s, TCGType type, TCGReg ret, TCGReg arg)
+ {
+     int rexw = 0;
+ 
++    vita_range_over(s, ret);
+     if (arg == ret) {
+         return true;
+     }
+@@ -987,6 +1004,7 @@ static void tcg_out_movi(TCGContext *s, TCGType type,
+ {
+     tcg_target_long diff;
+ 
++    vita_range_over(s, ret);
+     switch (type) {
+     case TCG_TYPE_I32:
+ #if TCG_TARGET_REG_BITS == 64
+@@ -1072,6 +1090,7 @@ static inline void tcg_out_pop(TCGContext *s, int reg)
+ static void tcg_out_ld(TCGContext *s, TCGType type, TCGReg ret,
+                        TCGReg arg1, intptr_t arg2)
+ {
++    vita_range_over(s, ret);
+     switch (type) {
+     case TCG_TYPE_I32:
+         if (ret < 16) {
+@@ -1607,10 +1626,34 @@ static void tcg_out_clz(TCGContext *s, int rexw, TCGReg dest, TCGReg arg1,
+     }
+ }
+ 
++/*
++ * VitaEMU: where the address of a function is that is too far for a jump. All blocks share the table, for each to have
++ * the address takes 8 bytes of it. NULL: there is no more room for another.
++ */
++#define VITA_VIAS 256
++static tcg_insn_unit *vita_via(TCGContext *s, tcg_insn_unit *dest)
++{
++    tcg_insn_unit **const vias = s->vita_vias;
++    unsigned n, at = (uint32_t)((uintptr_t)dest >> 4) * 0x9E3779B1u >> 24;
++
++    for (n = 0; vias && n < VITA_VIAS; n++, at = (at + 1) % VITA_VIAS) {
++        if (!vias[at]) {
++            vias[at] = dest;
++        }
++        if (vias[at] == dest) {
++            return (tcg_insn_unit *)&vias[at];
++        }
++    }
++    return NULL;
++}
++
+ static void tcg_out_branch(TCGContext *s, int call, tcg_insn_unit *dest)
+ {
+     intptr_t disp = tcg_pcrel_diff(s, dest) - 5;
+ 
++    if (call) {
++        s->vita_range_left = 0;
++    }
+     if (disp == (int32_t)disp) {
+         tcg_out_opc(s, call ? OPC_CALL_Jz : OPC_JMP_long, 0, 0, 0);
+         tcg_out32(s, disp);
+@@ -1619,8 +1662,14 @@ static void tcg_out_branch(TCGContext *s, int call, tcg_insn_unit *dest)
+            This is 6 + 8 = 14 bytes, as compared to using an
+            an immediate load 10 + 6 = 16 bytes, plus we may
+            be able to re-use the pool constant for more calls.  */
++        tcg_insn_unit *const via = vita_via(s, dest);
++
+         tcg_out_opc(s, OPC_GRP5, 0, 0, 0);
+         tcg_out8(s, (call ? EXT5_CALLN_Ev : EXT5_JMPN_Ev) << 3 | 5);
++        if (via) {
++            tcg_out32(s, tcg_pcrel_diff(s, via) - 4);
++            return;
++        }
+         new_pool_label(s, (uintptr_t)dest, R_386_PC32, s->code_ptr, -4);
+         tcg_out32(s, 0);
+     }
+@@ -1679,6 +1728,57 @@ static void * const qemu_st_helpers[16] = {
+     [MO_BEQ]  = helper_be_stq_mmu,
+ };
+ 
++/*
++ * VitaEMU: the page for some accesses that lie together, as those of LDM and STM do. L1 becomes what makes host
++ * addresses of them, or 0 if any of them has to go the slow way: then all do, one by one, as if there were not this.
++ */
++static void tcg_out_vita_range(TCGContext *s, TCGReg addr, unsigned bytes, int mem_index, unsigned count, bool is_read)
++{
++    const int wide = TARGET_PAGE_BITS + CPU_TLB_DYN_MAX_BITS > 32 ? P_REXW : 0;
++#ifdef TARGET_ARM
++    struct uc_struct *uc = s->uc;
++#endif
++
++    s->vita_range_left = 0;
++    if (tcg_uc_has_hookmem(s) || TARGET_LONG_BITS == 64 || TCG_TARGET_REG_BITS == 32) {
++        return;
++    }
++    tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L0, addr);
++    tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
++    tcg_out_modrm_offset(s, OPC_AND_GvEv + wide, TCG_REG_L0, TCG_AREG0,
++                         TLB_MASK_TABLE_OFS(mem_index) + offsetof(CPUTLBDescFast, mask));
++    tcg_out_modrm_offset(s, OPC_ADD_GvEv + P_REXW, TCG_REG_L0, TCG_AREG0,
++                         TLB_MASK_TABLE_OFS(mem_index) + offsetof(CPUTLBDescFast, table));
++    tcg_out_modrm_offset(s, OPC_LEA, TCG_REG_L1, addr, bytes - 1);
++    tgen_arithi(s, ARITH_AND, TCG_REG_L1, (uint32_t)TARGET_PAGE_MASK, 0);
++    tcg_out_modrm_offset(s, OPC_CMP_GvEv, TCG_REG_L1, TCG_REG_L0,
++                         is_read ? offsetof(CPUTLBEntry, addr_read) : offsetof(CPUTLBEntry, addr_write));
++    tcg_out_opc(s, OPC_MOVL_Iv + LOWREGMASK(TCG_REG_L1), 0, TCG_REG_L1, 0); /* XOR would change the flags */
++    tcg_out32(s, 0);
++    tcg_out_modrm_offset(s, OPC_CMOVCC + JCC_JE + P_REXW, TCG_REG_L1, TCG_REG_L0, offsetof(CPUTLBEntry, addend));
++    s->vita_range_left = count;
++    s->vita_range_index = mem_index;
++    s->vita_range_loads = is_read;
++}
++
++/* VitaEMU: whether this is one of those. Then it is at L1 + L0. */
++static bool tcg_out_vita_ranged(TCGContext *s, TCGReg addr, int mem_index, MemOp opc, bool is_read,
++                                tcg_insn_unit **label_ptr)
++{
++    if (!s->vita_range_left || s->vita_range_loads != is_read || s->vita_range_index != mem_index ||
++        get_alignment_bits(opc) || (opc & MO_BSWAP)) {
++        s->vita_range_left = 0;
++        return false;
++    }
++    s->vita_range_left--;
++    tcg_out_modrm(s, OPC_TESTL + P_REXW, TCG_REG_L1, TCG_REG_L1);
++    tcg_out_opc(s, OPC_JCC_long + JCC_JE, 0, 0, 0);
++    *label_ptr = s->code_ptr;
++    s->code_ptr += 4;
++    tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L0, addr);
++    return true;
++}
++
+ /* Perform the TLB load and compare.
+ 
+    Inputs:
+@@ -1793,7 +1893,7 @@ static inline void tcg_out_tlb_load(TCGContext *s, TCGReg addrlo, TCGReg addrhi,
+  * Record the context of a call to the out of line helper code for the slow path
+  * for a load or store, so that we can later generate the correct helper code
+  */
+-static void add_qemu_ldst_label(TCGContext *s, bool is_ld, bool is_64,
++static void add_qemu_ldst_label(TCGContext *s, bool ranged, bool is_ld, bool is_64,
+                                 TCGMemOpIdx oi,
+                                 TCGReg datalo, TCGReg datahi,
+                                 TCGReg addrlo, TCGReg addrhi,
+@@ -1802,6 +1902,7 @@ static void add_qemu_ldst_label(TCGContext *s, bool is_ld, bool is_64,
+ {
+     TCGLabelQemuLdst *label = new_ldst_label(s);
+ 
++    label->vita_ranged = ranged;
+     label->is_ld = is_ld;
+     label->oi = oi;
+     label->type = is_64 ? TCG_TYPE_I64 : TCG_TYPE_I32;
+@@ -1854,6 +1955,9 @@ static bool tcg_out_qemu_ld_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+     } else {
+         tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
+         /* The second argument is already loaded with addrlo.  */
++        if (l->vita_ranged) { /* VitaEMU: not so */
++            tcg_out_mov(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[1], l->addrlo_reg);
++        }
+         tcg_out_movi(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[2], oi);
+         tcg_out_movi(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[3],
+                      (uintptr_t)l->raddr);
+@@ -1896,6 +2000,10 @@ static bool tcg_out_qemu_ld_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+         tcg_abort();
+     }
+ 
++    if (l->vita_ranged) {
++        tcg_out_movi(s, TCG_TYPE_I32, TCG_REG_L1, 0); /* those behind it go the slow way as well */
++    }
++
+     /* Jump to the code corresponding to next IR of qemu_st */
+     tcg_out_jmp(s, l->raddr);
+     return true;
+@@ -1949,6 +2057,9 @@ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+     } else {
+         tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
+         /* The second argument is already loaded with addrlo.  */
++        if (l->vita_ranged) {
++            tcg_out_mov(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[1], l->addrlo_reg);
++        }
+         tcg_out_mov(s, (s_bits == MO_64 ? TCG_TYPE_I64 : TCG_TYPE_I32),
+                     tcg_target_call_iarg_regs[2], l->datalo_reg);
+         tcg_out_movi(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[3], oi);
+@@ -1964,6 +2075,13 @@ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+         }
+     }
+ 
++    if (l->vita_ranged) {
++        tcg_out_call(s, qemu_st_helpers[opc & (MO_BSWAP | MO_SIZE)]);
++        tcg_out_movi(s, TCG_TYPE_I32, TCG_REG_L1, 0);
++        tcg_out_jmp(s, l->raddr);
++        return true;
++    }
++
+     /* "Tail call" to the helper, with the return address back inline.  */
+     tcg_out_push(s, retaddr);
+     tcg_out_jmp(s, qemu_st_helpers[opc & (MO_BSWAP | MO_SIZE)]);
+@@ -2083,6 +2201,7 @@ static void tcg_out_qemu_ld(TCGContext *s, const TCGArg *args, bool is64)
+     MemOp opc;
+     int mem_index;
+     tcg_insn_unit *label_ptr[2];
++    bool ranged;
+ 
+     datalo = *args++;
+     datahi = (TCG_TARGET_REG_BITS == 32 && is64 ? *args++ : 0);
+@@ -2093,14 +2212,17 @@ static void tcg_out_qemu_ld(TCGContext *s, const TCGArg *args, bool is64)
+ 
+     mem_index = get_mmuidx(oi);
+ 
+-    tcg_out_tlb_load(s, addrlo, addrhi, mem_index, opc,
+-                     label_ptr, offsetof(CPUTLBEntry, addr_read));
++    ranged = tcg_out_vita_ranged(s, addrlo, mem_index, opc, true, label_ptr);
++    if (!ranged) {
++        tcg_out_tlb_load(s, addrlo, addrhi, mem_index, opc,
++                         label_ptr, offsetof(CPUTLBEntry, addr_read));
++    }
+ 
+     /* TLB Hit.  */
+-    tcg_out_qemu_ld_direct(s, datalo, datahi, TCG_REG_L1, -1, 0, 0, is64, opc);
++    tcg_out_qemu_ld_direct(s, datalo, datahi, TCG_REG_L1, ranged ? TCG_REG_L0 : -1, 0, 0, is64, opc);
+ 
+     /* Record the current context of a load into ldst label */
+-    add_qemu_ldst_label(s, true, is64, oi, datalo, datahi, addrlo, addrhi,
++    add_qemu_ldst_label(s, ranged, true, is64, oi, datalo, datahi, addrlo, addrhi,
+                         s->code_ptr, label_ptr);
+ }
+ 
+@@ -2193,6 +2315,7 @@ static void tcg_out_qemu_st(TCGContext *s, const TCGArg *args, bool is64)
+     MemOp opc;
+     int mem_index;
+     tcg_insn_unit *label_ptr[2];
++    bool ranged;
+ 
+     datalo = *args++;
+     datahi = (TCG_TARGET_REG_BITS == 32 && is64 ? *args++ : 0);
+@@ -2203,25 +2326,80 @@ static void tcg_out_qemu_st(TCGContext *s, const TCGArg *args, bool is64)
+ 
+     mem_index = get_mmuidx(oi);
+ 
+-    tcg_out_tlb_load(s, addrlo, addrhi, mem_index, opc,
+-                     label_ptr, offsetof(CPUTLBEntry, addr_write));
++    ranged = tcg_out_vita_ranged(s, addrlo, mem_index, opc, false, label_ptr);
++    if (!ranged) {
++        tcg_out_tlb_load(s, addrlo, addrhi, mem_index, opc,
++                         label_ptr, offsetof(CPUTLBEntry, addr_write));
++    }
+ 
+     /* TLB Hit.  */
+-    tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, -1, 0, 0, opc);
++    tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, ranged ? TCG_REG_L0 : -1, 0, 0, opc);
+ 
+     /* Record the current context of a store into ldst label */
+-    add_qemu_ldst_label(s, false, is64, oi, datalo, datahi, addrlo, addrhi,
++    add_qemu_ldst_label(s, ranged, false, is64, oi, datalo, datahi, addrlo, addrhi,
+                         s->code_ptr, label_ptr);
+ }
+ 
+ #include "vita-float.inc.c"
+ 
++/* VitaEMU: adds to a number in the core's state, or takes from it. */
++static void vita_out_change(TCGContext *s, int how, int32_t by, intptr_t at)
++{
++    const bool little = by == (int8_t)by;
++
++    tcg_out_modrm_offset(s, little ? OPC_ARITH_EvIb : OPC_ARITH_EvIz, how, TCG_AREG0, at);
++    if (little) {
++        tcg_out8(s, by);
++    } else {
++        tcg_out32(s, by);
++    }
++}
++
++/*
++ * VitaEMU: see gen_vita_start(). What the block costs is taken from what is left, and given back if that was too
++ * little, which is seldom so.
++ */
++static void vita_out_start(TCGContext *s, TCGLabel *too_little, int32_t cost, int32_t count, intptr_t at)
++{
++    tcg_insn_unit *from;
++
++    vita_out_change(s, ARITH_SUB, cost, at + 4);
++    tcg_out_opc(s, OPC_JCC_long + JCC_JS, 0, 0, 0);
++    from = s->code_ptr;
++    s->code_ptr += 4;
++    vita_out_change(s, ARITH_ADD, count, at);
++    vita_turn_cold(s);
++    tcg_patch32(from, s->code_ptr - from - 4);
++    vita_out_change(s, ARITH_ADD, cost, at + 4);
++    tcg_out_jxx(s, JCC_JMP, too_little, 0);
++    vita_turn_hot(s);
++}
++
++/* VitaEMU: see vita_adds and vita_subs in tcg.h */
++static void vita_out_flags(TCGContext *s, int how, TCGReg sum, TCGReg carry, TCGReg overflow, TCGArg other,
++                           bool constant)
++{
++    if (constant) {
++        tgen_arithi(s, how, sum, (int32_t)other, 1);
++    } else {
++        tgen_arithr(s, how, sum, other);
++    }
++    tcg_out_modrm(s, OPC_SETCC | (how == ARITH_ADD ? JCC_JB : JCC_JAE), 0, carry);
++    tcg_out_modrm(s, OPC_SETCC | JCC_JO, 0, overflow);
++    tcg_out_ext8u(s, carry, carry);
++    tcg_out_shifti(s, SHIFT_SHL, overflow, 31);
++}
++
+ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc,
+                               const TCGArg *args, const int *const_args)
+ {
+     TCGArg a0, a1, a2;
+     int c, const_a2, vexop, rexw = 0;
+ 
++    for (c = 0; c < s->tcg_op_defs[opc].nb_oargs; c++) {
++        vita_range_over(s, args[c]);
++    }
++
+ #if TCG_TARGET_REG_BITS == 64
+ # define OP_32_64(x) \
+         case glue(glue(INDEX_op_, x), _i64): \
+@@ -2245,10 +2423,22 @@ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc,
+             tcg_out_jmp(s, s->code_gen_epilogue);
+         } else {
+             tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
+-            tcg_out_jmp(s, s->tb_ret_addr);
++            tcg_out_jmp(s, TCG_TARGET_REG_BITS == 64 && (a0 & TB_EXIT_MASK) == TB_EXIT_REQUESTED ? s->vita_more
++                                                                                                 : s->tb_ret_addr);
+         }
+         break;
+     case INDEX_op_goto_tb:
++        if (TCG_TARGET_HAS_vita_cold_exits) {
++            /*
++             * VitaEMU: until it leads to a block it goes on where the next operations will be: see tcg_gen_code().
++             * It is only changed by the thread that runs the code, so it may lie anywhere.
++             */
++            tcg_out8(s, OPC_JMP_long);
++            s->tb_jmp_insn_offset[a0] = tcg_current_code_size(s);
++            tcg_out32(s, tcg_pcrel_diff(s, s->vita_cold_next) - 4);
++            s->tb_jmp_reset_offset[a0] = tcg_ptr_byte_diff(s->vita_cold_next, s->code_buf);
++            break;
++        }
+         if (s->tb_jmp_insn_offset) {
+             /* direct jump method */
+             int gap;
+@@ -2640,7 +2830,22 @@ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc,
+     case INDEX_op_mb:
+         tcg_out_mb(s, a0);
+         break;
+-    case INDEX_op_vita_vfp: /* VitaEMU */
++    case INDEX_op_vita_start: /* VitaEMU */
++        vita_out_start(s, arg_label(a0), a1, a2, args[3]);
++        break;
++    case INDEX_op_vita_next:
++        tcg_out_jmp(s, s->vita_next[a0]);
++        break;
++    case INDEX_op_vita_range:
++        tcg_out_vita_range(s, a0, a1, a2, args[3] >> 1, args[3] & 1);
++        break;
++    case INDEX_op_vita_adds:
++        vita_out_flags(s, ARITH_ADD, a0, a1, a2, args[4], const_args[4]);
++        break;
++    case INDEX_op_vita_subs:
++        vita_out_flags(s, ARITH_SUB, a0, a1, a2, args[4], const_args[4]);
++        break;
++    case INDEX_op_vita_vfp:
+         vita_out_vfp_op(s, a0, a1, a2, args[3]);
+         break;
+     case INDEX_op_vita_neon:
+@@ -2974,8 +3179,16 @@ static const TCGTargetOpDef *tcg_target_op_def(TCGOpcode op)
+     static const TCGTargetOpDef x_x_x_x
+         = { .args_ct_str = { "x", "x", "x", "x" } };
+     static const TCGTargetOpDef x_r = { .args_ct_str = { "x", "r" } };
++    static const TCGTargetOpDef l = { .args_ct_str = { "L" } };
++    static const TCGTargetOpDef flags = { .args_ct_str = { "r", "r", "r", "0", "ri" } };
+ 
+     switch (op) {
++    case INDEX_op_vita_adds: /* VitaEMU */
++    case INDEX_op_vita_subs:
++        return &flags;
++    case INDEX_op_vita_range:
++        return &l;
++
+     case INDEX_op_goto_ptr:
+         return &r;
+ 
+@@ -3749,6 +3962,32 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     if (TCG_TARGET_HAS_vita_vfp) { /* VitaEMU */
+         vita_out_vfp(s);
+     }
++#if TCG_TARGET_REG_BITS == 64
++    /* VitaEMU: where vita_next goes on */
++    for (i = 0; i < 2; i++) {
++        s->vita_next[i] = s->code_ptr;
++        tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
++        tcg_out_call(s, i ? (void *)helper_vita_next : (void *)helper_lookup_tb_ptr);
++        tcg_out_modrm(s, OPC_GRP5, EXT5_JMPN_Ev, TCG_REG_EAX);
++    }
++
++    /* VitaEMU: on with the same block if vita_more() finds what it lacks, or out as ever */
++    s->vita_more = s->code_ptr;
++    tcg_out_mov(s, TCG_TYPE_PTR, TCG_REG_EBX, TCG_REG_EAX);
++    tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[1], TCG_REG_EAX);
++    tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
++    tcg_out_call(s, (void *)vita_more);
++    tcg_out_modrm(s, OPC_TESTL + P_REXW, TCG_REG_EAX, TCG_REG_EAX);
++    tcg_out_opc(s, OPC_JCC_short + JCC_JE, 0, 0, 0);
++    tcg_out8(s, 2); /* over the next one */
++    tcg_out_modrm(s, OPC_GRP5, EXT5_JMPN_Ev, TCG_REG_EAX);
++    tcg_out_mov(s, TCG_TYPE_PTR, TCG_REG_EAX, TCG_REG_EBX);
++    tcg_out_jmp(s, s->tb_ret_addr);
++
++    s->code_ptr = (void *)QEMU_ALIGN_PTR_UP(s->code_ptr, sizeof(tcg_insn_unit *));
++    s->vita_vias = memset(s->code_ptr, 0, VITA_VIAS * sizeof(tcg_insn_unit *));
++    s->code_ptr += VITA_VIAS * sizeof(tcg_insn_unit *);
++#endif
+ }
+ 
+ static void tcg_out_nop_fill(tcg_insn_unit *p, int count)
+diff --git a/qemu/tcg/tcg.c b/qemu/tcg/tcg.c
+index 5163a0cc..27dd7eef 100644
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -285,6 +285,23 @@ static bool tcg_resolve_relocs(TCGContext *s)
+     return true;
+ }
+ 
++/* VitaEMU: what comes next goes to where the code of this block is that hardly ever runs, until vita_turn_hot(). */
++static void vita_turn_cold(TCGContext *s)
++{
++    s->vita_hot_ptr = s->code_ptr;
++    s->vita_hot_highwater = s->code_gen_highwater;
++    s->code_ptr = s->vita_cold_next;
++    s->code_gen_highwater = (char *)s->vita_cold_end - TCG_HIGHWATER;
++}
++
++static void vita_turn_hot(TCGContext *s)
++{
++    s->vita_cold_next = s->code_ptr;
++    s->code_ptr = s->vita_hot_ptr;
++    s->code_gen_highwater = s->vita_hot_highwater;
++    s->vita_hot_ptr = NULL;
++}
++
+ static void set_jmp_reset_offset(TCGContext *s, int which)
+ {
+     size_t off = tcg_current_code_size(s);
+@@ -924,6 +941,7 @@ void tcg_func_start(TCGContext *s)
+ {
+     s->vita_pair = NULL;
+     s->vita_range_left = 0;
++    s->vita_exit_label = NULL;
+     tcg_pool_reset(s);
+     s->nb_temps = s->nb_globals;
+ 
+@@ -1223,8 +1241,9 @@ bool tcg_op_supported(TCGOpcode op)
+         return TCG_TARGET_HAS_vita_range;
+     case INDEX_op_vita_adds:
+     case INDEX_op_vita_subs:
+-    case INDEX_op_vita_rbit:
+         return TCG_TARGET_HAS_vita_flags;
++    case INDEX_op_vita_rbit:
++        return TCG_TARGET_HAS_vita_rbit;
+     case INDEX_op_vita_start:
+         return TCG_TARGET_HAS_vita_start;
+     case INDEX_op_vita_next:
+@@ -3833,6 +3852,8 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+ 
+     s->code_buf = tb->tc.ptr;
+     s->code_ptr = tb->tc.ptr;
++    s->vita_cold_next = s->vita_cold_ptr;
++    s->vita_hot_ptr = NULL;
+ 
+ #ifdef TCG_TARGET_NEED_LDST_LABELS
+     QSIMPLEQ_INIT(&s->ldst_labels);
+@@ -3887,6 +3908,12 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+             break;
+         case INDEX_op_set_label:
+             tcg_reg_alloc_bb_end(s, s->reserved_regs);
++            if (TCG_TARGET_HAS_vita_cold_exits && arg_label(op->args[0]) == s->vita_exit_label) {
++                /* a helper that does not come back looks for its block by where it would: that has to be in it */
++                tcg_out_nop_fill(s->code_ptr, 1);
++                s->code_ptr++;
++                vita_turn_cold(s);
++            }
+             tcg_out_label(s, arg_label(op->args[0]), s->code_ptr);
+             break;
+         case INDEX_op_call:
+@@ -3901,6 +3928,12 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+             tcg_reg_alloc_op(s, op);
+             break;
+         }
++        /* VitaEMU: between these two is what a jump does until it leads to a block */
++        if (TCG_TARGET_HAS_vita_cold_exits && opc == INDEX_op_goto_tb) {
++            vita_turn_cold(s);
++        } else if (opc == INDEX_op_exit_tb && s->vita_hot_ptr) {
++            vita_turn_hot(s);
++        }
+ #ifdef CONFIG_DEBUG_TCG
+         check_regs(s);
+ #endif
+@@ -3913,7 +3946,7 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+             return -1;
+         }
+         /* Test for TB overflow, as seen by gen_insn_end_off.  */
+-        if (unlikely(tcg_current_code_size(s) > UINT16_MAX)) {
++        if (!s->vita_hot_ptr && unlikely(tcg_current_code_size(s) > UINT16_MAX)) {
+             return -2;
+         }
+     }
+@@ -3923,15 +3956,9 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb)
+     /* Generate TB finalization at the end of block */
+ #ifdef TCG_TARGET_NEED_LDST_LABELS
+     if (TCG_TARGET_HAS_vita_cold) {
+-        tcg_insn_unit *const hot = s->code_ptr;
+-        void *const highwater = s->code_gen_highwater;
+-
+-        s->code_ptr = s->vita_cold_ptr;
+-        s->code_gen_highwater = (char *)s->vita_cold_end - TCG_HIGHWATER;
++        vita_turn_cold(s);
+         i = tcg_out_ldst_finalize(s);
+-        s->vita_cold_next = s->code_ptr;
+-        s->code_ptr = hot;
+-        s->code_gen_highwater = highwater;
++        vita_turn_hot(s);
+     } else {
+         i = tcg_out_ldst_finalize(s);
+     }

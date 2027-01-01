@@ -1,0 +1,712 @@
+diff --git a/qemu/include/tcg/tcg-opc.h b/qemu/include/tcg/tcg-opc.h
+index ed022fb7..eff46e42 100644
+--- a/qemu/include/tcg/tcg-opc.h
++++ b/qemu/include/tcg/tcg-opc.h
+@@ -53,9 +53,9 @@ DEF(vita_adds, 3, 2, 0, IMPL(TCG_TARGET_HAS_vita_flags))
+ DEF(vita_subs, 3, 2, 0, IMPL(TCG_TARGET_HAS_vita_flags))
+ DEF(vita_rbit, 1, 1, 0, IMPL(TCG_TARGET_HAS_vita_flags))
+ DEF(vita_range, 0, 1, 3, TCG_OPF_CALL_CLOBBER | IMPL(TCG_TARGET_HAS_vita_range))
+-DEF(vita_vfp, 0, 0, 4, TCG_OPF_SIDE_EFFECTS | IMPL(TCG_TARGET_HAS_vita_vfp))
+-DEF(vita_neon, 0, 0, 4, TCG_OPF_SIDE_EFFECTS | IMPL(TCG_TARGET_HAS_vita_vfp))
+-DEF(vita_look, 0, 0, 1, TCG_OPF_SIDE_EFFECTS | IMPL(TCG_TARGET_HAS_vita_vfp))
++DEF(vita_vfp, 0, 0, 4, TCG_OPF_SIDE_EFFECTS)
++DEF(vita_neon, 0, 0, 4, TCG_OPF_SIDE_EFFECTS)
++DEF(vita_look, 0, 0, 1, TCG_OPF_SIDE_EFFECTS)
+ DEF(vita_start, 0, 0, 4, TCG_OPF_BB_END | IMPL(TCG_TARGET_HAS_vita_start))
+ DEF(vita_next, 0, 0, 1, TCG_OPF_BB_EXIT | TCG_OPF_BB_END | IMPL(TCG_TARGET_HAS_vita_next))
+ 
+diff --git a/qemu/include/tcg/tcg.h b/qemu/include/tcg/tcg.h
+index 30f980be..f568dcb2 100644
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -782,8 +782,8 @@ struct TCGContext {
+     /* qemu/tcg/i386/tcg-target.inc.c */
+     /* qemu/tcg/aarch64/tcg-target.inc.c */
+     void *tb_ret_addr;
+-    void *vita_vfp[4]; /* VitaEMU: the code that vita_vfp calls, and [0] vita_look */
+-    void *vita_neon[8];
++    void *vita_vfp[32]; /* VitaEMU: the code that vita_vfp calls, and [0] vita_look */
++    void *vita_neon[32];
+     void *vita_next[2];
+     unsigned vita_range_left; /* accesses for which the page is known: see tcg_out_vita_range() */
+     int vita_range_index;
+diff --git a/qemu/tcg/aarch64/vita-float.inc.c b/qemu/tcg/aarch64/vita-float.inc.c
+index d609f8ab..abdecb7e 100644
+--- a/qemu/tcg/aarch64/vita-float.inc.c
++++ b/qemu/tcg/aarch64/vita-float.inc.c
+@@ -15,7 +15,7 @@
+ 
+ #ifdef TARGET_ARM
+ 
+-#include "fpu/softfloat.h"
++#include "../vita-singles.inc.c"
+ 
+ __asm__(
+     ".text\n"
+@@ -227,28 +227,6 @@ static __attribute__((used)) void vita_lanes_c(CPUArchState *env, uint32_t (*v)[
+     __asm__("vita_lanes_in_c");
+ static __attribute__((used)) void vita_look_c(CPUArchState *env) __asm__("vita_look_in_c");
+ 
+-static uint32_t vita_softfloat(CPUArchState *env, float_status *fpst, uint32_t a, uint32_t b, uint32_t kind)
+-{
+-    const float32 x = make_float32(a), y = make_float32(b);
+-
+-    switch (kind) {
+-    case VITA_VFP_ADD:
+-        return float32_val(float32_add(x, y, fpst));
+-    case VITA_VFP_SUB:
+-        return float32_val(float32_sub(x, y, fpst));
+-    case VITA_VFP_MUL:
+-        return float32_val(float32_mul(x, y, fpst));
+-    case VITA_NEON_RECPS:
+-        return float32_val(HELPER(recps_f32)(x, y, env));
+-    case VITA_NEON_RSQRTS:
+-        return float32_val(HELPER(rsqrts_f32)(x, y, env));
+-    case VITA_NEON_RECPE:
+-        return float32_val(HELPER(recpe_f32)(y, fpst));
+-    default:
+-        return float32_val(HELPER(rsqrte_f32)(y, fpst));
+-    }
+-}
+-
+ static uint32_t vita_single_c(CPUArchState *env, uint32_t a, uint32_t b, uint32_t kind)
+ {
+     return vita_softfloat(env, &env->vfp.fp_status, a, b, kind);
+diff --git a/qemu/tcg/i386/tcg-target.h b/qemu/tcg/i386/tcg-target.h
+index 24ba5d19..bf481aa5 100644
+--- a/qemu/tcg/i386/tcg-target.h
++++ b/qemu/tcg/i386/tcg-target.h
+@@ -177,6 +177,7 @@ extern bool have_avx2;
+ #define TCG_TARGET_HAS_v64              have_avx1
+ #define TCG_TARGET_HAS_v128             have_avx1
+ #define TCG_TARGET_HAS_v256             have_avx2
++#define TCG_TARGET_HAS_vita_vfp         (TCG_TARGET_REG_BITS == 64 && have_avx1) /* VitaEMU */
+ 
+ #define TCG_TARGET_HAS_andc_vec         1
+ #define TCG_TARGET_HAS_orc_vec          0
+diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
+index 15cc1c05..a32e893e 100644
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -2214,6 +2214,8 @@ static void tcg_out_qemu_st(TCGContext *s, const TCGArg *args, bool is64)
+                         s->code_ptr, label_ptr);
+ }
+ 
++#include "vita-float.inc.c"
++
+ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc,
+                               const TCGArg *args, const int *const_args)
+ {
+@@ -2638,6 +2640,15 @@ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc,
+     case INDEX_op_mb:
+         tcg_out_mb(s, a0);
+         break;
++    case INDEX_op_vita_vfp: /* VitaEMU */
++        vita_out_vfp_op(s, a0, a1, a2, args[3]);
++        break;
++    case INDEX_op_vita_neon:
++        vita_out_neon_op(s, a0, a1, a2, args[3]);
++        break;
++    case INDEX_op_vita_look:
++        vita_out_look_op(s, a0);
++        break;
+     case INDEX_op_mov_i32:  /* Always emitted via tcg_out_mov.  */
+     case INDEX_op_mov_i64:
+     case INDEX_op_movi_i32: /* Always emitted via tcg_out_movi.  */
+@@ -3656,13 +3667,31 @@ static const int tcg_target_callee_save_regs[] = {
+     ((1 + ARRAY_SIZE(tcg_target_callee_save_regs)) \
+      * (TCG_TARGET_REG_BITS / 8))
+ 
++/* VitaEMU: the registers of vita-float.inc.c, which a function has to keep for its caller on Windows. */
++#ifdef _WIN64
++#define VITA_KEPT_SIZE (VITA_REGS * 16)
++#else
++#define VITA_KEPT_SIZE 0
++#endif
++
+ #define FRAME_SIZE \
+     ((PUSH_SIZE \
+       + TCG_STATIC_CALL_ARGS_SIZE \
+       + CPU_TEMP_BUF_NLONGS * sizeof(long) \
++      + VITA_KEPT_SIZE \
+       + TCG_TARGET_STACK_ALIGN - 1) \
+      & ~(TCG_TARGET_STACK_ALIGN - 1))
+ 
++/* VitaEMU: saves those registers at AT in the frame, or gives them back. */
++static void vita_out_kept(TCGContext *s, int opc, intptr_t at)
++{
++    int i;
++
++    for (i = 0; TCG_TARGET_HAS_vita_vfp && i < VITA_KEPT_SIZE / 16; i++) {
++        tcg_out_vex_modrm_offset(s, opc, TCG_REG_XMM6 + i, 0, TCG_REG_CALL_STACK, at + i * 16);
++    }
++}
++
+ /* Generate global QEMU prologue and epilogue code */
+ static void tcg_target_qemu_prologue(TCGContext *s)
+ {
+@@ -3691,6 +3720,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+ #else
+     tcg_out_mov(s, TCG_TYPE_PTR, TCG_AREG0, tcg_target_call_iarg_regs[0]);
+     tcg_out_addi(s, TCG_REG_ESP, -stack_addend);
++    vita_out_kept(s, OPC_MOVDQU_WxVx, stack_addend - VITA_KEPT_SIZE);
+     /* jmp *tb.  */
+     tcg_out_modrm(s, OPC_GRP5, EXT5_JMPN_Ev, tcg_target_call_iarg_regs[1]);
+ #endif
+@@ -3705,6 +3735,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     /* TB epilogue */
+     s->tb_ret_addr = s->code_ptr;
+ 
++    vita_out_kept(s, OPC_MOVDQU_VxWx, stack_addend - VITA_KEPT_SIZE);
+     tcg_out_addi(s, TCG_REG_CALL_STACK, stack_addend);
+ 
+     if (have_avx2) {
+@@ -3714,6 +3745,10 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+         tcg_out_pop(s, tcg_target_callee_save_regs[i]);
+     }
+     tcg_out_opc(s, OPC_RET, 0, 0, 0);
++
++    if (TCG_TARGET_HAS_vita_vfp) { /* VitaEMU */
++        vita_out_vfp(s);
++    }
+ }
+ 
+ static void tcg_out_nop_fill(tcg_insn_unit *p, int count)
+@@ -3843,6 +3878,13 @@ static void tcg_target_init(TCGContext *s)
+ 
+     s->reserved_regs = 0;
+     tcg_regset_set_reg(s->reserved_regs, TCG_REG_CALL_STACK);
++    if (TCG_TARGET_HAS_vita_vfp) { /* VitaEMU: those of vita-float.inc.c */
++        int i;
++
++        for (i = 0; i < VITA_REGS; i++) {
++            tcg_regset_set_reg(s->reserved_regs, TCG_REG_XMM6 + i);
++        }
++    }
+ }
+ 
+ typedef struct {
+diff --git a/qemu/tcg/i386/vita-float.inc.c b/qemu/tcg/i386/vita-float.inc.c
+new file mode 100644
+index 00000000..22859d12
+--- /dev/null
++++ b/qemu/tcg/i386/vita-float.inc.c
+@@ -0,0 +1,484 @@
++/*
++ * VitaEMU: floating point of the guest's singles with the host's own instructions, for vita_vfp, vita_neon
++ * and vita_look (tcg.h).
++ *
++ * The host gives the same number as softfloat.c whenever the operands are 0 or normal and so is the result,
++ * the rounding is to the nearest, and the only flag such an instruction can leave, "inexact", is there
++ * already. Each routine looks for that after its instructions; in all other cases a function in C does it with
++ * softfloat, flags and all. (The least normal number counts as one of the others: what is flushed to 0 is
++ * decided before the rounding.)
++ *
++ * The routines follow the prologue. They have registers of their own, which the register allocator does not get
++ * (tcg_target_init) and which the prologue saves where the ABI asks for it. All work on four lanes: of a single
++ * or a D register the others are 0, or for the estimates the same again.
++ */
++
++#define VITA_REGS 9 /* from XMM6 on */
++
++#if defined(TARGET_ARM) && TCG_TARGET_REG_BITS == 64
++
++#include "../vita-singles.inc.c"
++
++enum {
++    VITA_N = TCG_REG_XMM6, /* the operands, which stay as they are for vita_slow() */
++    VITA_M,
++    VITA_D,
++    VITA_P,                /* a product */
++    VITA_R,                /* the result */
++    VITA_S,
++    VITA_T,
++    VITA_U,
++    VITA_V,
++};
++
++QEMU_BUILD_BUG_ON(VITA_V != VITA_N + VITA_REGS - 1);
++
++#define VITA_SINGLE 0x80   /* beside HOW: an instruction of the VFP */
++
++#define EXT3_TESTi      0
++
++#define OPC_ADDPS       (0x58 | P_EXT)
++#define OPC_CVTDQ2PS    (0x5b | P_EXT)
++#define OPC_CVTTPS2DQ   (0x5b | P_EXT | P_SIMDF3)
++#define OPC_DIVPS       (0x5e | P_EXT)
++#define OPC_MOVSS_VxWx  (0x10 | P_EXT | P_SIMDF3)
++#define OPC_MOVSS_WxVx  (0x11 | P_EXT | P_SIMDF3)
++#define OPC_MULPS       (0x59 | P_EXT)
++#define OPC_PTEST       (0x17 | P_EXT38 | P_DATA16)
++#define OPC_SQRTPS      (0x51 | P_EXT)
++#define OPC_SUBPS       (0x5c | P_EXT)
++
++typedef enum {
++    VITA_K_ZERO,
++    VITA_K_ONES,
++    VITA_K_SIGN,
++    VITA_K_EXPONENT,
++    VITA_K_SIGN_EXPONENT,
++    VITA_K_LEAST,          /* twice the least normal number, less 1 */
++    VITA_K_INFINITE,       /* twice infinity */
++    VITA_K_HALF,
++    VITA_K_TWO,
++    VITA_K_THREE,
++    VITA_K_RECPE_FROM,
++    VITA_K_RECPE_MANY,
++    VITA_K_RECPE_BITS,
++    VITA_K_RECPE_MORE,
++    VITA_K_RECPE_OVER,
++    VITA_K_RECPE_EXPONENT,
++    VITA_K_RSQRTE_FROM,
++    VITA_K_RSQRTE_MANY,
++    VITA_K_RSQRTE_BITS,
++    VITA_K_RSQRTE_MORE,
++    VITA_K_RSQRTE_OVER,
++    VITA_K_RSQRTE_EXPONENT,
++} VitaConstant;
++
++static const uint32_t vita_constants[] = {
++    [VITA_K_ZERO] = 0,
++    [VITA_K_ONES] = 0xffffffff,
++    [VITA_K_SIGN] = 0x80000000,
++    [VITA_K_EXPONENT] = 0x7f800000,
++    [VITA_K_SIGN_EXPONENT] = 0xff800000,
++    [VITA_K_LEAST] = 0x00ffffff,
++    [VITA_K_INFINITE] = 0xff000000,
++    [VITA_K_HALF] = 0x3f000000,
++    [VITA_K_TWO] = 0x40000000,
++    [VITA_K_THREE] = 0x40400000,
++    [VITA_K_RECPE_FROM] = 0x01000000,
++    [VITA_K_RECPE_MANY] = 0xfc000000,
++    [VITA_K_RECPE_BITS] = 0x1fe,
++    [VITA_K_RECPE_MORE] = 0x201,
++    [VITA_K_RECPE_OVER] = 0x49000000,      /* 2^19 */
++    [VITA_K_RECPE_EXPONENT] = 252u << 23,
++    [VITA_K_RSQRTE_FROM] = 0x00800000,
++    [VITA_K_RSQRTE_MANY] = 0x7f000000,
++    [VITA_K_RSQRTE_BITS] = 0x00ff0000,
++    [VITA_K_RSQRTE_MORE] = 0x43808000,
++    [VITA_K_RSQRTE_OVER] = 0x4d000000,     /* 2^27 */
++    [VITA_K_RSQRTE_EXPONENT] = 378u << 23,
++};
++
++/* N, M and D in v[0] to v[2] are to become the result in v[0]. HOW 0 is vita_look. */
++static void vita_slow(CPUArchState *env, uint32_t (*v)[4], uint32_t how)
++{
++    const uint32_t sign = 0x80000000;
++    int i;
++
++    if (!how) {
++        HELPER(vita_float)(env);
++    } else if (how & VITA_SINGLE) {
++        float_status *fpst = &env->vfp.fp_status;
++        uint32_t r = vita_softfloat(env, fpst, v[0][0], v[1][0], how & 3);
++
++        if (how & VITA_VFP_MINUS) {
++            r ^= sign;
++        }
++        if (how & VITA_VFP_SUM) {
++            r = vita_softfloat(env, fpst, how & VITA_VFP_MINUS_D ? v[2][0] ^ sign : v[2][0], r, VITA_VFP_ADD);
++        }
++        v[0][0] = r;
++    } else {
++        float_status *fpst = &env->vfp.standard_fp_status;
++
++        for (i = 0; i < 4; i++) {
++            v[0][i] = vita_softfloat(env, fpst, v[0][i], v[1][i], how & 7);
++            if (how & (VITA_NEON_SUM | VITA_NEON_LESS)) {
++                v[0][i] = vita_softfloat(env, fpst, v[2][i], v[0][i], how & VITA_NEON_LESS ? VITA_VFP_SUB : VITA_VFP_ADD);
++            }
++        }
++    }
++}
++
++/* Where the routines find the constants and, for what they leave to softfloat, the call of vita_slow(). */
++typedef struct {
++    intptr_t constants;
++    tcg_insn_unit *call_slow;
++} VitaWays;
++
++/* r = v OPC a constant */
++static void vita_out_const_op(TCGContext *s, const VitaWays *ways, int opc, int r, int v, VitaConstant k)
++{
++    tcg_out_vex_modrm_sib_offset(s, opc, r, v, -1, -1, 0, ways->constants + 16 * k);
++}
++
++static void vita_out_shift(TCGContext *s, bool left, int r, int v, int count)
++{
++    tcg_out_vex_modrm(s, OPC_PSHIFTD_Ib, left ? 6 : 2, r, v);
++    tcg_out8(s, count);
++}
++
++static void vita_out_jump_if(TCGContext *s, int condition, tcg_insn_unit *to)
++{
++    tcg_out_opc(s, OPC_JCC_long + condition, 0, 0, 0);
++    tcg_out32(s, to - s->code_ptr - 4);
++}
++
++/* Calls vita_slow() with the HOW that has been pushed, and keeps all that the translated code may have in registers:
++   vectors of 16 bytes at most, as the guest's are. */
++static tcg_insn_unit *vita_out_call_slow(TCGContext *s)
++{
++    const TCGRegSet kept = s->tcg_target_call_clobber_regs & ~s->reserved_regs;
++    const int v = TCG_TARGET_CALL_STACK_OFFSET;
++    tcg_insn_unit *const start = s->code_ptr;
++    int at[TCG_TARGET_NB_REGS], size = v + 3 * 16, r;
++
++    for (r = 0; r < TCG_TARGET_NB_REGS; r++) {
++        if (tcg_regset_test_reg(kept, r)) {
++            at[r] = size;
++            size += r < TCG_REG_XMM0 ? 8 : 16;
++        }
++    }
++    size = ROUND_UP(size, TCG_TARGET_STACK_ALIGN);
++
++    tcg_out_addi(s, TCG_REG_CALL_STACK, -size);
++    for (r = 0; r < TCG_TARGET_NB_REGS; r++) {
++        if (tcg_regset_test_reg(kept, r)) {
++            if (r < TCG_REG_XMM0) {
++                tcg_out_st(s, TCG_TYPE_I64, r, TCG_REG_CALL_STACK, at[r]);
++            } else {
++                tcg_out_vex_modrm_offset(s, OPC_MOVDQU_WxVx, r, 0, TCG_REG_CALL_STACK, at[r]);
++            }
++        }
++    }
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQU_WxVx, VITA_N, 0, TCG_REG_CALL_STACK, v);
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQU_WxVx, VITA_M, 0, TCG_REG_CALL_STACK, v + 16);
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQU_WxVx, VITA_D, 0, TCG_REG_CALL_STACK, v + 32);
++    tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
++    tcg_out_modrm_offset(s, OPC_LEA | P_REXW, tcg_target_call_iarg_regs[1], TCG_REG_CALL_STACK, v);
++    tcg_out_ld(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[2], TCG_REG_CALL_STACK, size);
++    tcg_out_call(s, (tcg_insn_unit *)(uintptr_t)vita_slow);
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQU_VxWx, VITA_R, 0, TCG_REG_CALL_STACK, v);
++    for (r = 0; r < TCG_TARGET_NB_REGS; r++) {
++        if (tcg_regset_test_reg(kept, r)) {
++            if (r < TCG_REG_XMM0) {
++                tcg_out_ld(s, TCG_TYPE_I64, r, TCG_REG_CALL_STACK, at[r]);
++            } else {
++                tcg_out_vex_modrm_offset(s, OPC_MOVDQU_VxWx, r, 0, TCG_REG_CALL_STACK, at[r]);
++            }
++        }
++    }
++    tcg_out_addi(s, TCG_REG_CALL_STACK, size + 8);
++    tcg_out_opc(s, OPC_RET, 0, 0, 0);
++    return start;
++}
++
++/* To SLOW unless what N and M (and D) became, R, is what softfloat gives; PRODUCT: by way of P. */
++static void vita_out_check(TCGContext *s, const VitaWays *ways, bool product, bool sum, tcg_insn_unit *slow)
++{
++    /* Without the sign, and less 1: what is not 0 and not above the least normal number is then the least. */
++    tcg_out_vex_modrm(s, OPC_PADDD, VITA_S, VITA_N, VITA_N);
++    tcg_out_vex_modrm(s, OPC_PADDD, VITA_T, VITA_M, VITA_M);
++    if (product) { /* 0 from two that are not? */
++        tcg_out_vex_modrm(s, OPC_PMINUD, VITA_U, VITA_S, VITA_T);
++        vita_out_const_op(s, ways, OPC_PCMPEQD, VITA_U, VITA_U, VITA_K_ZERO);
++        tcg_out_vex_modrm(s, OPC_PADDD, VITA_P, VITA_P, VITA_P);
++        vita_out_const_op(s, ways, OPC_PCMPEQD, VITA_V, VITA_P, VITA_K_ZERO);
++        tcg_out_vex_modrm(s, OPC_PXOR, VITA_U, VITA_U, VITA_V);
++        vita_out_const_op(s, ways, OPC_PADDD, VITA_P, VITA_P, VITA_K_ONES);
++    }
++    vita_out_const_op(s, ways, OPC_PADDD, VITA_S, VITA_S, VITA_K_ONES);
++    vita_out_const_op(s, ways, OPC_PADDD, VITA_T, VITA_T, VITA_K_ONES);
++    tcg_out_vex_modrm(s, OPC_PMINUD, VITA_S, VITA_S, VITA_T);
++    if (product) {
++        tcg_out_vex_modrm(s, OPC_PMINUD, VITA_S, VITA_S, VITA_P);
++    }
++    if (sum) {
++        tcg_out_vex_modrm(s, OPC_PADDD, VITA_T, VITA_D, VITA_D);
++        vita_out_const_op(s, ways, OPC_PADDD, VITA_T, VITA_T, VITA_K_ONES);
++        tcg_out_vex_modrm(s, OPC_PMINUD, VITA_S, VITA_S, VITA_T);
++    }
++    /* Infinite or not a number: the result is, if anything before it was. */
++    tcg_out_vex_modrm(s, OPC_PADDD, VITA_T, VITA_R, VITA_R);
++    vita_out_const_op(s, ways, OPC_PMAXUD, VITA_V, VITA_T, VITA_K_INFINITE);
++    tcg_out_vex_modrm(s, OPC_PCMPEQD, VITA_V, VITA_V, VITA_T);
++    vita_out_const_op(s, ways, OPC_PADDD, VITA_T, VITA_T, VITA_K_ONES);
++    tcg_out_vex_modrm(s, OPC_PMINUD, VITA_S, VITA_S, VITA_T);
++    vita_out_const_op(s, ways, OPC_PMINUD, VITA_T, VITA_S, VITA_K_LEAST);
++    tcg_out_vex_modrm(s, OPC_PCMPEQD, VITA_S, VITA_S, VITA_T);
++    tcg_out_vex_modrm(s, OPC_POR, VITA_S, VITA_S, VITA_V);
++    if (product) {
++        tcg_out_vex_modrm(s, OPC_POR, VITA_S, VITA_S, VITA_U);
++    }
++    tcg_out_vex_modrm(s, OPC_PTEST, VITA_S, 0, VITA_S);
++    vita_out_jump_if(s, JCC_JNE, slow);
++}
++
++/* Sums, products and what is made of both; each step is rounded. */
++static void vita_out_arithmetic(TCGContext *s, const VitaWays *ways, uint32_t how, tcg_insn_unit *slow)
++{
++    const bool single = how & VITA_SINGLE;
++    const int kind = how & (single ? 3 : 7);
++    const size_t status = single ? offsetof(CPUArchState, vfp.fp_status) : offsetof(CPUArchState, vfp.standard_fp_status);
++    const bool product = kind != VITA_VFP_ADD && kind != VITA_VFP_SUB;
++    const bool sum = single ? how & VITA_VFP_SUM : how & (VITA_NEON_SUM | VITA_NEON_LESS);
++    const bool less = single ? how & VITA_VFP_MINUS : how & VITA_NEON_LESS;
++
++    /* The rounding of NEON's is always to the nearest. */
++    QEMU_BUILD_BUG_ON(float_round_nearest_even != 0);
++    QEMU_BUILD_BUG_ON(offsetof(float_status, float_rounding_mode) != 1);
++    QEMU_BUILD_BUG_ON(offsetof(float_status, float_exception_flags) != 2);
++    tcg_out_modrm_offset(s, OPC_GRP3_Ev, EXT3_TESTi, TCG_AREG0, status);
++    tcg_out32(s, float_flag_inexact << 16);
++    vita_out_jump_if(s, JCC_JE, slow);
++    if (single) {
++        tcg_out_modrm_offset(s, OPC_GRP3_Ev, EXT3_TESTi, TCG_AREG0, status);
++        tcg_out32(s, 0xff00);
++        vita_out_jump_if(s, JCC_JNE, slow);
++    }
++
++    if (product) {
++        tcg_out_vex_modrm(s, OPC_MULPS, sum || kind != VITA_VFP_MUL ? VITA_P : VITA_R, VITA_N, VITA_M);
++    }
++    if (kind == VITA_VFP_ADD || kind == VITA_VFP_SUB) {
++        tcg_out_vex_modrm(s, kind == VITA_VFP_ADD ? OPC_ADDPS : OPC_SUBPS, VITA_R, VITA_N, VITA_M);
++    } else if (kind == VITA_NEON_RECPS) { /* 2 - N * M */
++        vita_out_const_op(s, ways, OPC_MOVDQA_VxWx, VITA_R, 0, VITA_K_TWO);
++        tcg_out_vex_modrm(s, OPC_SUBPS, VITA_R, VITA_R, VITA_P);
++    } else if (kind == VITA_NEON_RSQRTS) { /* (3 - N * M) / 2 */
++        vita_out_const_op(s, ways, OPC_MOVDQA_VxWx, VITA_R, 0, VITA_K_THREE);
++        tcg_out_vex_modrm(s, OPC_SUBPS, VITA_R, VITA_R, VITA_P);
++        vita_out_const_op(s, ways, OPC_MULPS, VITA_R, VITA_R, VITA_K_HALF);
++    } else if (!sum) {
++        tcg_out_vex_modrm(s, OPC_MOVDQA_VxWx, VITA_P, 0, VITA_R);
++        if (less) {
++            vita_out_const_op(s, ways, OPC_PXOR, VITA_R, VITA_R, VITA_K_SIGN);
++        }
++    } else if (single && how & VITA_VFP_MINUS_D) { /* P - D, or -D - P */
++        if (less) {
++            vita_out_const_op(s, ways, OPC_PXOR, VITA_R, VITA_D, VITA_K_SIGN);
++            tcg_out_vex_modrm(s, OPC_SUBPS, VITA_R, VITA_R, VITA_P);
++        } else {
++            tcg_out_vex_modrm(s, OPC_SUBPS, VITA_R, VITA_P, VITA_D);
++        }
++    } else {
++        tcg_out_vex_modrm(s, less ? OPC_SUBPS : OPC_ADDPS, VITA_R, VITA_D, VITA_P);
++    }
++    vita_out_check(s, ways, product, sum, slow);
++}
++
++/*
++ * The estimates of M, which leave no flags: 8 bits that a division of integers gives, 2^19 by an odd number below 2^10,
++ * or the root of 2^28 by one. In singles both are far enough from the next integer to be cut off alike.
++ */
++static void vita_out_estimate(TCGContext *s, const VitaWays *ways, bool root, tcg_insn_unit *slow)
++{
++    /* Only those whose estimate is normal too, and for the root above 0. */
++    if (root) {
++        vita_out_const_op(s, ways, OPC_PSUBD, VITA_S, VITA_M, VITA_K_RSQRTE_FROM);
++    } else {
++        tcg_out_vex_modrm(s, OPC_PADDD, VITA_S, VITA_M, VITA_M);
++        vita_out_const_op(s, ways, OPC_PSUBD, VITA_S, VITA_S, VITA_K_RECPE_FROM);
++    }
++    vita_out_const_op(s, ways, OPC_PMAXUD, VITA_T, VITA_S, root ? VITA_K_RSQRTE_MANY : VITA_K_RECPE_MANY);
++    tcg_out_vex_modrm(s, OPC_PCMPEQD, VITA_S, VITA_S, VITA_T);
++    tcg_out_vex_modrm(s, OPC_PTEST, VITA_S, 0, VITA_S);
++    vita_out_jump_if(s, JCC_JNE, slow);
++
++    if (root) {
++        vita_out_const_op(s, ways, OPC_PAND, VITA_S, VITA_M, VITA_K_RSQRTE_BITS);
++        vita_out_const_op(s, ways, OPC_PXOR, VITA_S, VITA_S, VITA_K_RSQRTE_MORE);
++        vita_out_const_op(s, ways, OPC_MOVDQA_VxWx, VITA_T, 0, VITA_K_RSQRTE_OVER);
++        tcg_out_vex_modrm(s, OPC_DIVPS, VITA_S, VITA_T, VITA_S);
++        tcg_out_vex_modrm(s, OPC_SQRTPS, VITA_S, 0, VITA_S);
++    } else {
++        vita_out_shift(s, false, VITA_S, VITA_M, 14);
++        vita_out_const_op(s, ways, OPC_PAND, VITA_S, VITA_S, VITA_K_RECPE_BITS);
++        vita_out_const_op(s, ways, OPC_POR, VITA_S, VITA_S, VITA_K_RECPE_MORE);
++        tcg_out_vex_modrm(s, OPC_CVTDQ2PS, VITA_S, 0, VITA_S);
++        vita_out_const_op(s, ways, OPC_MOVDQA_VxWx, VITA_T, 0, VITA_K_RECPE_OVER);
++        tcg_out_vex_modrm(s, OPC_DIVPS, VITA_S, VITA_T, VITA_S);
++    }
++    tcg_out_vex_modrm(s, OPC_CVTTPS2DQ, VITA_S, 0, VITA_S);
++    vita_out_const_op(s, ways, OPC_PSUBD, VITA_S, VITA_S, VITA_K_ONES);
++    vita_out_shift(s, false, VITA_S, VITA_S, 1);
++    vita_out_shift(s, true, VITA_S, VITA_S, 15);
++    /* Its uppermost bit, which is always set, is the last 1 of the exponent; the sign stays. */
++    vita_out_const_op(s, ways, OPC_PAND, VITA_T, VITA_M, root ? VITA_K_EXPONENT : VITA_K_SIGN_EXPONENT);
++    vita_out_const_op(s, ways, OPC_MOVDQA_VxWx, VITA_U, 0, root ? VITA_K_RSQRTE_EXPONENT : VITA_K_RECPE_EXPONENT);
++    tcg_out_vex_modrm(s, OPC_PSUBD, VITA_T, VITA_U, VITA_T);
++    if (root) {
++        vita_out_shift(s, false, VITA_T, VITA_T, 1);
++        vita_out_const_op(s, ways, OPC_PAND, VITA_T, VITA_T, VITA_K_SIGN_EXPONENT);
++    }
++    tcg_out_vex_modrm(s, OPC_PADDD, VITA_R, VITA_S, VITA_T);
++}
++
++static void vita_out_align(TCGContext *s, int to)
++{
++    while ((uintptr_t)s->code_ptr % to) {
++        tcg_out8(s, 0x90); /* nop */
++    }
++}
++
++static tcg_insn_unit *vita_out_routine(TCGContext *s, const VitaWays *ways, uint32_t how)
++{
++    const int kind = how & 7;
++    tcg_insn_unit *const slow = s->code_ptr;
++    tcg_insn_unit *start;
++
++    tcg_out_pushi(s, how);
++    tcg_out_jmp(s, ways->call_slow);
++    if (!how) {
++        return slow;
++    }
++    vita_out_align(s, 32);
++    start = s->code_ptr;
++    if (!(how & VITA_SINGLE) && (kind == VITA_NEON_RECPE || kind == VITA_NEON_RSQRTE)) {
++        vita_out_estimate(s, ways, kind == VITA_NEON_RSQRTE, slow);
++    } else {
++        vita_out_arithmetic(s, ways, how, slow);
++    }
++    tcg_out_opc(s, OPC_RET, 0, 0, 0);
++    return start;
++}
++
++/* Which of the routines does HOW of vita_neon: the registers' size makes no difference. */
++static int vita_neon_routine(TCGArg how)
++{
++    return (how & 7) | (how & VITA_NEON_SUM ? 8 : 0) | (how & VITA_NEON_LESS ? 16 : 0);
++}
++
++static void vita_out_vfp(TCGContext *s)
++{
++    static const uint8_t vfp[] = {
++        VITA_VFP_ADD,
++        VITA_VFP_SUB,
++        VITA_VFP_MUL,
++        VITA_VFP_MUL | VITA_VFP_MINUS,
++        VITA_VFP_MUL | VITA_VFP_SUM,
++        VITA_VFP_MUL | VITA_VFP_SUM | VITA_VFP_MINUS,
++        VITA_VFP_MUL | VITA_VFP_SUM | VITA_VFP_MINUS_D,
++        VITA_VFP_MUL | VITA_VFP_SUM | VITA_VFP_MINUS | VITA_VFP_MINUS_D,
++    };
++    static const uint8_t neon[] = {
++        VITA_VFP_ADD,
++        VITA_VFP_SUB,
++        VITA_VFP_MUL,
++        VITA_VFP_MUL | VITA_NEON_SUM,
++        VITA_VFP_MUL | VITA_NEON_LESS,
++        VITA_NEON_RECPS,
++        VITA_NEON_RSQRTS,
++        VITA_NEON_RECPE,
++        VITA_NEON_RSQRTE,
++    };
++    VitaWays ways;
++    int i, lane;
++
++    vita_out_align(s, 16);
++    ways.constants = (intptr_t)s->code_ptr;
++    for (i = 0; i < ARRAY_SIZE(vita_constants); i++) {
++        for (lane = 0; lane < 4; lane++) {
++            tcg_out32(s, vita_constants[i]);
++        }
++    }
++    ways.call_slow = vita_out_call_slow(s);
++    s->vita_vfp[0] = vita_out_routine(s, &ways, 0);
++    for (i = 0; i < ARRAY_SIZE(vfp); i++) {
++        s->vita_vfp[vfp[i]] = vita_out_routine(s, &ways, vfp[i] | VITA_SINGLE);
++    }
++    for (i = 0; i < ARRAY_SIZE(neon); i++) {
++        s->vita_neon[vita_neon_routine(neon[i])] = vita_out_routine(s, &ways, neon[i]);
++    }
++}
++
++static void vita_out_vfp_op(TCGContext *s, TCGArg how, TCGArg d, TCGArg n, TCGArg m)
++{
++    tcg_out_vex_modrm_offset(s, OPC_MOVSS_VxWx, VITA_N, 0, TCG_AREG0, n);
++    tcg_out_vex_modrm_offset(s, OPC_MOVSS_VxWx, VITA_M, 0, TCG_AREG0, m);
++    if (how & VITA_VFP_SUM) {
++        tcg_out_vex_modrm_offset(s, OPC_MOVSS_VxWx, VITA_D, 0, TCG_AREG0, d);
++    }
++    tcg_out_call(s, s->vita_vfp[how]);
++    tcg_out_vex_modrm_offset(s, OPC_MOVSS_WxVx, VITA_R, 0, TCG_AREG0, d);
++}
++
++static void vita_out_neon_op(TCGContext *s, TCGArg how, TCGArg d, TCGArg n, TCGArg m)
++{
++    const int kind = how & 7;
++    const bool quad = how & VITA_NEON_QUAD;
++    const int load = quad ? OPC_MOVDQU_VxWx : OPC_MOVQ_VqWq;
++
++    if (kind == VITA_NEON_RECPE || kind == VITA_NEON_RSQRTE) {
++        tcg_out_vex_modrm_offset(s, quad ? OPC_MOVDQU_VxWx : OPC_MOVDDUP, VITA_M, 0, TCG_AREG0, m);
++    } else {
++        tcg_out_vex_modrm_offset(s, load, VITA_N, 0, TCG_AREG0, n);
++        tcg_out_vex_modrm_offset(s, how & VITA_NEON_SCALAR ? OPC_VBROADCASTSS : load, VITA_M, 0, TCG_AREG0, m);
++    }
++    if (how & (VITA_NEON_SUM | VITA_NEON_LESS)) {
++        tcg_out_vex_modrm_offset(s, load, VITA_D, 0, TCG_AREG0, d);
++    }
++    tcg_out_call(s, s->vita_neon[vita_neon_routine(how)]);
++    tcg_out_vex_modrm_offset(s, quad ? OPC_MOVDQU_WxVx : OPC_MOVQ_WqVq, VITA_R, 0, TCG_AREG0, d);
++}
++
++static void vita_out_look_op(TCGContext *s, TCGArg at)
++{
++    tcg_out_modrm_offset(s, OPC_ARITH_EvIb, ARITH_CMP, TCG_AREG0, at);
++    tcg_out8(s, 0);
++    tcg_out8(s, OPC_JCC_short + JCC_JE);
++    tcg_out8(s, 5); /* over the call */
++    tcg_out_call(s, s->vita_vfp[0]);
++}
++
++#else
++
++static void vita_out_vfp(TCGContext *s)
++{
++}
++
++static void vita_out_vfp_op(TCGContext *s, TCGArg how, TCGArg d, TCGArg n, TCGArg m)
++{
++    g_assert_not_reached();
++}
++
++static void vita_out_neon_op(TCGContext *s, TCGArg how, TCGArg d, TCGArg n, TCGArg m)
++{
++    g_assert_not_reached();
++}
++
++static void vita_out_look_op(TCGContext *s, TCGArg at)
++{
++    g_assert_not_reached();
++}
++
++#endif
+diff --git a/qemu/tcg/vita-singles.inc.c b/qemu/tcg/vita-singles.inc.c
+new file mode 100644
+index 00000000..e4b7d532
+--- /dev/null
++++ b/qemu/tcg/vita-singles.inc.c
+@@ -0,0 +1,28 @@
++/*
++ * VitaEMU: what vita_vfp and vita_neon (tcg.h) do, with softfloat: for the cases that the host's own instructions
++ * are not known to do alike.
++ */
++
++#include "fpu/softfloat.h"
++
++static uint32_t vita_softfloat(CPUArchState *env, float_status *fpst, uint32_t a, uint32_t b, uint32_t kind)
++{
++    const float32 x = make_float32(a), y = make_float32(b);
++
++    switch (kind) {
++    case VITA_VFP_ADD:
++        return float32_val(float32_add(x, y, fpst));
++    case VITA_VFP_SUB:
++        return float32_val(float32_sub(x, y, fpst));
++    case VITA_VFP_MUL:
++        return float32_val(float32_mul(x, y, fpst));
++    case VITA_NEON_RECPS:
++        return float32_val(HELPER(recps_f32)(x, y, env));
++    case VITA_NEON_RSQRTS:
++        return float32_val(HELPER(rsqrts_f32)(x, y, env));
++    case VITA_NEON_RECPE:
++        return float32_val(HELPER(recpe_f32)(y, fpst));
++    default:
++        return float32_val(HELPER(rsqrte_f32)(y, fpst));
++    }
++}
