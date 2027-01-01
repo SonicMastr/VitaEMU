@@ -146,6 +146,7 @@ MasterBlock make_layout(const std::vector<LayoutRequest>& requests, std::uint32_
         p.code = requests[i].code;
         p.type = requests[i].type;
         p.active = requests[i].active;
+        p.flags = requests[i].rights;
         mb.partitions.push_back(p);
         at += p.size;
     }

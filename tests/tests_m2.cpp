@@ -1649,6 +1649,11 @@ TEST(install_synthetic) {
     const MasterBlock mb = MasterBlock::parse(dev.read_bytes(0, 512));
     CHECK(mb == result.layout && mb.size == dev.sector_count() && mb.partitions.size() == 13);
     CHECK(mb.partitions[0].code == PartCode::IdStorage && mb.partitions[0].offset == 0x200);
+    // The rights, without which the kernel's access manager refuses a program that asks for what is there
+    for (const Partition& p : mb.partitions) {
+        const bool firmware = p.code == PartCode::Slb2 || p.code == PartCode::Os0 || p.code == PartCode::Vs0;
+        CHECK(p.flags == (p.code == PartCode::IdStorage ? 0x0F1Fu : firmware ? 0x0F0Fu : 0x0FFFu));
+    }
     const Partition boot = *mb.find(PartCode::Slb2, true);
     const Partition boot2 = *mb.find(PartCode::Slb2, false);
     const Partition os = *mb.find(PartCode::Os0, true);

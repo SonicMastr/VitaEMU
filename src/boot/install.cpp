@@ -66,25 +66,27 @@ std::uint32_t partition_sectors(const PupImages& pup, const char* name, std::uin
 }
 
 // The partitions of an installed console, in order. The first of each pair is the active one.
-// Types and sizes of those no package fills are a PCH-2000's (Research/wiki/emmc.wiki).
+// Types and sizes of those no package fills are a PCH-2000's (Research/wiki/emmc.wiki), the rights those seen on
+// consoles (Research/wiki/partitions.wiki). With 0 the access manager keeps the PSP emulator from the console's ID.
 std::vector<LayoutRequest> layout_requests(const PupImages& pup) {
     const Bytes* slb2 = image_of(pup, "boot_slb2");
     const std::uint32_t boot = std::max(kSlb2Sectors, slb2 ? sectors_for(slb2->size()) : 0);
     const std::uint32_t os0 = partition_sectors(pup, "os0", 16 * kMiB);
+    constexpr std::uint16_t kIds = 0x0F1F, kFirmware = 0x0F0F, kData = 0x0FFF;
     return {
-        {PartCode::IdStorage, PartType::Raw, false, static_cast<std::uint32_t>(kIdStorageSectors)},
-        {PartCode::Slb2, PartType::Raw, true, boot},
-        {PartCode::Slb2, PartType::Raw, false, boot},
-        {PartCode::Os0, PartType::Fat16, true, os0},
-        {PartCode::Os0, PartType::Fat16, false, os0},
-        {PartCode::Vs0, PartType::Fat16, false, partition_sectors(pup, "vs0", 256 * kMiB)},
-        {PartCode::Vd0, PartType::Fat16, false, 32 * kMiB},
-        {PartCode::Tm0, PartType::Fat16, false, 32 * kMiB},
-        {PartCode::Ur0, PartType::ExFat, false, 1536 * kMiB},
-        {PartCode::Ux0, PartType::ExFat, false, 992 * kMiB},
-        {PartCode::Ud0, PartType::Fat16, false, 256 * kMiB},
-        {PartCode::Sa0, PartType::Fat16, false, partition_sectors(pup, "sa0", 96 * kMiB)},
-        {PartCode::Pd0, PartType::ExFat, false, partition_sectors(pup, "pd0", 304 * kMiB)},
+        {PartCode::IdStorage, PartType::Raw, false, static_cast<std::uint32_t>(kIdStorageSectors), kIds},
+        {PartCode::Slb2, PartType::Raw, true, boot, kFirmware},
+        {PartCode::Slb2, PartType::Raw, false, boot, kFirmware},
+        {PartCode::Os0, PartType::Fat16, true, os0, kFirmware},
+        {PartCode::Os0, PartType::Fat16, false, os0, kFirmware},
+        {PartCode::Vs0, PartType::Fat16, false, partition_sectors(pup, "vs0", 256 * kMiB), kFirmware},
+        {PartCode::Vd0, PartType::Fat16, false, 32 * kMiB, kData},
+        {PartCode::Tm0, PartType::Fat16, false, 32 * kMiB, kData},
+        {PartCode::Ur0, PartType::ExFat, false, 1536 * kMiB, kData},
+        {PartCode::Ux0, PartType::ExFat, false, 992 * kMiB, kData},
+        {PartCode::Ud0, PartType::Fat16, false, 256 * kMiB, kData},
+        {PartCode::Sa0, PartType::Fat16, false, partition_sectors(pup, "sa0", 96 * kMiB), kData},
+        {PartCode::Pd0, PartType::ExFat, false, partition_sectors(pup, "pd0", 304 * kMiB), kData},
     };
 }
 

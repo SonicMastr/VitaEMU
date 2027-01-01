@@ -36,7 +36,7 @@ struct Partition {
     PartCode code = PartCode::Empty;
     PartType type = PartType::None;
     bool active = false;
-    std::uint32_t flags = 0;
+    std::uint32_t flags = 0;  // the lower half is who may use it, as the kernel's access manager reads it
     bool operator==(const Partition&) const = default;
 };
 
@@ -68,6 +68,7 @@ struct LayoutRequest {
     PartType type;
     bool active;
     std::uint32_t min_sectors;
+    std::uint16_t rights = 0;
 };
 
 inline constexpr std::uint32_t kFirstPartitionSector = 0x200;
