@@ -651,6 +651,144 @@ TEST(ge_exact_copies) {
     CHECK(copied(true, 0, 40, 32) == copied(false, 0, 40, 32) && copied(true, 9, 1, 60) == copied(false, 9, 1, 60));
 }
 
+// ---- a Vita's own pictures
+
+// What the pictures of 256 by 256 that a program drew on a Vita (on the MIPS, 2026-12-31) come to: each row is a light
+// or a colour that comes, each column a texel or a colour that is there. The number in front says what was drawn.
+struct Measured {
+    unsigned what;
+    std::uint32_t sum;
+};
+constexpr Measured kOnAVita[] = {
+    {0x1000, 0xAEA7C69D}, {0x1001, 0xAEA7C69D}, {0x1010, 0x4CFEDFBE}, {0x1011, 0x4CFEDFBE}, {0x1100, 0x3EC39DC5},
+    {0x1101, 0x3BC9E72F}, {0x1110, 0xE7F11DC5}, {0x1111, 0xCF450A13}, {0x1200, 0x59BE900D}, {0x1201, 0x59BE900D},
+    {0x1210, 0x2570C104}, {0x1211, 0x2570C104}, {0x1300, 0x3EC39DC5}, {0x1301, 0x3EC39DC5}, {0x1310, 0xE7F11DC5},
+    {0x1311, 0xE7F11DC5}, {0x1400, 0xD6859B45}, {0x1401, 0xD6859B45}, {0x1410, 0xE59B54C5}, {0x1411, 0xE59B54C5},
+    {0x2000, 0xA7A50265}, {0x2001, 0x39219319}, {0x2010, 0x7248CA85}, {0x2011, 0x4E79D221}, {0x3000, 0xD6859B45},
+    {0x3001, 0x41E75F28}, {0x3002, 0xFBD3D945}, {0x3003, 0x90885A05}, {0x3004, 0xF8CB02C5}, {0x3005, 0x324F10C5},
+    {0x3100, 0xF529EC45}, {0x3101, 0x5BA2E505}, {0x3102, 0x4228ED05}, {0x3103, 0x0500F845}, {0x3104, 0x404F90C5},
+    {0x3105, 0x7128BD05}, {0x3200, 0x213F5845}, {0x3201, 0xAAC8D485}, {0x3202, 0xC41AD885}, {0x3203, 0x44D567C5},
+    {0x3204, 0x02CA40A5}, {0x3205, 0xA1530E85}, {0x4000, 0xD89A44D7}, {0x4100, 0x9E1013C7}, {0x4200, 0x3E40517D},
+    {0x4300, 0xFCA6F1C5}, {0x4400, 0x1DB35CC5}, {0x4500, 0x76AF20C5}, {0x5000, 0x396ABDFD}, {0x5001, 0x396ABDFD},
+    {0x5010, 0xC978A51D}, {0x5011, 0xC978A51D}, {0x5020, 0x18278B25}, {0x5021, 0x18278B25}, {0x5030, 0x4CD8617F},
+    {0x5031, 0x4CD8617F},
+};
+
+std::uint32_t drawn_as_on_the_vita(bool exact, unsigned what) {
+    Rig r(2, exact);
+    const unsigned part = what >> 12;
+    const bool five_in = part == 2;
+    const bool five_out = five_in && (what & 1);
+    std::vector<std::uint32_t> ramp(256 * 8);
+    std::vector<std::uint16_t> small(64 * 8);
+    for (unsigned k = 0; k < ramp.size(); k++) {
+        const unsigned a = k & 255;
+        ramp[k] = a | (255 - a) << 8 | (a ^ 0x55) << 16 | a << 24;
+    }
+    for (unsigned k = 0; k < small.size(); k++) {
+        const unsigned a = k & 31;
+        small[k] = static_cast<std::uint16_t>(a | (31 - a) << 5 | (a ^ 10) << 10 | (k & 32) << 10);
+    }
+    r.cmd(c::fpf, five_out ? 1 : 3);
+    r.cmd(c::shade, 0);
+    if (five_in) {
+        r.texture(r.store(small), 6, 3, 64, 1);
+    } else {
+        r.texture(r.store(ramp), 8, 3, 256);
+    }
+    const auto rows = [&](float width, bool white) {
+        std::vector<Textured> v;
+        for (unsigned n = 0; n < 256; n++) {
+            const std::uint32_t color = white ? kWhite : n * 0x01010101u;
+            const auto y = static_cast<float>(n);
+            v.push_back({0, 0, color, 0, y, 0});
+            v.push_back({width, 1, color, width, y + 1, 0});
+        }
+        r.textured(kSprites, v);
+    };
+    if (part <= 2) {
+        const unsigned doubled = what >> 4 & 1;
+        r.cmd(c::tfunc, five_in ? 1 << 8 | doubled << 16 : (what >> 8 & 15) | (what & 1) << 8 | doubled << 16);
+        r.cmd(c::tec, 0xE08020);
+        rows(five_in ? 64 : 256, false);
+    } else if (part == 5) {  // a row for each amount of fog, from the distance as the PlayStation's emulator has it
+        constexpr std::uint32_t kFog[] = {0, 0xFFFFFF, 0xE08020, 0x7F8001};
+        r.camera();
+        r.f(c::sx, 128);
+        r.f(c::sy, 128);
+        r.cmd(c::offsetx, (2048 - 128) * 16);
+        r.cmd(c::offsety, (2048 - 128) * 16);
+        r.matrix(c::projn, c::projd, 0, {1 / 128.f, 0, 0, 0, 0, 1 / 128.f, 0, 0, 0, 0, 0, 0, -1, -1, 0, 1});
+        r.cmd(c::tfunc, what & 1 ? 1 << 8 | 1 << 16 : 3 | 1 << 8);
+        r.cmd(c::fge, 1);
+        r.cmd(c::fog1, 0xC37F00);
+        r.cmd(c::fog2, 0xBB8081);
+        r.cmd(c::fc, kFog[what >> 4 & 3]);
+        std::vector<Textured> v;
+        for (unsigned n = 0; n < 256; n++) {
+            const auto y = static_cast<float>(n);
+            v.push_back({0, 0, 0x7F7F7F7F, 0, y, y});
+            v.push_back({1, 0.125f, 0x7F7F7F7F, 256, y + 1, y});
+        }
+        r.draw(kTexF | kColor | kPosF, kSprites, v);
+    } else {
+        constexpr std::uint32_t kFixed[][2] = {{0xFFFFFF, 0xFFFFFF}, {0x808080, 0x808080}, {0x7F7F7F, 0x7F7F7F},
+                                               {0x404040, 0xFFFFFF}, {0x3F3F3F, 0xFFFFFF}, {0xFFFFFF, 0x808080}};
+        rows(256, true);
+        r.cmd(c::tme, 0);
+        r.cmd(c::abe, 1);
+        r.cmd(c::blend, (part == 3 ? 10 | 10 << 4 : 2 | 3 << 4) | (what >> 8 & 15) << 8);
+        r.cmd(c::fixa, kFixed[what & 15][0]);
+        r.cmd(c::fixb, kFixed[what & 15][1]);
+        rows(256, false);
+    }
+    r.run();
+    std::uint32_t sum = 0x811C9DC5;
+    for (int y = 0; y < 256; y++) {
+        for (int x = 0; x < 256; x++) {
+            const std::uint32_t v =
+                five_out ? r.at16(static_cast<std::uint32_t>(y * 512 + x) * 2) & 0x7FFFu : r.rgb(x, y);
+            sum = (sum ^ v) * 0x01000193;
+        }
+    }
+    return sum;
+}
+
+TEST(ge_as_on_a_vita) {
+    for (const Measured& m : kOnAVita) {
+        CHECK(drawn_as_on_the_vita(false, m.what) == m.sum);
+        CHECK(drawn_as_on_the_vita(true, m.what) == m.sum);
+    }
+}
+
+// Rows of up to 2,040 pixels, as a Vita has them.
+TEST(ge_copies_wide_rows) {
+    for (const bool exact : {false, true}) {
+        for (const unsigned stride : {0x3F8u, 0x400u, 0x408u, 0x500u, 0x7F8u}) {
+            for (const bool to_wide : {false, true}) {
+                Rig r(2, exact);
+                std::vector<std::uint16_t> source(0x800 * 4);
+                for (unsigned i = 0; i < source.size(); i++)
+                    source[i] = static_cast<std::uint16_t>(i + 1);
+                const Addr from = r.store(source);
+                r.cmd(c::xbp1, from);
+                r.cmd(c::xbw1, from >> 24 << 16 | (to_wide ? 64 : stride));
+                r.cmd(c::xbp2, 0);
+                r.cmd(c::xbw2, kVram >> 24 << 16 | (to_wide ? stride : 64));
+                r.cmd(c::xpos1, 0);
+                r.cmd(c::xpos2, 0);
+                r.cmd(c::xsize, 7 | 3 << 10);
+                r.cmd(c::xstart, 0);
+                r.run();
+                for (unsigned y = 0; y < 4; y++) {
+                    for (unsigned x = 0; x < 8; x++)
+                        CHECK(r.at16((y * (to_wide ? stride : 64) + x) * 2) == source[y * (to_wide ? 64 : stride) + x]);
+                }
+            }
+        }
+    }
+}
+
 TEST(ge_exact_depth_order) {
     // The depth buffer is stored in an order of its own, which two mirrors of the video RAM undo: one for a picture of
     // 16 bits, one for 32. The driver chooses it by the width.

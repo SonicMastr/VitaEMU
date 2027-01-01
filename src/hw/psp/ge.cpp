@@ -479,14 +479,10 @@ void Ge::transfer() {
         const Addr at = (arg(pointer) & ~15u) | (regs_[width] << 8 & 0xFF000000);
         return exact_ && (at & 0x04800000) == 0x04800000 ? at & ~0x00800000u : at;
     };
-    const auto stride = [&](unsigned width) {
-        const unsigned s = arg(width) & 0x7F8;
-        return exact_ && s > 0x400 ? 0 : s;
-    };
     const Addr from = place(cmd::xbp1, cmd::xbw1);
     const Addr to = place(cmd::xbp2, cmd::xbw2);
-    const unsigned from_stride = stride(cmd::xbw1);
-    const unsigned to_stride = stride(cmd::xbw2);
+    const unsigned from_stride = arg(cmd::xbw1) & 0x7F8;
+    const unsigned to_stride = arg(cmd::xbw2) & 0x7F8;
     const unsigned from_x = arg(cmd::xpos1) & 0x3FF;
     const unsigned from_y = arg(cmd::xpos1) >> 10 & 0x3FF;
     const unsigned to_x = arg(cmd::xpos2) & 0x3FF;
