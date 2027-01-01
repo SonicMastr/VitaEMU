@@ -3,7 +3,7 @@
 A development kit gets a wired network through its multi connector: a USB Ethernet adapter there makes USB port 2 a host.
 The 3.65 update for kits has drivers for two adapters, SMSC's LAN9500 and Realtek's RTL8152; VitaEMU
 has both. `--network-adapter realtek` takes the second, and SMSC's is the default except for a PS TV.
-The Wi-Fi chip is not there: it runs firmware that the kernel sends it on top of a ROM nobody has published. The design with
+The Wi-Fi chip is not there unless `--wifi` puts [a made-up one](#wi-fi) in: the real one runs firmware that the kernel sends it on top of a ROM nobody has published. The design with
 the ways that were compared is `docs/superpowers/specs/2026-12-24-network-design.md`.
 
 ```
@@ -170,3 +170,48 @@ SMSC's driver asks for 0x1EC0 bytes at that speed, which is one transfer. The tr
 (`kernel_finds_realtek_hub`), and `vitaemu` refuses `--usb-hub` with `--network-adapter realtek`.
 
 Assumptions are rows 218 to 227 and 274 to 279 of [STANDINS](../STANDINS.md).
+
+## Wi-Fi
+
+`--wifi` puts the chip on the third SD controller (`0xE0C10000`, interrupt 222) and the network of `--network` behind an access point. It is
+a Marvell 88W878S, of the family that Linux's `mwifiex` calls SD8787; registers and messages are as there. Seen with 3.74's `SceSdif` and
+`SceWlanBt`, on a handheld and as far as the orders on a PS TV:
+
+* **Finding it.** The kernel first sends `CMD3`. A card that answers is taken for one that it knows from before, and it is asked no more; so the
+  chip is silent until `CMD5`. Then the kernel reads the descriptions of the functions and wants vendor `0x02DF` with products `0x9119`
+  (Wi-Fi, function 1) and `0x911A` (Bluetooth, function 2).
+* **Its program.** The kernel waits for 9 in `0x30`, reads how much the chip wants from `0x40`, and writes that to the port, whose address is in
+  `0x78`-`0x7A`: a header of 16 bytes (kind, address, size), then the size, 397,660 bytes in all. After kind 4 both functions have to show
+  `0xFEDC` in `0x60`.
+* **Registers.** The kernel reads the 40 bytes from 0 with the bit for one fixed address, and wants them one after the other all the same.
+  Reading `0x03` ends the interrupt.
+* **Orders.** Port 0 has orders and answers, ports 1 to 15 frames, in turn. The answer has the order's id with `0x8000`, its number, and 0 for
+  success. At the start: `4D`, `03`, `A9`, `D9`, `E4`, `83`, `DF`, `8A`, `75`, `E0`. A search is `06`; to join, `E4`, `06`, `F7`, `12`, `D6`,
+  `28` and `A4`, whose answer has to have 30 bytes, though the question has 32, or the console leaves again (`NW-3172-3`).
+* **Frames.** They go up as they are: 24 bytes before them, kind 2, and no header of 802.2, which Linux would take off. Several can be sent at once
+  (bit `0x1000` of the port's address), each from the beginning of a block of 256 bytes.
+
+Seen: the network in Settings of a handheld and a PS TV, joined by a touch, an address, and in the Browser the test host's page and
+`http://info.cern.ch/`. Not there: other consoles (ad hoc) and WEP, which the chip refuses, more than one access point, and Bluetooth devices
+other than a keyboard. An order or a command that the chip does not know stops the run with its number.
+
+* **A password.** With `--wifi-password` the search's answer has the bit for privacy and the element of WPA2 (RSN, CCMP, a common key). The kernel makes the
+  key itself (PBKDF2) and gives it to the chip with order `C4` (elements 0, the name, and `0x0144`, 32 bytes) before `12`; the rest is the chip's
+  work. If it is right the kernel is told with event `0x2B`; if not, the access point sends the console away, event `0x08` with reason 15, and
+  Settings say that the WPA password may be wrong (`NW-3158-7`). `--trace` never shows the key.
+* **Sleep.** The syscon takes the chip's supply and holds its reset ([pins](ernie.md)), before the console sleeps and for half a second as it wakes, so the
+  program is sent again. Before that the kernel sends `93` and `E5`, and after the answer to `E5` it waits up to 20 s for the event `0x0B`, which it
+  confirms with `E4`. Awake again, the console joins by itself: seen in Settings and with the Browser.
+* **Bluetooth.** Commands and events are those of the standard, after 4 bytes. The length of what function 2 has to say is in `0x62` of its registers, shifted
+  by what `0x63` has (4 here: a name has 261 bytes); with 0 there the kernel never reads it, and after waking applications stay at their first picture. The maker's own
+  commands `FC5B`, `FC23` and `FC5A` want two answers: the standard one, or no other command is sent, and the maker's event (`FF`, packet type `0xFE`), or the kernel does not go on.
+  Airplane mode waits for them. Without a keyboard, Settings, Devices, Bluetooth Devices searches and finds nobody.
+* **A keyboard.** `--bluetooth-keyboard` puts one there (`src/hw/board/bluetooth_keyboard.*`). Seen on a handheld: it is found, paired by a touch, stays paired, and
+  calls the console with the first key after a start; an address typed on it in the Browser, whose page came. The kernel pairs the old way, with a
+  number (`0411`, `040C`, `040D`), asks SDP for the description, and wants the two channels of HID. After the link it sends the maker's `FC2B`, whose
+  answer has to name the link again, or it waits for good; `FC1E` and `FC24` are taken as settings. A letter is a report of 8 bytes with number 1.
+  Which letter a key is, is Settings' matter (External Keyboard).
+* **Off and on.** After Wi-Fi is switched off and on in Settings, or airplane mode, the console does not join by itself: 190 s were waited after the former, 40 s after the latter. It does as
+  soon as an application wants the network, the Browser for one; it joins unasked only as it starts and as it wakes. That is the
+  firmware's way.
+* **A PS TV** with the chip asks its controller for report `0xEF` too, for its Bluetooth is there then ([usb.md](usb.md)).

@@ -71,8 +71,8 @@ void usage(std::FILE* to) {
         "              [--microphone <file>]\n"
         "              [--seconds <n>] [--input <file>] [--usb usbip[:<port>]|qcma|<folder>]\n"
         "              [--usb-device <0|1|2>:<bus id>[@<port>][,...]]\n"
-        "              [--network test|internet|<recording> [--network-lan] [--network-imported]\n"
-        "               [--network-record <file>]\n"
+        "              [--network test|internet|<recording> [--wifi [--wifi-password <text>] [--bluetooth-keyboard]]\n"
+        "               [--network-lan] [--network-imported] [--network-record <file>]\n"
         "               [--network-adapter smsc|realtek] [--usb-hub] [--retail-network]]\n"
         "              [--hdmi [<file>]] [--pretend-hdcp]\n"
         "              [--sd-card <file or folder> | --memory-stick <file> [--memory-card <file>] |\n"
@@ -155,6 +155,13 @@ void usage(std::FILE* to) {
         "--usb-hub puts a USB 1.1 hub between the console and the network adapter, which then runs\n"
         "       at full speed, 12 Mbit/s, over the console's other host controller. Not with realtek,\n"
         "       which the console's own drivers cannot use at that speed.\n"
+        "--wifi puts the console's Wi-Fi chip in, made up, and the network behind an access point,\n"
+        "       VitaEMU, in place of the adapter. Without --network there is the chip alone.\n"
+        "--wifi-password gives that access point a password (WPA2), of 8 to 63 characters: made up for this,\n"
+        "       not one of yours, for other programs of the PC see it. Without it the access point is open.\n"
+        "--bluetooth-keyboard puts a keyboard in reach of that chip. Pair it once in Settings, Devices, Bluetooth\n"
+        "       Devices; the number shown there need not be typed. In a Mac's window Cmd and K gives it the\n"
+        "       Mac's keys, and back; --input has \"type\" and \"key\" for it.\n"
         "--retail-network has a shop console's own drivers for the adapter stay, which leave there\n"
         "       otherwise. They are changed in the machine's memory; the storage stays as it is.\n"
         "--sound writes what the machine plays to a WAV file, on the machine's own clock.\n"
@@ -340,6 +347,9 @@ const std::map<std::string, bool> kOptions = {{"console", true},
                                               {"battery", true},
                                               {"hdmi", true},
                                               {"pretend-hdcp", false},
+                                              {"wifi", false},
+                                              {"wifi-password", true},
+                                              {"bluetooth-keyboard", false},
                                               {"memory-stick", true},
                                               {"sd-card", true},
                                               {"sd-adapter", true},
@@ -607,7 +617,8 @@ RunRequest request_from(const Options& options) {
     }
     if (const auto it = options.find("input"); it != options.end()) {
         Controls start;
-        start.network_adapter = Plugs(options.contains("usb"), options.contains("network")).network_at_first();
+        start.network_adapter =
+            Plugs(options.contains("usb"), options.contains("network") && !options.contains("wifi")).network_at_first();
         start.hdmi_cable = options.contains("hdmi") || options.contains("retail-tv");
         start.memory_stick =
             options.count("memory-stick") + options.count("sd-card") + options.count("sd-adapter") != 0;
@@ -750,6 +761,24 @@ int run(const Options& options) {
     if (percent > 100)
         throw UsageError("--battery takes a percentage, from 1 to 100");
     request.pretend_hdcp = options.contains("pretend-hdcp");
+    request.wifi = options.contains("wifi");
+    if (request.wifi && !syscon_firmware)
+        throw UsageError("--wifi needs --syscon firmware");
+    request.keyboard = options.contains("bluetooth-keyboard");
+    if (request.keyboard && !request.wifi)
+        throw UsageError("--bluetooth-keyboard needs --wifi, whose chip has Bluetooth too");
+    if (const auto password = options.find("wifi-password"); password != options.end()) {
+        if (!request.wifi || !options.contains("network"))
+            throw UsageError("--wifi-password needs --network and --wifi");
+        request.wifi_password = password->second;
+        if (request.wifi_password.size() < 8 || request.wifi_password.size() > 63 ||
+            !std::ranges::all_of(request.wifi_password, [](char c) { return c >= 0x20 && c < 0x7F; }))
+            throw UsageError("--wifi-password takes 8 to 63 characters without accents");
+    }
+    if (request.wifi &&
+        (options.contains("network-adapter") || options.contains("usb-hub") || options.contains("retail-network")))
+        throw UsageError(
+            "--network-adapter, --usb-hub and --retail-network are for the adapter, which --wifi replaces");
     if (request.pretend_hdcp && !request.hdmi)
         throw UsageError("--pretend-hdcp needs --hdmi or --retail-tv");
     if (!syscon_firmware && request.hdmi)
@@ -914,8 +943,8 @@ int run(const Options& options) {
     std::unique_ptr<Speaker> speaker;
     if (options.contains("window")) {
         // Nobody touches the panel of a kit that does as a PS TV, and the monitor is where one looks.
-        window =
-            std::make_unique<Window>(request.hdmi, request.hdmi && (console.plays_ps_tv() || console.television()));
+        window = std::make_unique<Window>(request.hdmi, request.hdmi && (console.plays_ps_tv() || console.television()),
+                                          request.keyboard);
         request.monitor_wanted = [&window] { return window->monitor(); };
         request.picture_wanted = [&window] { return window->wants_more(); };
         request.show = [&window](const Picture& picture) { window->show(picture); };

@@ -56,6 +56,10 @@ lock screen goes dark when nobody touches it for some seconds, and the console t
 broken off begins again at the next start. Controllers that macOS knows work beside the keys;
 this has not been tried with a real one.
 
+**A keyboard.** `--wifi --bluetooth-keyboard`: once, Settings, Devices, Bluetooth Devices, and a touch on `VitaEMU Keyboard`; the number that the console
+may show need not be typed. From then on Cmd and K gives it the Mac's keys, and back to the console's; the title says so. The first key after a start
+makes the link and may be lost. With `--input`: `9400 type info.cern.ch`, `9500 key enter`.
+
 ## Sleep
 
 A short press on `P` darkens the panel, and 15 s later on the machine's clock the console sleeps with only its memory powered. `P` wakes it.
@@ -101,6 +105,10 @@ vitaemu run --console <dir>/console --image <dir>/emmc.img --retail-handheld --w
 From then on the console connects by itself as it starts, and shows the sign of a wired network at the top. `wired off` deletes the connection.
 What it writes is in [network.md](hardware/network.md#a-saved-connection). Seen with 3.74 and both adapters: an address, and in the Browser
 the test host's page and `http://info.cern.ch/`; with SMSC's also a second start. "Internet Connection Test" in Settings stays grey, as on a kit.
+
+**Wi-Fi.** `--network test|internet --wifi`, without `--retail-network`, needs no saved connection: Settings, Network, Wi-Fi Settings shows the
+access point `VitaEMU`, and a touch joins it. It joins again by itself as it starts and wakes, and after Wi-Fi was off
+as soon as an application wants the network. `--wifi-password <text>` gives the access point a password (WPA2): make one up, for other programs of the PC see it. A PS TV has it under Settings, Network, Internet Connection Settings. "Internet Connection Test" gets an address there and then fails (`NW-9741-1`), for the names of PlayStation Network are refused. [What the chip does and does not](hardware/network.md#wi-fi).
 
 ## A PS TV
 
@@ -156,5 +164,5 @@ a second at the home screen takes 0.8 to 1.1 s. Not tried: a real game controlle
   home screen and 0.5 to 0.97 in the welcome application, its animations included. Two seconds take longer: one while the console
   starts (1.15), and the one in which that application is loaded (1.3). The ordinary build takes about a tenth more.
 * The motion sensors: the retail update has no firmware for their chip.
-* What the README names for kits: Wi-Fi, PlayStation Network, Sony's memory cards, games.
+* What the README names for kits: Wi-Fi without `--wifi`, PlayStation Network, Sony's memory cards, games.
 * One test fails on macOS, `drfp_stays_inside`: it makes a file whose name the file system does not take.

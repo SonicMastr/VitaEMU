@@ -661,7 +661,7 @@ struct Window::State {
     }
 };
 
-Window::Window(bool has_monitor, bool monitor_first) : state_(std::make_unique<State>()) {
+Window::Window(bool has_monitor, bool monitor_first, bool /*has_keyboard*/) : state_(std::make_unique<State>()) {
     state_->has_monitor = has_monitor;
     state_->monitor = monitor_first;
     std::promise<bool> opened;
@@ -769,7 +769,7 @@ bool Window::closed() const { return state_->closed; }
 #else
 
 struct Window::State {};
-Window::Window(bool /*has_monitor*/, bool /*monitor_first*/) {
+Window::Window(bool /*has_monitor*/, bool /*monitor_first*/, bool /*has_keyboard*/) {
     throw std::runtime_error("there is no window on this system yet; use --picture");
 }
 Window::~Window() = default;

@@ -215,6 +215,7 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         sdif[n]->on_interrupt = [this, n](bool level) { gic_->set_line(220 + n, level); };
     arm_bus.map_device(armmap::sdif1, 0x100, sdif[1]);
     arm_bus.map_device(armmap::sdif2, 0x100, sdif[2]);
+    wifi_slot_ = sdif[2];
     map_msif();
     arm_bus.map_device(armmap::gic_cpu, 0x100, gic_->cpu_interface());
     private_timers_ = std::make_shared<PrivateTimers>(scheduler, [this] { return now(); });
@@ -1054,6 +1055,29 @@ void VitaMachine::set_memory_stick(bool in) {
     cmep.pervasive().set_memory_card(in);
 }
 
+void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password) {
+    if (wifi_ || !ernie_)
+        throw std::logic_error("VitaMachine: the Wi-Fi chip needs a syscon, and there is one of it");
+    wifi_ =
+        std::make_unique<WifiChip>(cmep.diag, scheduler, mac, network,
+                                   NetLink::Turn{[this] { return now(); }, [this] { wake_ends_slice(); }}, password);
+    wifi_->on_interrupt = [slot = wifi_slot_.get()](bool level) { slot->card_interrupt(level); };
+    wifi_->on_alarm_set = [this] { wake_ends_slice(); };
+    wifi_slot_->attach(wifi_.get());
+    ernie_->on_wifi_power([this](bool on) {
+        // when no core is running
+        scheduler.schedule(now() - scheduler.now(), [this, on] { wifi_->set_power(on); });
+        wake_ends_slice();
+    });
+    wifi_->set_power(ernie_->wifi_power());
+}
+
+void VitaMachine::attach_keyboard() {
+    if (!wifi_)
+        throw std::logic_error("VitaMachine: a Bluetooth keyboard needs the chip");
+    wifi_->bluetooth.add_keyboard();
+}
+
 void VitaMachine::attach_hdmi(bool pretend_hdcp) {
     if (hdmi_)
         throw std::logic_error("VitaMachine: there is an HDMI transmitter already");
@@ -1275,6 +1299,7 @@ std::unique_ptr<ErnieBoard> VitaMachine::take_ernie() {
         ernie_->on_frame_done([](bool) {});
         ernie_->on_soc([](bool) {});
         ernie_->on_card_power([](bool) {});
+        ernie_->on_wifi_power([](bool) {});
         ernie_->on_motion([](bool, bool) {});
         ernie_->request(false);
         cmep.on_syscon_request = nullptr;
@@ -1450,6 +1475,10 @@ void VitaMachine::set_controls(const Controls& controls) {
     set_hdmi_cable(controls.hdmi_cable);
     set_memory_stick(controls.memory_stick);
     set_jack(controls.jack);
+    if (wifi_ && std::exchange(keys_, controls.keys) != controls.keys) {
+        scheduler.schedule(now() - scheduler.now(), [this, keys = keys_] { wifi_->bluetooth.set_keys(keys); });
+        wake_ends_slice();
+    }
 }
 
 void VitaMachine::set_jack(Jack jack) { codec_->plug(jack); }

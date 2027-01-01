@@ -121,6 +121,16 @@ TEST(dualshock3_features) {
     t.put(0x201, Bytes(48, 0));  // lamps and motors
     CHECK(!t.diag.stopped());
     CHECK(t.ask(0xA1, 1, 0x3A0, 8) == Answer::Stall && t.diag.stopped());
+    // Two pages about its motion sensors; a PS TV asks for them once its Bluetooth is there
+    for (const std::uint8_t page : {0xA0, 0xB0}) {
+        Bytes which(48);
+        which[4] = 3;
+        which[5] = 1;
+        which[6] = page;
+        t.put(0x3EF, which);
+        const Bytes r = t.get(0xA1, 1, 0x3EF, 48);
+        CHECK(r.size() == 48 && r[1] == 0xEF && r[7] == page);
+    }
 }
 
 // It is at port 0, and the companion's as it is no high speed device.

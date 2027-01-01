@@ -190,9 +190,8 @@ controller with drivers as they are. Seen with unmodified 3.65 firmware: an addr
 
 `src/hw/usb/dualshock3.*` is a DualShock 3 on a cable, `054C:0268`: full speed, so the companion's, with an interrupt endpoint each way. A PS TV's
 USB socket is port 0, which gets its power only once the shell runs (13.2 s); port 2 has the network, from 1.5 s on. The firmware's own `ds3`
-(3.74) takes it. It reads the feature reports `0x01`, `0xF2`, `0xF8` and `0xF7`, sets the lamps and motors (report `0x01`), writes `42 09` and then
-`42 0C` to `0xF4`, after which the controller sends its reports, and lights the lamp of player 1. The Bluetooth address of the console (`0xF5`)
-was not written in these runs. The PS button is not needed first, whatever the screen says.
+(3.74) takes it. It reads the feature reports `0x01`, `0xF2`, `0xF8` and `0xF7`, and with the Wi-Fi and Bluetooth chip (`--wifi`) also writes its address to `0xF5` and reads two pages of `0xEF`, sets the lamps and motors (report `0x01`), writes `42 09` and then
+`42 0C` to `0xF4`, after which the controller sends its reports, and lights the lamp of player 1. Without that chip the address is not written. The PS button is not needed first, whatever the screen says.
 
 | Report `0x01` | |
 |---|---|

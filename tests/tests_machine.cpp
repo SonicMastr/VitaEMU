@@ -15,6 +15,7 @@
 
 #include "../tools/vitaemu/button_bar.h"
 #include "../tools/vitaemu/gamepads.h"
+#include "../tools/vitaemu/mac_keys.h"
 #include "../tools/vitaemu/mouse_fingers.h"
 #include "../tools/vitaemu/run_rates.h"
 #include "../tools/vitaemu/screenshot.h"
@@ -5815,6 +5816,25 @@ TEST(input_script_reads) {
 }
 
 // Headphones or a headset: there is one socket for both.
+TEST(input_script_keyboard) {
+    const auto steps = parse_input_script("100 type a B/\n900 key enter\n");
+    using Keys = Controls::Keys;
+    CHECK(steps.size() == 10 && steps[0].controls.keys == Keys({0, {0x04}}) && steps[1].controls.keys == Keys{});
+    CHECK(steps[2].controls.keys == Keys({0, {0x2C}}) && steps[4].controls.keys == Keys({2, {0x05}}));
+    CHECK(steps[6].controls.keys == Keys({0, {0x38}}) && steps[8].controls.keys == Keys({0, {0x28}}));
+    CHECK(steps[9].controls.keys == Keys{} && steps[9].at == 1'000'000'000'000);
+    CHECK(throws<std::invalid_argument>([] { parse_input_script("100 type \xC3\xB1"); }));
+    CHECK(throws<std::invalid_argument>([] { parse_input_script("100 type"); }));
+    CHECK(throws<std::invalid_argument>([] { parse_input_script("100 key any"); }));
+    Keys keys;
+    for (const unsigned place : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 0x7Eu})
+        mac_keys::press(keys, place, true);
+    CHECK(keys == Keys({0, {0x04, 0x16, 0x07, 0x09, 0x0B, 0x0A}}));
+    mac_keys::press(keys, 0, false);
+    mac_keys::press(keys, 0x7E, true);
+    CHECK(keys.down[0] == 0x52 && mac_keys::held(true, false, true) == 5);
+}
+
 TEST(input_script_headphones) {
     const auto steps = parse_input_script(
         "1000 headphones in\n2000 headphones out\n3000 headset in\n4000 headphones in\n5000 headset in\n6000 headset "

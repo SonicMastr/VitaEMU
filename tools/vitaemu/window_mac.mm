@@ -22,6 +22,7 @@
 
 #include "button_bar.h"
 #include "gamepads.h"
+#include "mac_keys.h"
 #include "motion_keys.h"
 #include "mouse_fingers.h"
 #include "run_rates.h"
@@ -106,11 +107,12 @@ std::optional<gamepads::Pad> look_at_pad() {
 // What the window and the program share. The window's thread may still have it when the program is done with it.
 struct Shared {
     std::atomic<bool> closed = false;
-    bool has_monitor = false;
+    bool has_monitor = false, has_keyboard = false;
     std::atomic<bool> monitor = false;  // its picture is shown
     std::atomic<bool> threads_turned = false;
     std::mutex lock;                    // for all below
     vitaemu::Controls controls;
+    bool typing = false;  // the keys are the Bluetooth keyboard's
     unsigned width = 960, height = 544;
     std::vector<std::uint32_t> pixels;
     std::optional<std::pair<int, int>> dragged;  // the right button's last place, in points of the picture
@@ -184,6 +186,7 @@ struct Shared {
     }
     void let_go_of_everything() {
         const std::lock_guard hold(lock);
+        controls.keys = {};
         controls.buttons = 0;
         controls.sticks = vitaemu::Controls{}.sticks;
         controls.motion.shake = false;
@@ -349,6 +352,8 @@ int key_of(NSEvent* event) {
     {
         const std::lock_guard hold(_shared->lock);
         text = motion_keys::title(_shared->controls.motion, _shared->monitor, _shared->rates.text());
+        if (_shared->typing)
+            text += " - keyboard (Cmd K)";
     }
     self.window.title = @(text.c_str());
 }
@@ -389,7 +394,33 @@ int key_of(NSEvent* event) {
     return [self convertPoint:event.locationInWindow fromView:nil];
 }
 
+- (BOOL)performKeyEquivalent:(NSEvent*)event {  // Cmd and K
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && _shared->has_keyboard &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"k"]) {
+        if (!event.isARepeat) {
+            const std::lock_guard hold(_shared->lock);
+            _shared->typing = !_shared->typing;
+            _shared->controls.keys = {};
+            _shared->controls.buttons = 0;
+            _shared->controls.sticks = vitaemu::Controls{}.sticks;
+        }
+        [self retitle];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+// Whether the event was for the Bluetooth keyboard
+- (bool)type:(NSEvent*)event down:(bool)down {
+    const std::lock_guard hold(_shared->lock);
+    if (!_shared->typing)
+        return false;
+    if (!(event.modifierFlags & NSEventModifierFlagCommand) || !down)
+        mac_keys::press(_shared->controls.keys, event.keyCode, down);
+    return true;
+}
 - (void)keyDown:(NSEvent*)event {
+    if ([self type:event down:true])
+        return;
     const int key = key_of(event);
     if (key == 'B' && !event.isARepeat)
         [self turnSide:nil];
@@ -399,10 +430,18 @@ int key_of(NSEvent* event) {
     [self retitle];
 }
 - (void)keyUp:(NSEvent*)event {
+    if ([self type:event down:false])
+        return;
     _shared->key(key_of(event), false, false);
 }
 - (void)flagsChanged:(NSEvent*)event {  // with Control a second finger comes or goes where the first one is
     const std::lock_guard hold(_shared->lock);
+    if (_shared->typing) {
+        const NSEventModifierFlags flags = event.modifierFlags;
+        _shared->controls.keys.held = mac_keys::held(
+            flags & NSEventModifierFlagControl, flags & NSEventModifierFlagShift, flags & NSEventModifierFlagOption);
+        return;
+    }
     _shared->mouse.move(_shared->controls, _shared->mouse_x, _shared->mouse_y,
                         (event.modifierFlags & NSEventModifierFlagControl) != 0);
 }
@@ -547,11 +586,12 @@ struct Window::State {
     }
 };
 
-Window::Window(bool has_monitor, bool monitor_first) : state_(std::make_unique<State>()) {
+Window::Window(bool has_monitor, bool monitor_first, bool has_keyboard) : state_(std::make_unique<State>()) {
     if (!has_main_thread)
         throw std::runtime_error("no window could be opened");
     State* const s = state_.get();
     s->shared->has_monitor = has_monitor;
+    s->shared->has_keyboard = has_keyboard;
     s->shared->monitor = monitor_first;
     dispatch_sync(dispatch_get_main_queue(), ^{
         const NSRect area = NSMakeRect(0, 0, 960, 544 + kBar);

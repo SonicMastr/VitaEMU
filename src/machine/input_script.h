@@ -36,6 +36,8 @@ struct InputStep {
 //   9200 turn -90           yaw, -180 to 180; to the left is positive
 //   9250 turn -50 in 3000   the same slowly, in so many milliseconds, by the shorter way; `tilt` too
 //   9300 shake              until `still`
+//   9400 type Hello, world  on the Bluetooth keyboard, one letter after the other; ASCII as on a US keyboard
+//   9500 key enter          for a tenth of a second: enter, escape, backspace, tab, space, up, right, down, left
 // The steps come in the order of their times; `start` is how things are before the first.
 // std::invalid_argument, with the line's number, for a line that is none of these.
 std::vector<InputStep> parse_input_script(const std::string& text, const Controls& start = {});

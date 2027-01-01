@@ -359,7 +359,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
                           "has to press them"
                         : "controller: the kit does as a PS TV; the buttons and sticks come from a controller on a PC");
     }
-    Plugs plugs(request.usb != nullptr, request.network != nullptr, request.hdmi, request.memory_stick != nullptr);
+    Plugs plugs(request.usb != nullptr, request.network != nullptr && !request.wifi, request.hdmi,
+                request.memory_stick != nullptr);
     plugs.check(request.input);
     MachineOptions options = request.machine;
     if (request.arm_slice)
@@ -612,6 +613,10 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         }
         if (request.controller)
             on->attach_controller();
+        if (request.wifi)
+            on->attach_wifi(mac, network.get(), request.wifi_password);
+        if (request.keyboard)
+            on->attach_keyboard();
         if (request.memory_stick) {
             if (request.memory_card) {
                 on->attach_memory_card(request.memory_stick, *request.memory_card);
@@ -626,7 +631,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         }
         if (request.retail_network)
             on->let_network_drivers_in();
-        if (network) {
+        if (network && !request.wifi) {
             on->attach_network(*network, mac, request.usb_hub, request.network_adapter);
             on->set_controls(user);  // and so does the adapter
         }

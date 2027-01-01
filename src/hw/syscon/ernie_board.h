@@ -95,6 +95,10 @@ public:
     // the SoC orders with command 0x089B.
     void on_card_power(std::function<void(bool on)> line);
     bool card_power() const;
+    // The chip for Wi-Fi and Bluetooth has its supply (P14.0) and is out of reset (P13.1). Both fall when the console
+    // sleeps, and for half a second whenever the kernel begins anew with it.
+    void on_wifi_power(std::function<void(bool on)> line);
+    bool wifi_power() const { return drives_high(14, 0) && drives_high(13, 1); }
 
     TouchPanel& touch(unsigned panel);  // 0 the front, 1 the back
     // What the user holds from now on. The button that switched the console on is let go by

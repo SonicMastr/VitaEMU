@@ -11,8 +11,9 @@
 class Window {
 public:
     // With a monitor on HDMI, M goes over to its picture and back; `monitor_first` begins with it.
+    // With a Bluetooth keyboard, Cmd and K gives it the Mac's keys, and back; elsewhere nothing does yet.
     // Throws std::runtime_error if there cannot be a window.
-    explicit Window(bool has_monitor = false, bool monitor_first = false);
+    explicit Window(bool has_monitor = false, bool monitor_first = false, bool has_keyboard = false);
     ~Window();  // closes it
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;

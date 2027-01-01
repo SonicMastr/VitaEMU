@@ -37,7 +37,8 @@ and show what is there. With `--network` the console has a wired network, and it
   With `--resume` the console sleeps while the emulator is closed, and is back in 2 to 3 seconds.
   Opening an application can take twice as long as on the console for a second or two, and a film plays at about
   three quarters of its speed. The [faster build](#build) takes about 15 % less time for a start, and 10 % less for a film.
-- **Wi-Fi, Bluetooth and PlayStation Network.** The network is a wired one (below).
+- **Wi-Fi, Bluetooth and PlayStation Network.** The network is a wired one (below), unless `--wifi` puts in
+  [a made-up chip](docs/hardware/network.md#wi-fi).
 - **Sony's own memory cards.** Without `--sd-card` the firmware's check of the card in the slot is untouched.
   `--memory-stick` puts an ordinary Memory Stick there: the console finds it and refuses it, exactly as the 3.65
   firmware does, since only a Vita card with its Sony certificate passes. `--memory-card` makes a Vita card of
@@ -270,7 +271,7 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--interpreter <processors>]
             [--kit-port <n>] [--gdb <port>] [--usb usbip[:<port>]|qcma|<folder>]
             [--usb-device <0|1|2>:<bus id>[@<port>][,...]]
-            [--network test|internet|<recording> [--network-lan] [--network-imported] [--network-record <file>]
+            [--network test|internet|<recording> [--wifi [--wifi-password <text>] [--bluetooth-keyboard]] [--network-lan] [--network-imported] [--network-record <file>]
              [--network-adapter smsc|realtek] [--usb-hub] [--retail-network]]
             [--battery <percent>] [--hdmi [<file>]] [--pretend-hdcp] [--scene room]
             [--sd-card <file or folder> | --memory-stick <file> [--memory-card <file>] |

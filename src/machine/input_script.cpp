@@ -39,6 +39,24 @@ constexpr struct {
                 {"volume_up", button::volume_up},
                 {"volume_down", button::volume_down}};
 
+// USB's numbers of keys
+constexpr struct {
+    const char* name;
+    std::uint8_t usage;
+} kKeys[] = {{"enter", 0x28}, {"escape", 0x29}, {"backspace", 0x2A}, {"tab", 0x2B}, {"space", 0x2C},
+             {"right", 0x4F}, {"left", 0x50},   {"down", 0x51},      {"up", 0x52}};
+constexpr std::uint8_t kShift = 0x02;
+constexpr std::string_view kPlain = "abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\b\t -=[]\\\1;'`,./";
+constexpr std::string_view kShifted = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\1\1\1\1\1_+{}|\1:\"~<>?";
+
+Controls::Keys key_for(char c) {
+    if (const auto at = kPlain.find(c); at != std::string_view::npos && c != '\1')
+        return {0, {static_cast<std::uint8_t>(4 + at)}};
+    if (const auto at = kShifted.find(c); at != std::string_view::npos && c != '\1')
+        return {kShift, {static_cast<std::uint8_t>(4 + at)}};
+    throw std::invalid_argument("the keyboard has no such letter");
+}
+
 struct Change {
     Picoseconds at;
     std::function<void(Controls&)> make;
@@ -218,6 +236,25 @@ void parse_line(const std::string& line, std::vector<Change>& out) {
         });
     } else if (what == "shake" || what == "still") {
         out.push_back({at, [on = what == "shake"](Controls& c) { c.motion.shake = on; }});
+    } else if (what == "type") {
+        std::string text;
+        std::getline(in >> std::ws, text);
+        if (text.empty())
+            throw std::invalid_argument("there is nothing to type");
+        Picoseconds when = at;
+        for (const char c : text) {
+            out.push_back({when, [keys = key_for(c)](Controls& to) { to.keys = keys; }});
+            out.push_back({when + kShort / 2, [](Controls& to) { to.keys = {}; }});
+            when += kShort;
+        }
+    } else if (what == "key") {
+        std::string name;
+        in >> name;
+        const auto* const key = std::ranges::find_if(kKeys, [&](const auto& k) { return name == k.name; });
+        if (key == std::end(kKeys))
+            throw std::invalid_argument("no key is called \"" + name + "\"");
+        out.push_back({at, [usage = key->usage](Controls& c) { c.keys = {0, {usage}}; }});
+        out.push_back({at + kShort, [](Controls& c) { c.keys = {}; }});
     } else if (what == "stick") {
         std::string side;
         in >> side;
