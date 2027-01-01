@@ -431,6 +431,7 @@ add_library(vitaemu_machine STATIC
     src/machine/run_command.cpp
     src/machine/sleeping_console.cpp
     src/machine/stage0.cpp
+    src/machine/two_threads.cpp
     src/machine/vita_machine.cpp)
 target_link_libraries(vitaemu_machine PUBLIC
     vitaemu_hw

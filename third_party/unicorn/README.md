@@ -666,3 +666,19 @@ goes on with at the end of its turn.
 | `uc_err uc_vita_blocks(uc_engine*, uint64_t **now, uint64_t **before)` | The numbers of the block that the current core is in, and of the one before it. |
 
 The generated code counts by itself. Without `ask` it is what it was.
+
+### 0052-two-instances-at-once.patch
+
+| Function | What it does |
+|---|---|
+| `uc_err uc_vita_set_parallel(uc_engine*)` | Another instance may run in the same memory at the same time, on another thread. Before the first run. |
+
+Exclusive stores are then atomic instructions of the host's, and the guest's barriers are barriers of the host's: QEMU's own
+`CF_PARALLEL`. Two things of QEMU's had to be changed for it:
+
+- With `CF_PARALLEL` it takes WFE and YIELD for nothing. Here they still end the run, as whoever runs the cores has to know.
+- STREXD needs `CONFIG_ATOMIC64`, which Unicorn's `configure` does not find. Without it the instruction is tried again for ever.
+  A 64-bit host that GCC or Clang compile for has it; on any other the function answers `UC_ERR_ARCH`.
+
+What one instance is to forget (translated code, address translations) the other one has to be told by its caller. Without the
+call the generated code is what it was.

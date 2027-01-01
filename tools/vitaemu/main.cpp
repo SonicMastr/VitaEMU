@@ -65,6 +65,7 @@ void usage(std::FILE* to) {
         "  vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)\n"
         "              [--keys <dir>] [--trace <channels>] [--max-instructions <n>]\n"
         "              [--until <code>] [--arm-slice <n>] [--arm-fresh]\n"
+        "              [--two-threads <second>|key]\n"
         "              [--syscon firmware|model] [--window] [--picture <file>] [--sound <file>]\n"
         "              [--microphone <file>]\n"
         "              [--seconds <n>] [--input <file>] [--usb usbip[:<port>]|qcma|<folder>]\n"
@@ -94,6 +95,10 @@ void usage(std::FILE* to) {
         "--arm-slice <n> is how many instructions an ARM core runs at a time while no other\n"
         "       processor is awake (default 256). Beside the Cmep a lone core always runs 256,\n"
         "       and cores that are awake together 64 each in turn, or 8 just after an event.\n"
+        "--two-threads gives core 1, which a game's main thread is on, a thread of the PC's of its own from\n"
+        "       that second on, but not in the first ten after a start. No run is like another one any more,\n"
+        "       so take no figures from it. With --window, Y goes over to two threads and back, and `key`\n"
+        "       leaves it all to that. While GDB is there (--gdb) there is one thread. Not on Windows.\n"
         "--arm-fresh makes the cores forget translated code and addresses before every turn.\n"
         "       A check, and slow: a run that goes differently with it depends on something\n"
         "       the guest did not invalidate.\n"
@@ -297,6 +302,7 @@ const std::map<std::string, bool> kOptions = {{"console", true},
                                               {"max-instructions", true},
                                               {"until", true},
                                               {"arm-slice", true},
+                                              {"two-threads", true},
                                               {"arm-fresh", false},
                                               {"measure", false},
                                               {"mixer-model", false},
@@ -507,6 +513,22 @@ RunRequest request_from(const Options& options) {
     }
     if (const auto it = options.find("arm-slice"); it != options.end()) {
         request.arm_slice = instruction_count("--arm-slice", it->second, false);
+    }
+    if (const auto it = options.find("two-threads"); it != options.end()) {
+        for (const char* const other : {"arm-caches", "arm-watch", "arm-fresh", "accurate"}) {
+            if (options.contains(other))
+                throw UsageError("--two-threads does not go with --" + std::string(other));
+        }
+        request.machine.two_threads = true;
+        if (it->second != "key") {
+            constexpr std::uint64_t kLongest = 1'000'000;
+            const std::uint64_t second = instruction_count("--two-threads", it->second, false);
+            if (second > kLongest)
+                throw UsageError("--two-threads takes a second of the machine's clock, or key");
+            request.two_threads_from = second * 1'000'000'000'000;
+        } else if (!options.contains("window")) {
+            throw UsageError("--two-threads key needs --window");
+        }
     }
     if (const auto it = options.find("seconds"); it != options.end()) {
         const std::uint64_t seconds = instruction_count("--seconds", it->second, false);
@@ -898,6 +920,7 @@ int run(const Options& options) {
         speaker = std::make_unique<Speaker>();
         request.play = [&speaker](const std::vector<std::int16_t>& samples) { speaker->play(samples); };
         request.quit = [&window] { return window->closed(); };
+        request.two_threads_turned = [&window] { return window->threads_turned(); };
     }
     if (!options.contains("resume"))
         return run_second_loader(*storage, console, keys, request);

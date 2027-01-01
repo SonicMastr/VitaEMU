@@ -41,6 +41,10 @@ struct RunRequest {  // NOLINT(bugprone-exception-escape): MSVC's std::map alloc
     // End the run when this progress code is shown; the exit status then says only
     // whether it was.
     std::optional<unsigned> until;
+    // With `machine.two_threads`: core 1 is on a thread of its own from here on, by the machine's clock; none: not
+    // until the user says so. And whether the user wants it the other way round, looked at as each picture begins.
+    std::optional<Picoseconds> two_threads_from;
+    std::function<bool()> two_threads_turned;
     // In place of MachineOptions::arm_slice; at least 1.
     std::optional<std::uint64_t> arm_slice;
     // MachineOptions::arm_fresh: a check, and slow.

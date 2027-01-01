@@ -69,6 +69,11 @@ struct MachineOptions {
     // awake. The rules for when something is: VitaMachine::run.
     std::uint64_t arm_slice = 256;
     std::uint64_t arm_together = 64;      // the same with another core awake
+    // Core 1 can be let run on a thread of its own (VitaMachine::set_two_threads); it has translations of its own then
+    // from the start. Not with ArmCaches, CoreWatch or arm_fresh.
+    bool two_threads = false;
+    std::uint64_t two_threads_apart = 8'000'000;           // how far the two may be from each other, in picoseconds
+    std::uint64_t two_threads_after = 10'000'000'000'000;  // not before so long after the ARM's start
     std::uint64_t cmep_slice = 1000;      // the same for the Cmep, always
     std::size_t dram2_bytes = 0x1000000;  // the second bank, at 0x80000000 for the ARM: 16 MiB
     // A console from a shop (docs/hardware/ddrc.md): its chip says that it has two channels of the same memory part,

@@ -143,6 +143,25 @@ struct ArmCore::Impl {
         Impl& core() const { return *shared.runs; }
     };
 
+    ArmGate* gate = nullptr;  // set_gate
+    bool apart = false;
+    struct Pass {
+        ArmGate* const gate;
+        const unsigned index;
+        explicit Pass(const Impl& of, bool needed = true) : gate(needed ? of.gate : nullptr), index(of.index) {
+            if (gate)
+                gate->enter(index);
+        }
+        ~Pass() {
+            if (gate)
+                gate->leave(index);
+        }
+        Pass(const Pass&) = delete;
+        Pass& operator=(const Pass&) = delete;
+        Pass(Pass&&) = delete;
+        Pass& operator=(Pass&&) = delete;
+    };
+
     std::shared_ptr<Shared> shared;
     unsigned nth = 0;  // of its cores
     // The instance, with this core as the one that its functions are about.
@@ -583,6 +602,7 @@ struct ArmCore::Impl {
     void say(const Text& what) {
         if (!owner->on_trace || dead)
             return;
+        const Pass pass(*this, apart);  // else whoever runs it has the lock
         try {
             owner->on_trace("core " + std::to_string(index) + ": " + what());
         } catch (...) {
@@ -601,6 +621,7 @@ struct ArmCore::Impl {
                              std::uint32_t c, void* user) {
         const Back back(user);
         Impl& s = back.core();
+        const Pass pass(s);
         if (kind == UC_VITA_TRACE_UNMODELLED) {
             // A register the model would take only through a catch-all definition. The
             // access has not been done; the run ends on this instruction, as it does
@@ -766,6 +787,7 @@ struct ArmCore::Impl {
         for (const Operation& op : now) {
             if (op.shared && owner->on_shared_maintenance && !thrown) {
                 try {
+                    const Pass pass(*this, apart);  // else whoever runs it has the lock
                     owner->on_shared_maintenance(op.what);
                 } catch (...) {
                     thrown = std::current_exception();
@@ -820,6 +842,7 @@ struct ArmCore::Impl {
         std::uint32_t value = 0;
         if (dead)
             return value;
+        const Pass pass(*this);
         try {
             const std::uint32_t at = before_access();
             BusFault f;
@@ -840,6 +863,7 @@ struct ArmCore::Impl {
     void bus_write(Addr addr, unsigned size, std::uint32_t value) {
         if (dead)
             return;
+        const Pass pass(*this);
         try {
             const std::uint32_t at = before_access();
             BusFault f;
@@ -890,6 +914,7 @@ struct ArmCore::Impl {
                              std::int64_t /*unused*/, void* user) {
         const Back back(user);
         Impl& s = back.core();
+        const Pass pass(s);
         if (!s.dead) {
             try {
                 s.bad_fetch = true;
@@ -986,6 +1011,8 @@ struct ArmCore::Impl {
         int halted = 0;
         std::uint64_t done = 0;
         for (;;) {
+            if (gate && !apart)
+                gate->go_in();
             running = true;
             shared->runs = this;
             const std::uint64_t gone = done + waited_now;
@@ -993,6 +1020,8 @@ struct ArmCore::Impl {
             std::uint64_t ran = 0;
             budget = most - waited_now;
             err = uc_vita_run(get(), count > gone ? count - gone : 0, most - gone, &left, &ran);
+            if (gate && !apart)
+                gate->come_out();
             running = false;
             done = budget - static_cast<std::uint64_t>(left);
             begun += ran;
@@ -1012,6 +1041,7 @@ struct ArmCore::Impl {
         }
         spent += done + waited_now;
         instructions += begun;
+        const Pass pass(*this, apart);  // else whoever runs it has the lock
         if (begun > reported)
             diag.note_instructions(begun - reported);
         if (thrown)
@@ -1071,6 +1101,11 @@ void ArmCore::map_ram(Addr base, std::uint8_t* host, std::size_t size) {
     s.ram.insert(it, Impl::RamRange{base, host, size});
 }
 
+bool ArmCore::set_parallel() { return uc_vita_set_parallel(impl_->shared->uc) == UC_ERR_OK; }
+void ArmCore::set_gate(ArmGate* gate, bool apart) {
+    impl_->gate = gate;
+    impl_->apart = gate && apart;
+}
 RunResult ArmCore::run(std::uint64_t clocks) { return impl_->run(clocks, clocks); }
 RunResult ArmCore::run_to_branch(std::uint64_t count, std::uint64_t most) {
     return impl_->run(std::min(count, most), most);

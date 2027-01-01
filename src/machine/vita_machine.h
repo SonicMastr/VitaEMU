@@ -98,7 +98,7 @@ public:
     VitaMachine& operator=(const VitaMachine&) = delete;
     VitaMachine(VitaMachine&&) = delete;
     VitaMachine& operator=(VitaMachine&&) = delete;
-    ~VitaMachine() = default;
+    ~VitaMachine();
 
     CmepMachine cmep;     // everything that existed before, unchanged
     Scheduler scheduler;  // before the bus, whose devices have events in it
@@ -289,6 +289,12 @@ public:
     // may keep the machine as it is for as long as it likes. Nothing goes on meanwhile, and no time passes.
     void pause();
     std::function<void()> on_pause;
+    // With MachineOptions::two_threads: from now on core 1 has a thread of its own, or no more (two_threads.h). It is
+    // faster, and no run is like another one. From any callback; std::logic_error without the option.
+    void set_two_threads(bool on);
+    bool on_two_threads() const;
+    void keep_one_thread(bool keep);  // for a debugger, whatever set_two_threads says; it stands still at once
+    void stand_still();  // from an event on the clock: no core is in the middle of a turn until that is over
     // One instruction of an ARM core, with the time it takes. From on_pause.
     void step(unsigned core);
     // Everything in memory, for comparing two runs.
@@ -460,6 +466,12 @@ private:
     void map_psp();
     void on_psp_words();  // pervasive's words for the PSP's core
     void on_sev(unsigned sender);
+    class TwoThreads;
+    bool two_threads_now() const;  // there are to be two
+    std::optional<End> run_two_threads(std::uint64_t max_instructions, std::uint64_t& done);
+    void two_threads_sev(unsigned sender);
+    void drop_everywhere(unsigned sender, const ArmMaintenance& what);
+    bool syscon_until(Picoseconds time);  // false: the run is over
     void price_arm();  // tells the cores what an instruction takes
     void deliver_event();
     bool stays_close() const;
@@ -569,6 +581,7 @@ private:
     // polls the mailbox for an image's address. In neither does it run an instruction.
     enum class CmepState { Running, Held, Waiting } cmep_state_ = CmepState::Running;
     bool released_ = false;
+    Picoseconds released_at_ = 0;
     std::uint32_t reset_word_ = 0;               // what the reset register last held
     ResetWrite reset_write_ = ResetWrite::None;  // written since it was last acted on
     bool sev_ = false;                           // the slice that is ending ended with a sev
@@ -619,6 +632,10 @@ private:
     };
     std::array<std::unique_ptr<Plugged>, 3> plugged_;
     DualShock3* controller_ = nullptr;  // one of them
+
+    bool want_two_ = false, one_thread_ = false;  // set_two_threads, keep_one_thread
+    std::uint32_t apart_ones_ = 0;                // a bit for core 1 while it is on a thread of its own
+    std::unique_ptr<TwoThreads> two_;             // before everything that it uses
 };
 
 }  // namespace vitaemu

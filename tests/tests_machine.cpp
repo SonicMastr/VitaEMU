@@ -1945,8 +1945,10 @@ struct SmallGdb {
 }  // namespace
 
 // The same from outside, over TCP. Without a kernel that it knows, the cores are the threads.
-TEST(vita_machine_gdb_port) {
-    VitaMachine m(small());
+static void check_gdb_port(const MachineOptions& options) {
+    VitaMachine m(options);
+    if (options.two_threads)
+        m.set_two_threads(true);
     arm::Prog p = arm::park_other_cores();
     p.op(arm::mov_imm(0, 0));
     p.li(1, armmap::dram + 0x100);
@@ -1993,6 +1995,7 @@ TEST(vita_machine_gdb_port) {
     m.run(20000);
     CHECK(m.core(0).reg(0) > before && before >= 256);
 }
+TEST(vita_machine_gdb_port) { check_gdb_port(small()); }
 
 // A program that catches its own faults is held at each of them, or at none. And the cores wait for their caches from
 // when GDB says so.
@@ -4248,6 +4251,297 @@ TEST(vita_machine_meeting) {
     }
 }
 
+// ---- core 1 on a thread of its own
+
+namespace {
+enum class Threads { Never, Always, Turned };  // the last: over and back all the time
+MachineOptions for_two_threads(std::uint64_t apart = 8'000'000) {
+    MachineOptions o = small();
+    o.two_threads = true;
+    o.two_threads_after = 0;
+    o.two_threads_apart = apart;
+    return o;
+}
+VitaMachine::End run_on(VitaMachine& m, Threads threads, std::uint64_t instructions) {
+    if (threads != Threads::Turned) {
+        if (threads == Threads::Always)
+            m.set_two_threads(true);
+        return m.run(instructions);
+    }
+    VitaMachine::End end = VitaMachine::End::Budget;
+    for (std::uint64_t n = 0; end == VitaMachine::End::Budget && n < instructions; n += 3001) {
+        m.set_two_threads(!m.on_two_threads() && n / 3001 % 2);
+        end = m.run(3001);
+    }
+    return end;
+}
+constexpr Threads kThreads[] = {Threads::Never, Threads::Always, Threads::Turned};
+bool two_threads_here() {
+    try {
+        VitaMachine m(for_two_threads());
+        return true;
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+}
+void two_threads_or_skip() {
+    if (!two_threads_here())
+        throw TestSkip("built with a compiler whose program cannot run two threads in the console's memory");
+}
+}  // namespace
+
+// Four cores count together: in a word, in two of them, and behind a lock whose holder tells the others.
+TEST(vita_machine_two_threads_count) {
+    two_threads_or_skip();
+    constexpr Addr word = 0x40002000, pair = 0x40002040, lock = 0x40002080;
+    constexpr std::uint32_t kTimes = 3000;
+    arm::Prog p = per_core_prologue();
+    p.li(0, word);
+    p.li(1, pair);
+    p.li(6, lock);
+    p.li(2, kTimes);
+    const std::uint32_t again = p.here();
+    p.op(arm::ldrex(4, 0));
+    p.op(arm::add_imm(4, 4, 1));
+    p.op(arm::strex(5, 4, 0));
+    p.op(arm::cmp_imm(5, 0));
+    p.bne(again);
+    const std::uint32_t both = p.here();
+    p.op(0xE1B14F9Fu);  // ldrexd r4, r5, [r1]
+    p.op(0xE2944001u);  // adds r4, r4, #1
+    p.op(0xE2A55000u);  // adc r5, r5, #0
+    p.op(0xE1A17F94u);  // strexd r7, r4, r5, [r1]
+    p.op(arm::cmp_imm(7, 0));
+    p.bne(both);
+    const std::uint32_t take = p.here();
+    p.op(arm::ldrex(4, 6));
+    p.op(arm::cmp_imm(4, 0));
+    p.beq(p.here() + 12);
+    p.op(arm::kWfe);
+    p.b(take);
+    p.op(arm::mov_imm(4, 1));
+    p.op(arm::strex(5, 4, 6));
+    p.op(arm::cmp_imm(5, 0));
+    p.bne(take);
+    p.op(arm::kDsb);
+    p.op(arm::ldr(4, 6, 0x40));
+    p.op(arm::add_imm(4, 4, 1));
+    p.op(arm::str(4, 6, 0x40));
+    p.op(arm::kDsb);
+    tell(p, 6, 0);
+    p.op(arm::subs_imm(2, 2, 1));
+    p.bne(again);
+    show_code_and_number(p, 0x50);
+    p.op(arm::kWfi);
+    std::string alone;
+    std::uint64_t alone_took = 0;
+    {
+        VitaMachine m(small());
+        load_arm(m, p);
+        put_word(m, pair, 0xFFFFFF00);
+        start_releasing_cmep(m);
+        CHECK(m.run(20'000'000) == VitaMachine::End::Asleep);
+        CHECK(throws<std::logic_error>([&] { m.set_two_threads(true); }));
+        alone = m.digest();
+        alone_took = m.scheduler.now();
+    }
+    for (const Threads threads : kThreads) {
+        for (const std::uint64_t apart : {100'000u, 8'000'000u}) {
+            VitaMachine m(for_two_threads(apart));
+            load_arm(m, p);
+            put_word(m, pair, 0xFFFFFF00);
+            start_releasing_cmep(m);
+            CHECK(run_on(m, threads, 60'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+            CHECK(word_at(m, word) == 4 * kTimes && word_at(m, lock + 0x40) == 4 * kTimes && word_at(m, lock) == 0);
+            CHECK(word_at(m, pair) == 4 * kTimes - 0x100 && word_at(m, pair + 4) == 1);
+            const std::string digest = m.digest();
+            CHECK(std::count(digest.begin(), digest.end(), '\n') == 4);
+            if (threads == Threads::Never)  // it may, and does not: the same run as without the option
+                CHECK(digest == alone && m.scheduler.now() == alone_took);
+        }
+    }
+}
+
+// Two cores hand a word to each other, asleep in between: an event that got lost would leave both asleep.
+TEST(vita_machine_two_threads_events) {
+    two_threads_or_skip();
+    constexpr Addr word = 0x40002000;
+    constexpr std::uint32_t kTimes = 4000;
+    for (const Threads threads : kThreads) {
+        for (const unsigned other : {0u, 3u}) {
+            VitaMachine m(for_two_threads());
+            arm::Prog p = per_core_prologue();
+            p.li(0, word);
+            p.li(2, kTimes);
+            p.op(arm::cmp_imm(12, 1));
+            const std::uint32_t to_first = p.here();
+            p.op(0);  // beq
+            p.op(arm::cmp_imm(12, other));
+            const std::uint32_t to_second = p.here();
+            p.op(0);  // beq
+            p.op(arm::kWfi);
+            for (const auto& [from, waits, says] : {std::tuple{to_first, 0u, 1u}, {to_second, 1u, 0u}}) {
+                p.words[from / 4] = arm::branch(arm::kEq, from, p.here());
+                const std::uint32_t again = p.here();
+                wait_for(p, 0, waits);
+                tell(p, 0, says);
+                p.op(arm::subs_imm(2, 2, 1));
+                p.bne(again);
+                show_code_and_number(p, 0x50);
+                p.op(arm::kWfi);
+            }
+            load_arm(m, p);
+            start_releasing_cmep(m);
+            CHECK(run_on(m, threads, 30'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+            CHECK(find_progress(m, "0x51") && find_progress(m, "0x5" + std::to_string(other)));
+        }
+    }
+}
+
+// Core 0 interrupts core 1 and waits until it has seen that, again and again. None is lost, and none comes twice.
+TEST(vita_machine_two_threads_interrupts) {
+    two_threads_or_skip();
+    constexpr Addr seen = 0x40002000;
+    constexpr std::uint32_t kTimes = 200;
+    for (const Threads threads : kThreads) {
+        VitaMachine m(for_two_threads());
+        arm::Prog p = with_irq_handler();
+        p.li(3, seen);
+        p.op(arm::cmp_imm(12, 0));
+        const std::uint32_t to_sleeper = p.here();
+        p.op(0);                                  // bne: core 1's part
+        for (std::uint32_t n = 1; n <= 2; n++) {  // half of them while it is at work, half while it sleeps
+            p.li(2, kTimes / 2);
+            const std::uint32_t again = p.here();
+            p.op(arm::ldr(5, 3, 0));
+            p.li(4, 0x00020005);
+            p.op(arm::str(4, 0, 0xF00));
+            const std::uint32_t look = p.here();
+            p.op(arm::ldr(4, 3, 0));
+            p.op(0xE1540005u);  // cmp r4, r5
+            p.beq(look);
+            if (n == 2)
+                compute(p, 100);
+            p.op(arm::subs_imm(2, 2, 1));
+            p.bne(again);
+        }
+        p.op(arm::kWfi);
+        p.words[to_sleeper / 4] = arm::branch(arm::kNe, to_sleeper, p.here());
+        const std::uint32_t again = p.here();
+        p.op(0xF10C0080u);  // cpsid i
+        p.op(arm::str(6, 3, 0));
+        p.op(arm::cmp_imm(6, kTimes));
+        const std::uint32_t to_end = p.here();
+        p.op(0);  // beq
+        p.op(arm::kWfi);
+        p.op(0xF1080080u);  // cpsie i
+        p.op(arm::kIsb);
+        p.b(again);
+        p.words[to_end / 4] = arm::branch(arm::kEq, to_end, p.here());
+        p.op(arm::kWfi);
+        load_arm(m, p);
+        start_releasing_cmep(m);
+        CHECK(run_on(m, threads, 10'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+        CHECK(word_at(m, seen) == kTimes && m.core(1).reg(6) == kTimes && m.core(0).reg(6) == 0);
+    }
+}
+
+// One core writes a function anew, says so to the instruction caches of all, and another one calls it.
+TEST(vita_machine_two_threads_new_code) {
+    two_threads_or_skip();
+    constexpr Addr code = 0x40003000, word = 0x40002000, wrong = 0x40002040;
+    constexpr std::uint32_t kTimes = 200;
+    for (const Threads threads : kThreads) {
+        for (const unsigned writer : {0u, 1u}) {
+            VitaMachine m(for_two_threads());
+            arm::Prog p = per_core_prologue();
+            p.li(0, word);
+            p.li(1, code);
+            p.li(3, arm::mov_imm(5, 0));  // the function's first instruction
+            p.li(6, wrong);
+            p.op(arm::mov_imm(2, 0));
+            p.op(arm::cmp_imm(12, writer));
+            const std::uint32_t to_writer = p.here();
+            p.op(0);  // beq
+            p.op(arm::cmp_imm(12, 1 - writer));
+            p.beq(p.here() + 8);
+            p.op(arm::kWfi);
+            const std::uint32_t reads = p.here();
+            wait_for(p, 0, 1);
+            p.op(arm::add_imm(2, 2, 1));
+            p.op(arm::kIsb);
+            p.op(arm::blx(1));
+            p.op(0xE1550002u);  // cmp r5, r2
+            p.op(0x15865000u);  // strne r5, [r6]
+            tell(p, 0, 0);
+            p.op(arm::cmp_imm(2, kTimes));
+            p.bne(reads);
+            show_code_and_number(p, 0x50);
+            p.op(arm::kWfi);
+            p.words[to_writer / 4] = arm::branch(arm::kEq, to_writer, p.here());
+            const std::uint32_t writes = p.here();
+            p.op(arm::add_imm(2, 2, 1));
+            p.op(arm::add_imm(3, 3, 1));
+            p.op(arm::str(3, 1, 0));
+            p.op(arm::kDsb);
+            p.op(arm::mcr15(2, 7, 1, 0));  // ICIALLUIS
+            p.op(arm::kDsb);
+            tell(p, 0, 1);
+            wait_for(p, 0, 0);
+            p.op(arm::cmp_imm(2, kTimes));
+            p.bne(writes);
+            p.op(arm::kWfi);
+            load_arm(m, p);
+            put_word(m, code + 4, arm::kBxLr);
+            start_releasing_cmep(m);
+            CHECK(run_on(m, threads, 10'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+            CHECK(word_at(m, wrong) == 0 && find_progress(m, "0x5" + std::to_string(1 - writer)));
+        }
+    }
+}
+
+TEST(vita_machine_two_threads_gdb_port) {
+    two_threads_or_skip();
+    check_gdb_port(for_two_threads());
+}
+
+// A debugger's look at all cores: nobody is in the middle of a turn. And it can have one thread for as long as it
+// likes.
+TEST(vita_machine_two_threads_stand_still) {
+    two_threads_or_skip();
+    VitaMachine m(for_two_threads());
+    arm::Prog p = per_core_prologue();
+    const std::uint32_t loop = p.here();
+    p.op(arm::add_imm(0, 0, 1));
+    p.op(0xE1A01000u);  // mov r1, r0
+    p.b(loop);
+    load_arm(m, p);
+    start_releasing_cmep(m);
+    unsigned looked = 0, two = 0;
+    std::uint32_t last = 0;
+    std::function<void()> look = [&] {
+        m.stand_still();
+        two += m.on_two_threads();
+        const std::uint32_t n = m.core(1).reg(0);
+        CHECK(n - m.core(1).reg(1) <= 1 && n >= last);
+        last = n;
+        if (++looked == 100)
+            m.keep_one_thread(true);
+        if (looked == 200)
+            m.keep_one_thread(false);
+        m.scheduler.schedule(3'000'000, look);
+    };
+    m.scheduler.schedule(3'000'000, look);
+    m.set_two_threads(true);
+    CHECK(m.run(20'000'000) == VitaMachine::End::Budget && !m.on_two_threads());
+    CHECK(looked > 300 && two > looked - 110 && two <= looked - 100 && last > 1000);
+
+    // The caches are for one thread, whoever wants two.
+    looked = two = 0;
+    m.time_arm_caches();
+    CHECK(m.run(5'000'000) == VitaMachine::End::Budget && looked > 300 && two == 0);
+}
+
 // The turns after an event are short, and end at a branch like any others: a loop of 11
 // instructions is not cut into eights.
 TEST(vita_machine_close_turns) {
@@ -5210,6 +5504,16 @@ void run_command_tests(bool exit_status_only) {
         CHECK(one.status == 0 && big.status == 0 && one.count("arm0: progress: ") == 3 &&
               big.count("arm0: progress: ") == 3);
         CHECK(throws<std::invalid_argument>([&] { run(a, [](RunRequest& q) { q.arm_slice = 0; }); }));
+        if (two_threads_here()) {
+            const Ran two = run(a, [](RunRequest& q) {
+                q.machine.two_threads = true;
+                q.machine.two_threads_after = 0;
+                q.two_threads_from = 0;
+            });
+            CHECK(two.status == 0 && two.count("arm0: progress: ") == 3);
+        }
+        CHECK(throws<std::invalid_argument>(
+            [&] { run(a, [](RunRequest& q) { q.machine.two_threads = q.arm_caches = true; }); }));
     }
     CHECK(parse_trace_channels("").empty() && parse_trace_channels("event,,mmio").size() == 2);
     CHECK(parse_trace_channels("arm") == std::vector<Channel>{Channel::Arm});

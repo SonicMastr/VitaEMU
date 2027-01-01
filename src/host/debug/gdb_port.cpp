@@ -75,6 +75,7 @@ void GdbPort::attached(VitaMachine& machine) {
         machine.core(n).on_fault = [this, n](const ArmCore::Fault& f) { crashed(n, f); };
     }
     machine.on_pause = [this] { hold(); };
+    machine.keep_one_thread(pc_.has_value());
     if (pc_)
         place_stops();
     arm();
@@ -114,6 +115,7 @@ void GdbPort::arm() {
 void GdbPort::look() {
     if (!machine_->arm_released())
         return;
+    machine_->stand_still();
     for (unsigned n = 0; n < 4; n++) {
         const ArmCore& c = machine_->core(n);
         if (c.secure())
@@ -258,6 +260,8 @@ void GdbPort::hang_up(const std::string& why) {
     pc_.reset();
     out_.clear();
     leave();
+    if (machine_)
+        machine_->keep_one_thread(false);
     say_("gdb: " + why);
 }
 
@@ -266,6 +270,7 @@ bool GdbPort::serve() {
         pc_ = listener_.accept();
         if (!pc_)
             return false;
+        machine_->keep_one_thread(true);
         server_.begin();
         choose();
         say_("gdb: somebody is there; the console is held" + (process_ ? ", in " + title(process_) : std::string()));
@@ -650,6 +655,7 @@ std::string GdbPort::crash_text(std::uint32_t thread, const GdbRegisters& at, co
 // give the same.
 void GdbPort::sample() {
     sampler_ = machine_->scheduler.schedule(*each_, [this] {
+        machine_->stand_still();
         sampled_++;
         for (unsigned n = 0; n < 4; n++) {
             const ArmCore& c = machine_->core(n);

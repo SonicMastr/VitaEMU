@@ -1,0 +1,105 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+index 2d05a98..e4f008f 100644
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -283,6 +283,7 @@ struct uc_struct {
+     reg_reset_t reg_reset;
+     /* VitaEMU system mode: guest exceptions go to the guest's vectors. */
+     bool vita_system;
++    bool vita_parallel; /* uc_vita_set_parallel() */
+     void (*vita_enter_system)(struct uc_struct *uc, int core);
+     void (*vita_set_line)(struct uc_struct *uc, int line, int level);
+     uc_err (*vita_sysreg_read)(struct uc_struct *uc, int cp, int opc1, int crn,
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index a18f773..b9c087f 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1223,6 +1223,13 @@ typedef struct uc_vita_progress_t {
+ UNICORN_EXPORT
+ uc_err uc_vita_progress(uc_engine *uc, uc_vita_progress_t *now);
+ 
++/*
++ VitaEMU: from now on another instance may run in the same memory at the same time, on another thread: exclusive
++ stores are atomic then, and the guest's barriers are barriers of the host's. Before the first run.
++*/
++UNICORN_EXPORT
++uc_err uc_vita_set_parallel(uc_engine *uc);
++
+ /*
+  VitaEMU: for a device access, or an unmodelled register: give up the instruction
+  in progress. The run ends with the program counter on it. What it already did is
+diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
+index a333282..f119667 100644
+--- a/qemu/include/exec/exec-all.h
++++ b/qemu/include/exec/exec-all.h
+@@ -384,7 +384,7 @@ static inline uint32_t tb_cflags(const TranslationBlock *tb)
+ static inline uint32_t curr_cflags(struct uc_struct *uc)
+ {
+     /* VitaEMU: in system mode the instructions of a block are counted at its start */
+-    return uc->vita_system ? CF_USE_ICOUNT : 0;
++    return uc->vita_system ? CF_USE_ICOUNT | (uc->vita_parallel ? CF_PARALLEL : 0) : 0;
+ }
+ 
+ /* VitaEMU: instructions that reach a device are the only ones of their block */
+diff --git a/qemu/include/qemu/osdep.h b/qemu/include/qemu/osdep.h
+index 57f9221..8c57d99 100644
+--- a/qemu/include/qemu/osdep.h
++++ b/qemu/include/qemu/osdep.h
+@@ -28,6 +28,10 @@
+ #define QEMU_OSDEP_H
+ 
+ #include "config-host.h"
++/* VitaEMU: configure asks for a library call that nothing here makes; a 64-bit host does it by itself */
++#if defined(__GNUC__) && (defined(__aarch64__) || defined(__x86_64__)) && !defined(CONFIG_ATOMIC64)
++#define CONFIG_ATOMIC64 1
++#endif
+ #ifdef NEED_CPU_H
+ #include "config-target.h"
+ #else
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index 2b06416..5f3c86f 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -9017,7 +9017,7 @@ static bool trans_YIELD(DisasContext *s, arg_YIELD *a)
+      * MTTCG we don't generate jumps to the helper as it won't affect the
+      * scheduling of other vCPUs.
+      */
+-    if (!(tb_cflags(s->base.tb) & CF_PARALLEL)) {
++    if (s->uc->vita_system || !(tb_cflags(s->base.tb) & CF_PARALLEL)) {
+         gen_set_pc_im(s, s->base.pc_next);
+         s->base.is_jmp = DISAS_YIELD;
+     }
+@@ -9033,7 +9033,7 @@ static bool trans_WFE(DisasContext *s, arg_WFE *a)
+      * which are *one* of many ways to wake the CPU from WFE, are not
+      * implemented so we can't sleep like WFI does.
+      */
+-    if (!(tb_cflags(s->base.tb) & CF_PARALLEL)) {
++    if (s->uc->vita_system || !(tb_cflags(s->base.tb) & CF_PARALLEL)) {
+         gen_set_pc_im(s, s->base.pc_next);
+         s->base.is_jmp = DISAS_WFE;
+     }
+diff --git a/uc.c b/uc.c
+index 17a8ae0..d266b94 100644
+--- a/uc.c
++++ b/uc.c
+@@ -3249,6 +3249,20 @@ uc_err uc_vita_progress(uc_engine *uc, uc_vita_progress_t *now)
+     return UC_ERR_OK;
+ }
+ 
++UNICORN_EXPORT
++uc_err uc_vita_set_parallel(uc_engine *uc)
++{
++#if defined(__GNUC__) && (defined(__aarch64__) || defined(__x86_64__))
++    if (!uc->vita_system) {
++        return UC_ERR_ARG;
++    }
++    uc->vita_parallel = true;
++    return UC_ERR_OK;
++#else
++    return UC_ERR_ARCH; /* no atomic access of 64 bits: qemu/osdep.h */
++#endif
++}
++
+ UNICORN_EXPORT
+ uc_err uc_vita_abandon(uc_engine *uc)
+ {

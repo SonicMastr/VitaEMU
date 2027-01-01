@@ -129,6 +129,7 @@ struct Window::State {
     std::atomic<bool> closed = false;
     bool has_monitor = false;
     std::atomic<bool> monitor = false;  // its picture is shown
+    std::atomic<bool> threads_turned = false;
     std::mutex lock;                    // for what is below
     vitaemu::Controls controls;
     unsigned width = 960, height = 544;
@@ -207,6 +208,8 @@ struct Window::State {
             controls.usb_cable = !controls.usb_cable;
         if (code == 'N' && down && !again)
             controls.network_adapter = !controls.network_adapter;
+        if (code == 'Y' && down && !again)
+            threads_turned = !threads_turned;
         if (code == 'O' && down && !again)
             controls.jack = controls.jack == vitaemu::Jack::empty ? vitaemu::Jack::headphones : vitaemu::Jack::empty;
         if (code == VK_CONTROL)  // a second finger comes or goes where the first one is
@@ -760,6 +763,7 @@ bool Window::wants_more() const {
            Clock::now() - state_->shown >= std::chrono::milliseconds(8);
 }
 bool Window::monitor() const { return state_->monitor; }
+bool Window::threads_turned() const { return state_->threads_turned; }
 bool Window::closed() const { return state_->closed; }
 
 #else
@@ -775,6 +779,7 @@ void Window::tell_time(vitaemu::Picoseconds /*machine*/) {}
 vitaemu::Controls Window::controls() const { return {}; }
 bool Window::wants_more() const { return false; }
 bool Window::monitor() const { return false; }
+bool Window::threads_turned() const { return false; }
 bool Window::closed() const { return false; }
 
 #endif

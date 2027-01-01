@@ -322,6 +322,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         throw std::invalid_argument("the memory card has nothing on it: it needs a memory stick's file");
     // Made to do as a PS TV does, the kit does not hear its own buttons. Without another PC on its cable
     // there is one that has a controller, and what is held here is held on that.
+    if (request.machine.two_threads && (request.arm_caches || request.arm_watch || request.arm_fresh))
+        throw std::invalid_argument("--two-threads does not go with --arm-caches, --arm-watch or --arm-fresh");
     std::shared_ptr<CpNetwork> kit = request.kit;
     if (console.plays_ps_tv()) {
         if (!kit)
@@ -490,6 +492,7 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             request.show(black(960, 544));
     };
     bool time_is_up = false;
+    bool two_threads = false;  // as it was said last
     // The communication processor goes on while the console is off. It says the time when the
     // console first gets its power; a restart finds what it said then (docs/STANDINS.md).
     CpClock cp_clock = request.machine.cp_clock;
@@ -642,8 +645,22 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         };
         if (leaving)
             on->scheduler.schedule(*leaving + kGoingToSleep - std::min(before, *leaving + kGoingToSleep), give_up);
+        const auto look_at_threads = [&] {
+            if (!options.two_threads)
+                return;
+            if (const bool now = on->on_two_threads(); std::exchange(two_threads, now) != now)
+                say(now ? "two threads: core 1 has one of its own, and this run is like no other one from here on"
+                        : "two threads: one again");
+            on->set_two_threads((request.two_threads_from && time() >= *request.two_threads_from) !=
+                                (request.two_threads_turned && request.two_threads_turned()));
+        };
+        if (options.two_threads && request.two_threads_from) {
+            on->scheduler.schedule(*request.two_threads_from - std::min(before, *request.two_threads_from),
+                                   look_at_threads);
+        }
         // What the user does is looked at with each picture.
-        const auto look = [&, give_up] {
+        const auto look = [&, give_up, look_at_threads] {
+            look_at_threads();
             if (request.pace && !leaving)
                 request.pace(time());
             if (time() > kLongestPiece)

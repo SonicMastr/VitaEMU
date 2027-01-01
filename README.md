@@ -244,7 +244,7 @@ into the console's directory, and `vitaemu run` runs it.
 ```
 vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--keys <dir>] [--trace <channels>] [--max-instructions <n>]
-            [--until <code>] [--arm-slice <n>] [--arm-fresh]
+            [--until <code>] [--arm-slice <n>] [--two-threads <second>|key] [--arm-fresh]
             [--syscon firmware|model] [--window] [--picture <file>] [--sound <file>]
             [--microphone <file>]
             [--seconds <n>] [--input <file>] [--keep-writes [--resume <file>]] [--measure] [--cp-time <seconds>]
@@ -282,6 +282,11 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
   processor is awake (default 256). Beside the security processor a lone core always
   runs 256 at a time, and cores that are awake together 64 each in turn, or 8 just after an event.
   A turn then goes on to the code's next branch, after an event for 8 more at most. The result of a run must not depend on this option.
+- `--two-threads <second>` gives core 1, which a game's main thread is on, a thread of the PC's of its own from that second of the console's
+  clock on, for a game that keeps the PC busy. With `--window`, `Y` goes over to two threads and back at any time, and `--two-threads key`
+  leaves it all to that key. **No two such runs are the same**: use it to play and to try things out, not to measure or to compare. While GDB
+  is there (`--gdb`) it is one thread again. Not from the first second: the firmware starts on one thread, whatever is asked for. It does not
+  go with `--arm-caches`, `--arm-watch` and `--arm-fresh`, and not on Windows ([STANDINS.md](docs/STANDINS.md), 422).
 - `--arm-fresh` makes the cores forget translated code and address translations before
   every turn. It is a check, and slow: a run that goes differently with it depends on
   something the guest did not invalidate.
@@ -334,6 +339,7 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
   `W` `A` `S` `D` and `I` `J` `K` `L` the sticks. The mouse is a finger on the front,
   or on the pad on the back with Shift. With Ctrl there is a second finger on the opposite side of the middle: drag to zoom in
   the Browser and in Photos.
+  With `--two-threads`, `Y` goes over to two threads and back.
   Hold `P`, `H` and `E` from the start for Safe Mode. `U` plugs the USB cable in and out, `O` headphones: the sound then goes
   to them, at their own volume.
   How the console is held: drag with the right button to tilt it (right lowers the right edge,

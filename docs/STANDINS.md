@@ -357,6 +357,7 @@ this page, it is a bug.
 | 418 | A stencil beside a depth of 24 bits lies in the upper eight bits of the depth's word if bit 0 of its address is clear. If it is set, the stencil has its own plane, and those eight bits are written as zeros | Only scenes with the bit set were seen, and of those only the plane is known, from a program that passes on a console | `src/hw/gpu/surface.cpp`; `gpu_picture_stencil_apart` | Such scenes on a console, and the depth's words in memory |
 | 419 | A texture with more smaller copies than it has sizes ends with that of a single pixel | What a program says that has 14 for every such texture, and runs on a Vita; what is read further down was not measured | `src/hw/gpu/texture.cpp`; `gpu_texture_copies` | A program on a dev kit with such a texture and something else behind it |
 | 420 | The tasks of the GPU's microkernel on one pipe run one after another, however long one takes | How many the chip lets run at a time (`0xA74` may say it). The microkernel changes what its tasks share without a lock, and with two at a time it started one picture twice. On a dev kit its tasks were held up by pixels on the first pipe of the first core and on no other, so that is where they run; how many at a time cannot be seen from outside | `EventCore::its_turn` in `src/hw/gpu/event_core.cpp`; `gpu_events_one_after_another` | A program on a dev kit whose two tasks tell when they begin and end |
+| 422 | Only with `--two-threads`: core 1 runs on a thread of the PC's of its own, 8 us of the console's time in a turn, and the other processors on the first one; neither side goes further ahead of the other than that, give or take a turn. Interrupts and events for the other side arrive between its turns, and a core that drops the others' translations waits until they are out of translated code. In the first 10 s after the ARM cores have started it stays one thread, for the firmware's barriers (61) | Cores that see each other's writes and interrupts at once | `VitaMachine::TwoThreads` (`src/machine/two_threads.cpp`), `MachineOptions::two_threads`, `two_threads_apart`, `two_threads_after` | Nothing removes it, and no two such runs are the same: no figure and no comparison may come from one. Without the option nothing changes. `vita_machine_two_threads_*` |
 
 ## What the open ones wait for
 
@@ -393,11 +394,11 @@ driver does not take (279). Each stops the run or says so if something does ask.
 chip, a game card or a card's certificate.
 79, 115, 194, 257, 386, 406.
 
-**Chosen, or of the PC's side, or nothing correct software can notice** (54). These stay unless a
+**Chosen, or of the PC's side, or nothing correct software can notice** (55). These stay unless a
 reason turns up.
 2, 12, 14, 15, 17, 37, 52, 61-63, 66, 67, 86, 109, 143, 155, 156, 159, 172, 177, 180, 184-186, 191, 193,
 197, 198, 205, 215, 217, 224-226, 237, 239, 264, 267, 270, 271, 322, 332-334, 360, 375, 376,
-382-384, 408, 412, 414, 415.
+382-384, 408, 412, 414, 415, 422.
 
 ## Proven against Sony's files
 
