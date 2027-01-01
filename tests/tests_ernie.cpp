@@ -1995,6 +1995,18 @@ TEST(ernie_real_commands) {
         CHECK(soc.rig.board.card_power() == on);
     }
     CHECK(supply == (std::vector<bool>{true, false}));
+    // The chip for Wi-Fi and Bluetooth: its supply, and then out of reset
+    std::vector<bool> radio;
+    soc.rig.board.on_wifi_power([&](bool on) { radio.push_back(on); });
+    for (const bool on : {true, false}) {
+        soc.good(0x088A, Bytes{static_cast<std::uint8_t>(on)});
+        must_run(soc.rig, soc.rig.board.now() + 20 * kMs);
+        CHECK(!soc.rig.board.wifi_power());
+        soc.good(0x088F, Bytes{static_cast<std::uint8_t>(on), 16});
+        must_run(soc.rig, soc.rig.board.now() + 20 * kMs);
+        CHECK(soc.rig.board.wifi_power() == on);
+    }
+    CHECK(radio == (std::vector<bool>{true, false}));
     std::printf("longest frame %.0f us, %.1f ms\n", static_cast<double>(soc.longest) / 1e6, in_ms(soc.rig.board.now()));
     CHECK(soc.longest < 5 * kMs);
 }

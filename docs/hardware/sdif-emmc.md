@@ -21,7 +21,7 @@ another width, stops the run.
 | `0x04`, `0x06` | 16 | block size (low 12 bits used), block count |
 | `0x08` | 32 | argument |
 | `0x0C` | 16 | transfer mode: bit 0 DMA, bit 1 block count used, bit 4 read |
-| `0x0E` | 16 | command: index in bits 13:8, response type in 1:0, bit 5 data follows. Writing it runs the command at once; the data take their time (below) |
+| `0x0E` | 16 | command: index in bits 13:8, response type in 1:0, bit 5 data follows. Writing it runs the command at once; the data take their time (below). It reads as what was written last |
 | `0x10`-`0x1C` | 32 | response. A long response sits eight bits down, without its checksum byte |
 | `0x20` | 8/16/32 | PIO data; reading with nothing waiting, or writing what nobody asked for, is a fault. Never shown in traces (`<masked>`): it carries sector contents |
 | `0x24` | 32 | present state: bit 17 stable, bits 16 and 18 card present, bit 11 PIO data waiting, bit 10 PIO data wanted. While data are on their way bits 1 and 2, and 9 (from the card) or 8 (to it) |
@@ -31,6 +31,8 @@ another width, stops the run.
 | `0x30`, `0x32` | 16 | normal and error status; writing a one clears a bit. `0x30` bit 15 reads as "any error" |
 | `0x34`-`0x3A` | 16 | status and signal enables. A status bit appears only if the first allows it, and raises the interrupt (220, 221 and 222 for the three controllers) if the second does too |
 | `0x58` | 32 | ADMA2 table address |
+| `0xFC` | 16 | bit 0: this controller interrupts |
+| `0x00`, `0x40`, `0x48` | 32 | read 0, as do `0x3C`, `0x50`, `0x52`, `0x80` (16) and `0x2A`, `0x2B`, `0x54` (8). A kit's driver prints all of these when nobody answers a command, and uses none ([430](../STANDINS.md)) |
 
 Status raised by a command: bit 0 always; bit 1 as well for a response with busy and
 for a finished DMA read; bit 5 when a PIO block waits, then bit 1 once the last byte

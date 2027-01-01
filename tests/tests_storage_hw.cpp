@@ -795,6 +795,27 @@ TEST(sdif_adma_bad_table) {
     }
 }
 
+// A development kit's driver prints all it can read when nobody answers a command.
+TEST(sdif_registers_a_driver_prints) {
+    HostRig rig;
+    rig.w(0x34, 2, 0xFFFF);
+    rig.w(0x36, 2, 0xFFFF);
+    rig.w(0x3A, 2, 0xFFFF);
+    rig.w(0x0C, 2, 0x10);
+    CHECK(rig.r(0x0E, 2) == 0 && rig.r(0xFC, 2) == 0);
+    rig.w(0x0E, 2, 8 << 8 | 0x1A);  // CMD8 with these checks is nothing this card answers
+    CHECK(rig.r(0x0C, 2) == 0x10 && rig.r(0x0E, 2) == (8 << 8 | 0x1A));
+    CHECK(rig.r(0x32, 2) == 1 && rig.r(0xFC, 2) == 1);  // the time is over, and it interrupts
+    for (const Addr at : {0x2A, 0x2B, 0x54})
+        CHECK(rig.r(at, 1) == 0);
+    for (const Addr at : {0x3C, 0x50, 0x52, 0x80})
+        CHECK(rig.r(at, 2) == 0);
+    for (const Addr at : {0x00, 0x40, 0x48})
+        CHECK(rig.r(at, 4) == 0);
+    rig.w(0x2F, 1, 1);
+    CHECK(rig.r(0x0E, 2) == 0 && rig.r(0xFC, 2) == 0);
+}
+
 TEST(sdif_unknown_register_stops) {
     const auto faults = [](Addr offset, unsigned size, bool write) {
         HostRig rig;
@@ -803,8 +824,8 @@ TEST(sdif_unknown_register_stops) {
         CHECK(!ok);
     };
     faults(0x00, 4, true);   // the SDMA address
-    faults(0x3C, 2, false);  // auto command error status
-    faults(0x40, 4, false);  // capabilities
+    faults(0x3C, 2, true);   // auto command error status
+    faults(0x40, 2, false);  // capabilities in halves
     faults(0xFE, 2, false);  // version
     faults(0x24, 2, false);  // present state in halves
     faults(0x30, 4, false);  // both status words at once

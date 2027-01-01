@@ -107,7 +107,7 @@ void Sdif::give_up_data() {
 }
 
 void Sdif::reset() {
-    block_size_ = block_count_ = transfer_mode_ = 0;
+    block_size_ = block_count_ = transfer_mode_ = last_command_ = 0;
     argument_ = adma_address_ = 0;
     response_.fill(0);
     host_control_ = power_ = timeout_ = 0;
@@ -150,6 +150,7 @@ std::uint32_t Sdif::read(Addr offset, unsigned size) {
     case 0x06: need(2); return block_count_;
     case 0x08: need(4); return argument_;
     case 0x0C: need(2); return transfer_mode_;
+    case 0x0E: need(2); return last_command_;
     case 0x10:
     case 0x14:
     case 0x18:
@@ -204,6 +205,19 @@ std::uint32_t Sdif::read(Addr offset, unsigned size) {
     case 0x38:
     case 0x3A: need(2); return enables_[(offset - 0x34) / 2];
     case 0x58: need(4); return adma_address_;
+    // From here on: what a development kit's driver prints as well when nobody answers a command. None of it is used,
+    // or ever set, and no error of these kinds is raised.
+    case 0x2A:
+    case 0x2B:
+    case 0x54: need(1); return 0;
+    case 0x3C:
+    case 0x50:
+    case 0x52:
+    case 0x80: need(2); return 0;
+    case 0x00:
+    case 0x40:
+    case 0x48: need(4); return 0;  // what the controller is capable of is not known: STANDINS.md, 430
+    case 0xFC: need(2); return level_;
     default: throw UnmappedOffset(name(), offset);
     }
 }
@@ -237,7 +251,8 @@ void Sdif::access(Addr offset, unsigned size, std::uint32_t value) {
         break;
     case 0x0E:
         need(2);
-        run_command(static_cast<std::uint16_t>(value));
+        last_command_ = static_cast<std::uint16_t>(value);
+        run_command(last_command_);
         break;
     case 0x20: {
         if (outgoing_.size() + size > outgoing_wanted_)

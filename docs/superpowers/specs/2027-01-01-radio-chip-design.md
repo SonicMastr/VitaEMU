@@ -54,7 +54,7 @@ Processor, memories, ROM from a file, loader, card, interrupt controller, timers
 own, made for the tests. It is complete in itself: a program of ours can be loaded by the kernel's protocol, run, take a packet from the
 kernel's side and answer it.
 
-Done on 2027-01-01. With an empty file as the ROM, 3.65's kernel sends its 390 blocks, all with the right checksum, and the program starts
+Done on 2027-01-01. With an empty file as the ROM, 3.74's kernel sends its 390 blocks, all with the right checksum, and the program starts
 and stops at its first register (`0x8000200C`).
 
 ### Stage 2: its program starts

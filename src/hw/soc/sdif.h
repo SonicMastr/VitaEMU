@@ -60,7 +60,7 @@ private:
     SdifCard* card_ = nullptr;
     bool card_asks_ = false;
 
-    std::uint16_t block_size_ = 0, block_count_ = 0, transfer_mode_ = 0;
+    std::uint16_t block_size_ = 0, block_count_ = 0, transfer_mode_ = 0, last_command_ = 0;
     std::uint32_t argument_ = 0, adma_address_ = 0;
     std::array<std::uint32_t, 4> response_{};
     std::uint8_t host_control_ = 0, power_ = 0, timeout_ = 0;

@@ -138,7 +138,8 @@ struct ErnieBoard::Parts {
     BatteryChip battery_chip;
     BatteryChipPart charger_part{battery_chip, 0xA0}, gauge_part{battery_chip, 0};  // of a handheld's board
     Thermometer thermometer;                                                        // of a PS TV's
-    const bool television = rd32(config.flash, 0xF00) == kTelevisionSysconBoard;
+    const std::uint32_t board = rd32(config.flash, 0xF00);
+    const bool television = board == kTelevisionSysconBoard;
     std::optional<BatteryCell> cell;  // none: the battery stays as it was set
     std::uint64_t next_second = 0;
     Picoseconds began = 0;                              // the processor's run
@@ -205,7 +206,7 @@ struct ErnieBoard::Parts {
         i2c.attach(0xD0, power_controller);
         if (television) {
             i2c.attach(0x98, thermometer);
-        } else if (rd32(config.flash, 0xF00) == kRetailSysconBoard) {
+        } else if (board == kRetailSysconBoard) {
             i2c.attach(0xA8, charger_part);
             i2c.attach(0xAA, gauge_part);
         } else {
@@ -329,6 +330,11 @@ struct ErnieBoard::Parts {
     // Asked for the SoC's reset with every step, so not by the registers' addresses.
     const std::uint16_t *ports[kPorts] = {}, *modes[kPorts] = {};
     bool drives_high(unsigned port, unsigned bit) const { return *ports[port] & ~*modes[port] & 1u << bit; }
+    bool drives_low(unsigned port, unsigned bit) const { return ~*ports[port] & ~*modes[port] & 1u << bit; }
+    // With the chip on, a development kit's board has P14.0 low.
+    bool wifi_runs() const {
+        return (board == kSysconBoard ? drives_low(14, 0) : drives_high(14, 0)) && drives_high(13, 1);
+    }
 
     void add_ports() {
         const auto changed = [this](std::uint16_t, std::uint16_t) { outputs_changed(); };
@@ -362,7 +368,7 @@ struct ErnieBoard::Parts {
 
     void outputs_changed() {
         motion_changed();
-        if (std::exchange(wifi_power, drives_high(14, 0) && drives_high(13, 1)) != wifi_power && on_wifi_power)
+        if (std::exchange(wifi_power, wifi_runs()) != wifi_power && on_wifi_power)
             on_wifi_power(wifi_power);
         for (unsigned n = 0; n < 2; n++)  // P0.1 the front one, P0.0 the back one, low
             touch[n].select(!(registers.value(kMode) & 2u >> n) && !(registers.value(kPort) & 2u >> n));
@@ -655,6 +661,7 @@ bool ErnieBoard::sleeping() const { return parts_->cpu.sleeping(); }
 bool ErnieBoard::memory_kept() const { return parts_->memory_kept; }
 
 bool ErnieBoard::drives_high(unsigned port, unsigned bit) const { return parts_->drives_high(port, bit); }
+bool ErnieBoard::wifi_power() const { return parts_->wifi_runs(); }
 void ErnieBoard::on_byte(std::function<std::uint8_t(std::uint8_t)> other_end) {
     parts_->host.on_byte = std::move(other_end);
 }

@@ -78,5 +78,5 @@ addresses are those of the last piece. When it is through, the length is 0.
 
 ## What was seen
 
-With 3.65's kernel on a console from a shop: it finds the chip, sends the 390 parts, each of which has the right checksum, and the program starts. It stops at
+With 3.74's kernel on a console from a shop: it finds the chip, sends the 390 parts, each of which has the right checksum, and the program starts. It stops at
 its first register, the one at `0x8000200C` of the block for clocks and power. That was with an empty file in the ROM's place, which is enough to get there.
