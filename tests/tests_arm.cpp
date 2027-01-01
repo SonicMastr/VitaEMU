@@ -2164,6 +2164,227 @@ TEST(arm_address_spaces_kept) {
     CHECK(rig.core.reg(3) == 0xBBBB && rig.core.reg(10) == 2);
 }
 
+// Three spaces entered in changing order: each time the one the registers name, not the one that came after this one
+// before, and nothing of what an invalidation of everything has reached.
+TEST(arm_address_spaces_in_any_order) {
+    Rig rig;
+    for (std::uint32_t n = 0; n < 3; n++) {
+        rig.load(0x4000 + 0x80 * n,
+                 {0x00000402, 0xC021 + 0x400 * n});               // 0x000xxxxx: itself; 0x001xxxxx: pages, domain 1
+        rig.load(0xC000 + 0x400 * n, {0x0000D812 + 0x1000 * n});  // not global
+        rig.load(0xD000 + 0x1000 * n, {0xA0 + n});
+    }
+    std::vector<std::uint32_t> p;
+    const auto op = [&](std::uint32_t word) { p.push_back(word); };
+    const auto read = [&](std::uint32_t space, unsigned to) {
+        op(movw(0, 0x4000 + 0x80 * space));
+        op(mcr(15, 0, 0, 2, 0, 0));  // TTBR0
+        op(movw(0, space + 1));
+        op(mcr(15, 0, 0, 13, 0, 1));  // CONTEXTIDR
+        op(ldr(to, 1, 0));
+    };
+    op(mov_imm(0, 7));
+    op(mcr(15, 0, 0, 2, 0, 2));  // TTBCR.N: TTBR0 is for the first 32 MB
+    op(mov_imm(0, 5));
+    op(mcr(15, 0, 0, 3, 0, 0));  // DACR
+    op(movw(0, 0x4000));
+    op(mcr(15, 0, 0, 2, 0, 0));
+    op(mrc(15, 0, 0, 1, 0, 0));
+    op(orr_imm(0, 0, 1));      // M
+    op(orr_imm(0, 0, 0x202));  // AFE
+    op(mcr(15, 0, 0, 1, 0, 0));
+    op(movw(1, 0));
+    op(movt(1, 0x0010));  // r1 = 0x00100000
+    unsigned to = 2;
+    for (const std::uint32_t space : {0u, 1u, 0u, 2u, 0u, 1u, 2u, 0u})
+        read(space, to++);
+    op(movw(0, 0xC400));
+    op(movw(10, 0xF812));
+    op(str(10, 0, 0));           // the second space's page is now the third's
+    op(mcr(15, 0, 0, 8, 7, 0));  // TLBIALL
+    read(1, 10);
+    const auto end = static_cast<std::uint32_t>(0x100 + 4 * p.size());
+    op(b(end, end));
+    rig.load(0, {b(0, 0x100)});
+    for (std::size_t i = 0; i < p.size(); i++)
+        rig.load(static_cast<std::uint32_t>(0x100 + 4 * i), {p[i]});
+    CHECK(rig.core.run(200).reason == StopReason::Budget && !rig.diag.stopped() && rig.core.pc() == end);
+    const std::uint32_t expected[] = {0xA0, 0xA1, 0xA0, 0xA2, 0xA0, 0xA1, 0xA2, 0xA0, 0xA2};
+    for (unsigned i = 0; i < std::size(expected); i++)
+        CHECK(rig.core.reg(2 + i) == expected[i]);
+}
+
+// A shift by a register, with flags: the result and the carry for every amount that is a case of its own; the carry
+// stays with none, and only the register's low byte counts. And RBIT.
+TEST(arm_shifts_by_register) {
+    const std::uint32_t values[] = {0x80000001, 0x7FFFFFFE, 0xA5C30F96, 0, 0xFFFFFFFF};
+    const std::uint32_t amounts[] = {0, 1, 7, 31, 32, 33, 62, 63, 64, 65, 128, 255, 256, 0xFFFFFF00, 0xABCDEF20};
+    Rig rig;
+    rig.load(0, {
+                    0xE128F003,  // 00: msr cpsr_f, r3
+                    0xE1B04211,
+                    0xE10F5000,
+                    0xE128F003,  // 04: lsls r4, r1, r2; mrs r5, cpsr; again
+                    0xE1B06231,
+                    0xE10F7000,
+                    0xE128F003,  // 10: lsrs r6, r1, r2
+                    0xE1B08251,
+                    0xE10F9000,
+                    0xE128F003,  // 1C: asrs r8, r1, r2
+                    0xE1B0A271,
+                    0xE10FB000,
+                    0xE6FFCF31,
+                    b(0x34, 0),  // 28: rors r10, r1, r2; rbit r12, r1
+                });
+    for (const std::uint32_t x : values) {
+        for (const std::uint32_t amount : amounts) {
+            for (const std::uint32_t before : {0u, 0x20000000u, 0x30000000u}) {
+                rig.core.set_reg(1, x);
+                rig.core.set_reg(2, amount);
+                rig.core.set_reg(3, before);
+                CHECK(rig.core.run(14).cycles == 14 && rig.core.pc() == 0 && !rig.diag.stopped());
+                const unsigned n = amount & 0xFF;
+                std::uint32_t reversed = 0;
+                for (unsigned i = 0; i < 32; i++)
+                    reversed |= (x >> i & 1) << (31 - i);
+                CHECK(rig.core.reg(12) == reversed);
+                for (unsigned kind = 0; kind < 4; kind++) {
+                    // One place at a time, as the manual says it.
+                    std::uint32_t result = x, carry = before >> 29 & 1;
+                    for (unsigned i = 0; i < n; i++) {
+                        carry = kind == 0 ? result >> 31 : result & 1;
+                        result = kind == 0 ? result << 1 : result >> 1;
+                        if (kind == 2)
+                            result |= (x >> 31) << 31;
+                        if (kind == 3)
+                            result |= carry << 31;
+                    }
+                    const std::uint32_t flags =
+                        (result & 0x80000000) | (result ? 0 : 0x40000000) | carry << 29 | (before & 0x10000000);
+                    CHECK(rig.core.reg(4 + 2 * kind) == result && (rig.core.reg(5 + 2 * kind) & 0xF0000000) == flags);
+                }
+            }
+        }
+    }
+}
+
+// Data and code in one page, written to again and again: what is written beside the code leaves it alone, and a write
+// into code that came later, or that has changed before, is seen.
+TEST(arm_writes_beside_code) {
+    Rig rig;
+    const std::uint32_t routine[] = {0x1100, 0x1200, 0x1300};
+    for (const std::uint32_t at : routine)
+        rig.load(at, {mov_imm(9, 1), bx(14)});
+    std::vector<std::uint32_t> p;
+    const auto op = [&](std::uint32_t word) { p.push_back(word); };
+    unsigned sum = 0, calls = 0;
+    std::uint32_t now[] = {1, 1, 1};
+    const auto beside = [&](unsigned times) {
+        op(movw(1, 0x1800));
+        for (unsigned i = 0; i < times; i++)
+            op(str(1, 1, 0));
+    };
+    const auto call = [&](unsigned n) {
+        op(movw(7, routine[n]));
+        op(0xE12FFF37);  // blx r7
+        op(0xE089908A);  // add r9, r9, r10, lsl #1
+        op(0xE1A0A009);  // mov r10, r9
+        sum = now[n] + 2 * sum;
+        calls++;
+    };
+    const auto change = [&](unsigned n, std::uint32_t value) {
+        op(movw(7, routine[n]));
+        op(movw(8, 0x9000 + value));
+        op(movt(8, 0xE3A0));  // mov r9, #value
+        op(str(8, 7, 0));
+        now[n] = value;
+    };
+    op(mov_imm(10, 0));
+    call(0);
+    beside(12);
+    call(1);  // code that comes when the writes are known
+    beside(2);
+    change(1, 2);
+    call(1);
+    call(0);
+    change(0, 3);
+    beside(1);
+    call(2);
+    call(0);
+    change(0, 0);
+    change(1, 1);
+    change(2, 3);
+    call(2);
+    call(1);
+    call(0);
+    beside(3);
+    change(2, 2);
+    call(2);
+    const auto end = static_cast<std::uint32_t>(4 * p.size());
+    op(b(end, end));
+    for (std::size_t i = 0; i < p.size(); i++)
+        rig.load(static_cast<std::uint32_t>(4 * i), {p[i]});
+    CHECK(rig.core.run(300).reason == StopReason::Budget && !rig.diag.stopped() && rig.core.pc() == end);
+    CHECK(calls == 10 && rig.core.reg(10) == sum && rig.mem32(0x1800) == 0x1800);
+}
+
+// The stack is where aligned addresses are taken for granted, and halfwords are: those that are unaligned all the same,
+// within a page and from one to the next, whose memory is somewhere else, are as good.
+TEST(arm_unaligned_stack) {
+    Rig rig;
+    rig.load(0x4000, {0x00000402, 0x0000C001});  // 0x000xxxxx: itself; 0x001xxxxx: pages
+    rig.load(0xC000, {0x0000E012, 0x0000D012});  // 0x00100xxx is at 0xE000, and 0x00101xxx in front of it
+    std::array<std::uint8_t, 0x2000> held{};
+    const auto real = [](std::uint32_t at) { return at < 0x1000 ? 0xE000 + at : 0xD000 + at - 0x1000; };
+    for (std::uint32_t at = 0; at < held.size(); at += 4) {
+        const std::uint32_t word = 0x9E3779B9u * (at + 1);
+        rig.load(real(at), {word});
+        for (unsigned i = 0; i < 4; i++)
+            held[at + i] = static_cast<std::uint8_t>(word >> (8 * i));
+    }
+    rig.load(0, {
+                    movw(0, 0x4000),
+                    mcr(15, 0, 0, 2, 0, 0),  // 00: TTBR0
+                    mov_imm(0, 1),
+                    mcr(15, 0, 0, 3, 0, 0),  // 08: DACR
+                    movt(0, 0x2000),
+                    mcr(15, 0, 0, 1, 0, 0),  // 10: SCTLR: AFE and M
+                    b(0x18, 0x40),
+                });
+    rig.load(0x40, {
+                       ldr(4, 13, 0),  // 40
+                       0xE1DD50B0,     // 44: ldrh r5, [sp]
+                       str(6, 13, 8),  // 48
+                       0xE1CD71B0,     // 4C: strh r7, [sp, #16]
+                       ldr(8, 13, 8),  // 50
+                       0xE1DD91B0,     // 54: ldrh r9, [sp, #16]
+                       b(0x58, 0x40),  // 58
+                   });
+    CHECK(rig.core.run(7).cycles == 7 && rig.core.pc() == 0x40);
+    std::uint32_t value = 0x12345678;
+    for (std::uint32_t at = 0xFE0; at < 0x1010; at++) {
+        const auto word = [&](std::uint32_t from) {
+            return held[from] | held[from + 1] << 8 | held[from + 2] << 16 |
+                   static_cast<std::uint32_t>(held[from + 3]) << 24;
+        };
+        value = value * 1664525 + 1013904223;
+        rig.core.set_reg(13, 0x00100000 + at);
+        rig.core.set_reg(6, value);
+        rig.core.set_reg(7, ~value);
+        CHECK(rig.core.run(7).cycles == 7 && rig.core.pc() == 0x40 && !rig.diag.stopped());
+        CHECK(rig.core.reg(4) == word(at) && rig.core.reg(5) == (word(at) & 0xFFFF));
+        for (unsigned i = 0; i < 4; i++)
+            held[at + 8 + i] = static_cast<std::uint8_t>(value >> (8 * i));
+        for (unsigned i = 0; i < 2; i++)
+            held[at + 16 + i] = static_cast<std::uint8_t>(~value >> (8 * i));
+        CHECK(rig.core.reg(8) == value && rig.core.reg(9) == (~value & 0xFFFF));
+    }
+    for (std::uint32_t at = 0; at < held.size(); at += 4) {
+        CHECK(rig.mem32(real(at)) ==
+              (held[at] | held[at + 1] << 8 | held[at + 2] << 16 | static_cast<std::uint32_t>(held[at + 3]) << 24));
+    }
+}
+
 TEST(arm_mmu_short_descriptors) {
     Rig rig;
     // TTBR0's table at 0x4000: with TTBCR.N = 2 it covers the first gigabyte (1024 entries).
@@ -3075,6 +3296,127 @@ TEST(arm_stores_to_code) {
     CHECK(!rig.diag.stopped() && rig.core.pc() == 0x54 && rig.core.reg(5) == 1 + 16 + 1);
 }
 
+// N, Z, C and V of sums and differences, where they change: a host may make them all at once.
+TEST(arm_flags_of_sums) {
+    const std::uint32_t values[] = {0, 1, 5, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFB, 0xFFFFFFFF};
+    struct Kind {
+        std::uint32_t code;
+        bool subtract, swapped, immediate;
+        std::uint32_t by;  // what an immediate one takes
+    };
+    const Kind kinds[] = {
+        {0xE0902001, false, false, false, 0},          // adds r2, r0, r1
+        {0xE0502001, true, false, false, 0},           // subs r2, r0, r1
+        {0xE0702001, true, true, false, 0},            // rsbs r2, r0, r1
+        {0xE2902000, false, false, true, 0},           // adds r2, r0, #0
+        {0xE2902005, false, false, true, 5},           // adds r2, r0, #5
+        {0xE29024FF, false, false, true, 0xFF000000},  // adds r2, r0, #0xFF000000
+        {0xE2902102, false, false, true, 0x80000000},  // adds r2, r0, #0x80000000
+        {0xE2502000, true, false, true, 0},            // subs r2, r0, #0
+        {0xE2502005, true, false, true, 5},            // subs r2, r0, #5
+        {0xE25024FF, true, false, true, 0xFF000000},   // subs r2, r0, #0xFF000000
+        {0xE2502102, true, false, true, 0x80000000},   // subs r2, r0, #0x80000000
+    };
+    for (const Kind& kind : kinds) {
+        Rig rig;
+        rig.load(0, {kind.code, 0xE10F3000, b(8, 0)});  // mrs r3, cpsr; again
+        for (const std::uint32_t first : values) {
+            for (const std::uint32_t second : values) {
+                rig.core.set_reg(0, first);
+                rig.core.set_reg(1, second);
+                rig.core.run(3);
+                const std::uint32_t x = kind.swapped ? second : first;
+                const std::uint32_t y = kind.immediate ? kind.by : kind.swapped ? first : second;
+                const std::uint32_t result = kind.subtract ? x - y : x + y;
+                const bool carry = kind.subtract ? x >= y : result < x;
+                const bool overflow = ((x ^ result) & (kind.subtract ? x ^ y : ~(x ^ y))) >> 31;
+                const std::uint32_t flags = (result >> 31) << 3 | (result == 0) << 2 | carry << 1 | overflow;
+                CHECK(rig.core.reg(2) == result && rig.core.reg(3) >> 28 == flags);
+                if (kind.immediate)
+                    break;
+            }
+        }
+    }
+    for (const bool subtract : {false, true}) {  // Thumb's #0xFFFFFFFF, which the host takes as 1 the other way round
+        for (const std::uint32_t x : values) {
+            Rig rig;
+            rig.load(0, {0xE28F1001, 0xE12FFF11,
+                         subtract ? 0x32FFF1B0u : 0x32FFF110u,  // add r1, pc, #1; bx r1; adds.w/subs.w
+                         0x8300F3EF, 0xE7FEE7FE});              // mrs r3, cpsr; b .
+            rig.core.set_reg(0, x);
+            rig.core.run(4);
+            const std::uint32_t y = 0xFFFFFFFF, result = subtract ? x - y : x + y;
+            const bool carry = subtract ? x >= y : result < x;
+            const bool overflow = ((x ^ result) & (subtract ? x ^ y : ~(x ^ y))) >> 31;
+            const std::uint32_t flags = (result >> 31) << 3 | (result == 0) << 2 | carry << 1 | overflow;
+            CHECK(rig.core.reg(2) == result && rig.core.reg(3) >> 28 == flags);
+        }
+    }
+}
+
+// STM and LDM on one page, over the end of one, and onto code that has run.
+TEST(arm_many_registers_and_pages) {
+    for (const std::uint32_t at : {0x9100u, 0x8FF0u, 0x8FFCu, 0x8FEEu}) {
+        Rig rig;
+        rig.load(0, {0xE8AC00FF, 0xE91C0F00, 0xE51C0020,
+                     b(0xC, 0xC)});  // stmia r12!, {r0-r7}; ldmdb r12, {r8-r11}; ldr r0, [r12, #-32]
+        for (unsigned n = 0; n < 8; n++)
+            rig.core.set_reg(n, 0x11111111 * (n + 1));
+        rig.core.set_reg(12, at);
+        rig.core.run(3);
+        CHECK(!rig.diag.stopped() && rig.core.reg(12) == at + 32 && rig.core.reg(0) == 0x11111111);
+        for (unsigned n = 8; n < 12; n++)
+            CHECK(rig.core.reg(n) == 0x11111111 * (n - 3));
+        for (unsigned n = 0; n < 32; n++)
+            CHECK(rig.ram->bytes()[at + n] == 0x11 * (n / 4 + 1));
+    }
+    {
+        Rig rig;  // the pages at 0x10000 and 0x11000 are the ones at 0xA000 and 0x9000
+        rig.load(0x4000, {0x5001});
+        for (std::uint32_t n = 0; n < 16; n++)
+            rig.load(0x5000 + 4 * n, {n << 12 | 0x32});
+        rig.load(0x5040, {0xA032, 0x9032});
+        rig.load(0, {
+                        mcr(15, 0, 0, 2, 0, 0),  // TTBR0 from r0
+                        mcr(15, 0, 1, 3, 0, 0),  // DACR from r1
+                        mrc(15, 0, 2, 1, 0, 0),
+                        orr_imm(2, 2, 1),
+                        mcr(15, 0, 2, 1, 0, 0),  // SCTLR
+                        0xE8AC01F0,              // 14: stmia r12!, {r4-r8}
+                        0xE91C0F00,              // 18: ldmdb r12, {r8-r11}
+                        b(0x1C, 0x1C),
+                    });
+        rig.core.set_reg(0, 0x4000);
+        rig.core.set_reg(1, 1);
+        for (unsigned n = 4; n < 9; n++)
+            rig.core.set_reg(n, 0x11111111 * n);
+        rig.core.set_reg(12, 0x10FF8);
+        rig.core.run(7);
+        CHECK(!rig.diag.stopped() && rig.core.pc() == 0x1C);
+        const auto word = [&](std::uint32_t at) {
+            std::uint32_t value = 0;
+            std::memcpy(&value, rig.ram->bytes().data() + at, 4);
+            return value;
+        };
+        CHECK(word(0xAFF8) == 0x44444444 && word(0xAFFC) == 0x55555555 && word(0xB000) == 0);
+        CHECK(word(0x9000) == 0x66666666 && word(0x9004) == 0x77777777 && word(0x9008) == 0x88888888);
+        CHECK(rig.core.reg(8) == 0x55555555 && rig.core.reg(9) == 0x66666666 && rig.core.reg(11) == 0x88888888);
+    }
+    Rig rig;
+    rig.load(0, {
+                    bl(0, 0x9000),  // 00
+                    0xE88C0006,     // 04: stmia r12, {r1, r2}: the routine
+                    bl(8, 0x9000),  // 08
+                    b(0xC, 0xC),    // 0C
+                });
+    rig.load(0x9000, {add_imm(5, 5, 1), kNopArm, bx(14)});
+    rig.core.set_reg(1, kNopArm);
+    rig.core.set_reg(2, add_imm(5, 5, 16));
+    rig.core.set_reg(12, 0x9000);
+    rig.core.run(1 + 3 + 1 + 1 + 3);
+    CHECK(!rig.diag.stopped() && rig.core.pc() == 0xC && rig.core.reg(5) == 17);
+}
+
 // RAM that the core sees at two addresses: the scratch buffer is at 0 and 0x1F000000.
 constexpr std::uint32_t kAlias = 0x1F000000;
 void map_alias(Rig& rig) { rig.core.map_ram(kAlias, rig.ram->bytes().data(), kRamSize); }
@@ -3133,6 +3475,127 @@ TEST(arm_code_dropped_in_own_block) {
     CHECK(r.cycles == 20 && r.reason == StopReason::Budget && rig.core.pc() == 0x10C && rig.core.reg(3) == 2);
 }
 
+// One page invalidated: a small one goes, and of a section all that is known of it, in this address space, in one that
+// is not current, however long ago it was, and in another core.
+TEST(arm_one_translation_dropped) {
+    enum class Where { Here, OtherSpace, LongAway, OtherCore };
+    for (const bool section : {false, true}) {
+        for (const Where where : {Where::Here, Where::OtherSpace, Where::LongAway, Where::OtherCore}) {
+            Rig rig;
+            std::vector<std::uint8_t> more(0x10000);
+            ArmCore second(1, rig.bus, rig.diag);
+            second.map_ram(0, rig.ram->bytes().data(), kRamSize);
+            rig.core.map_ram(0x00100000, more.data(), more.size());
+            second.map_ram(0x00100000, more.data(), more.size());
+            rig.core.on_shared_maintenance = [&](const ArmMaintenance& m) { second.apply(m); };
+            ArmCore& core = where == Where::OtherCore ? second : rig.core;
+
+            rig.load(0x4000, {0x00000402, 0x00000000, section ? 0x00020402u : 0x00005001u});  // 0x002xxxxx, not global
+            rig.load(0x5000 + 4 * 0xE, {0x0000E832, 0x0000F832});
+            rig.load(0xE100, {0xA1});
+            rig.load(0xF100, {0xA2});
+            more[0xE100] = 0xB1;
+            more[0xF100] = 0xB2;
+            rig.load(0, {
+                            mcr(15, 0, 0, 2, 0, 0),  // 00: TTBR0 from r0
+                            mcr(15, 0, 1, 3, 0, 0),  // 04: DACR from r1
+                            mrc(15, 0, 2, 1, 0, 0),
+                            orr_imm(2, 2, 1),        // M
+                            orr_imm(2, 2, 0x202),    // AFE
+                            mcr(15, 0, 2, 1, 0, 0),  // 14: SCTLR
+                            ldr(4, 10, 0),           // 18: ldr r4, [r10]
+                            ldr(5, 11, 0),           // 1C: ldr r5, [r11]
+                            b(0x20, 0x20),
+                        });
+            core.set_reg(0, 0x4000);
+            core.set_reg(1, 1);
+            core.set_reg(10, 0x0020E100);
+            core.set_reg(11, 0x0020F100);
+            core.run(9);
+            CHECK(core.pc() == 0x20 && core.reg(4) == 0xA1 && core.reg(5) == 0xA2);
+
+            // The table changes, and one address is invalidated. Of the small pages that is only one.
+            if (section) {
+                rig.load(0x4008, {0x00120402});
+            } else {
+                rig.load(0x5000 + 4 * 0xE, {0x0010E832});
+            }
+            std::vector<std::uint32_t> p;
+            if (where == Where::OtherSpace || where == Where::LongAway)
+                p.push_back(mcr(15, 0, 6, 13, 0, 1));                             // CONTEXTIDR from r6
+            p.push_back(mcr(15, 0, 7, 8, where == Where::OtherCore ? 3 : 7, 1));  // TLBIMVA(IS) from r7
+            for (unsigned n = 0; where == Where::LongAway && n < 20; n++)
+                p.push_back(mcr(15, 0, 8, 8, 7, 1));  // of another page
+            if (where == Where::OtherSpace || where == Where::LongAway)
+                p.push_back(mcr(15, 0, 9, 13, 0, 1));  // CONTEXTIDR from r9
+            for (std::uint32_t n = 0; n < p.size(); n++)
+                rig.load(0x100 + 4 * n, {p[n]});
+            rig.core.set_reg(6, 1);
+            rig.core.set_reg(7, section ? 0x00203000 : 0x0020E000);
+            rig.core.set_reg(8, 0x00309000);
+            rig.core.set_reg(9, 0);
+            rig.core.set_reg(15, 0x100);
+            rig.core.run(p.size());
+            CHECK(!rig.diag.stopped() && rig.core.pc() == 0x100 + 4 * p.size());
+
+            core.set_reg(15, 0x18);
+            core.run(3);
+            CHECK(core.pc() == 0x20 && core.reg(4) == 0xB1 && core.reg(5) == (section ? 0xB2 : 0xA2));
+        }
+    }
+}
+
+// The same address again with the coprocessor off and on, a vector length and another mode: what was translated for one
+// is not run for the other.
+TEST(arm_same_address_other_state) {
+    constexpr std::uint32_t kFpexcR1 = 0xEEE81A10, kFpscrR1 = 0xEEE11A10;  // vmsr fpexc, r1; vmsr fpscr, r1
+    constexpr std::uint32_t kEnable = 0x40000000, kAccess = 0x00F00000, kOne = 0x3F800000, kLength2 = 0x00010000;
+    Rig rig;
+    rig.load(0, {b(0, 0x100), b(4, 0x40)});
+    rig.load(0x40, {add_imm(10, 10, 1), 0xE1B0F00E});  // undefined: add r10, r10, #1; movs pc, lr
+    rig.load(0x400, {0xEE344A08, bx(14)});             // vadd.f32 s8, s8, s16
+    std::vector<std::uint32_t> p;
+    const auto set = [&](std::uint32_t value, std::uint32_t operation) {
+        p.insert(p.end(), {movw(1, value & 0xFFFF), movt(1, value >> 16), operation});
+    };
+    const auto call = [&] { p.push_back(bl(static_cast<std::uint32_t>(0x100 + 4 * p.size()), 0x400)); };
+    set(kAccess, mcr(15, 0, 1, 1, 0, 2));  // CPACR
+    set(kEnable, kFpexcR1);
+    set(0, 0xEE041A10);     // vmov s8, r1
+    set(0, 0xEE041A90);     // vmov s9, r1
+    set(kOne, 0xEE081A10);  // vmov s16, r1
+    set(kOne, 0xEE081A90);  // vmov s17, r1
+    call();                 // s8 = 1
+    set(0, kFpexcR1);
+    call();  // undefined
+    set(kEnable, kFpexcR1);
+    call();  // 2
+    set(kLength2, kFpscrR1);
+    call();  // 3, and s9 = 1
+    set(0, kFpscrR1);
+    call();                       // 4
+    p.push_back(0xEE142A10);      // vmov r2, s8
+    p.push_back(0xEE143A90);      // vmov r3, s9
+    set(0x900001D3, 0xE129F001);  // msr cpsr_fc, r1: N and V
+    p.push_back(0xE10F4000);      // mrs r4, cpsr
+    p.push_back(movw(13, 0x1111));
+    set(0x000001DF, 0xE121F001);  // msr cpsr_c, r1: system mode
+    p.push_back(0xE10F5000);      // mrs r5, cpsr
+    p.push_back(movw(13, 0x2222));
+    set(0x000001D3, 0xE121F001);  // and back
+    p.push_back(add_imm(6, 13, 0));
+    set(0x000001D3, 0xE129F001);  // no flags
+    p.push_back(0xE10F7000);      // mrs r7, cpsr
+    p.push_back(b(static_cast<std::uint32_t>(0x100 + 4 * p.size()), static_cast<std::uint32_t>(0x100 + 4 * p.size())));
+    for (std::size_t n = 0; n < p.size(); n++)
+        rig.load(static_cast<std::uint32_t>(0x100 + 4 * n), {p[n]});
+    rig.core.run(200);
+    CHECK(!rig.diag.stopped() && rig.core.pc() == 0x100 + 4 * (p.size() - 1) && rig.core.reg(10) == 1);
+    CHECK(rig.core.reg(2) == 0x40800000 && rig.core.reg(3) == kOne);
+    CHECK(rig.core.reg(4) == 0x900001D3 && rig.core.reg(5) == 0x900001DF && rig.core.reg(6) == 0x1111 &&
+          rig.core.reg(7) == 0x1D3);
+}
+
 // What a core tells the others about, and what it keeps to itself.
 TEST(arm_shared_maintenance_reported) {
     using What = ArmMaintenance::What;
@@ -3148,9 +3611,9 @@ TEST(arm_shared_maintenance_reported) {
         {"ICIALLUIS", kIcialluis, true, What::Code, {}},
         {"ICIMVAU", kIcimvau, true, What::Code, Addr{0x9020}},
         {"TLBIALLIS", mcr(15, 0, 1, 8, 3, 0), true, What::Translations, {}},
-        {"TLBIMVAIS", mcr(15, 0, 1, 8, 3, 1), true, What::Translations, {}},
+        {"TLBIMVAIS", mcr(15, 0, 1, 8, 3, 1), true, What::Translations, Addr{0x9000}},
         {"TLBIASIDIS", mcr(15, 0, 1, 8, 3, 2), true, What::Translations, {}},
-        {"TLBIMVAAIS", mcr(15, 0, 1, 8, 3, 3), true, What::Translations, {}},
+        {"TLBIMVAAIS", mcr(15, 0, 1, 8, 3, 3), true, What::Translations, Addr{0x9000}},
         {"ITLBIALL", mcr(15, 0, 1, 8, 5, 0), false, What::Translations, {}},
         {"DTLBIMVA", mcr(15, 0, 1, 8, 6, 1), false, What::Translations, {}},
         {"TLBIALL", mcr(15, 0, 1, 8, 7, 0), false, What::Translations, {}},

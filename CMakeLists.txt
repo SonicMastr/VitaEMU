@@ -71,6 +71,11 @@ if(MSVC)
     string(REPLACE "/RTC1" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
 endif()
 FetchContent_MakeAvailable(mbedtls miniz unicorn)
+# The processor's own instructions for SHA-256 where it has them. For AES that is mbedTLS's default.
+if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+   (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$"))
+    target_compile_definitions(mbedcrypto PRIVATE MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT)
+endif()
 if(MSVC)
     set(CMAKE_C_FLAGS_DEBUG "${our_c_flags_debug}")
 endif()
@@ -102,7 +107,8 @@ add_library(vitaemu_common STATIC
     src/common/io.cpp
     src/common/numbers.cpp
     src/common/lane.cpp
-    src/common/png.cpp)
+    src/common/png.cpp
+    src/common/workers.cpp)
 target_include_directories(vitaemu_common PUBLIC src)
 if(simde_SOURCE_DIR)
     target_include_directories(vitaemu_common SYSTEM PUBLIC ${simde_SOURCE_DIR})
@@ -244,7 +250,6 @@ add_library(vitaemu_ernie STATIC
     src/hw/gpu/usse_eights.cpp
     src/hw/gpu/usse_recorder.cpp
     src/hw/gpu/usse_translator.cpp
-    src/hw/gpu/workers.cpp
     src/hw/syscon/ernie_board.cpp
     src/hw/syscon/flash_library.cpp
     src/hw/syscon/k0r_adc.cpp

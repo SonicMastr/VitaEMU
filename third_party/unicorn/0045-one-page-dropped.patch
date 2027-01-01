@@ -1,0 +1,367 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+index 2912d69..fcba0d6 100644
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -289,6 +289,7 @@ struct uc_struct {
+                                int crm, int opc2, int secure,
+                                uint32_t *value);
+     void (*vita_drop_line)(struct uc_struct *uc, uint32_t line);
++    void (*vita_drop_page)(struct uc_struct *uc, uint32_t address);
+     void (*vita_drop_changed)(struct uc_struct *uc);
+     uc_vita_compare_t vita_compare;
+     void *vita_compare_user;
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index b7a5976..e7813c7 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1152,6 +1152,7 @@ typedef enum uc_vita_drop_what {
+     UC_VITA_DROP_LINE = 1, /* the translated code of one 32-byte line */
+     UC_VITA_DROP_TRANSLATIONS = 2, /* all address translations */
+     UC_VITA_DROP_CHANGED = 3, /* the translated code whose source has changed */
++    UC_VITA_DROP_PAGE = 4, /* the address translations of one page */
+ } uc_vita_drop_what;
+ 
+ /*
+@@ -1160,7 +1161,7 @@ typedef enum uc_vita_drop_what {
+ 
+  @uc: handle returned by uc_open()
+  @line: for UC_VITA_DROP_LINE, a physical address in the line. RAM mapped at
+-   two addresses is two lines.
++   two addresses is two lines. For UC_VITA_DROP_PAGE, a virtual address in it.
+ 
+  @return UC_ERR_OK on success, UC_ERR_ARG for an unknown what, UC_ERR_ARCH
+    for an architecture other than ARM.
+@@ -1259,7 +1260,8 @@ typedef enum uc_vita_trace_kind {
+        c: 1 if the operation is for every core, 0 if for this one. */
+     UC_VITA_TRACE_CODE = 4,
+     /* The guest has invalidated address translations for every core. This
+-       CPU's are dropped already. */
++       CPU's are dropped already.
++       a: 1 those of one page, 0 all. b: the page's virtual address. */
+     UC_VITA_TRACE_TRANSLATIONS = 5,
+     /* A floating-point instruction has left flags that uc_vita_watch_float()
+        asked about. a: those of them, as the FPSCR has them. */
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index ce82c6f..b760383 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -222,6 +222,8 @@ static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
+     desc->n_used_entries = 0;
+     desc->large_page_addr = -1;
+     desc->large_page_mask = -1;
++    desc->vita_large_size = 0;
++    desc->vita_large = 0;
+     desc->vindex = 0;
+     memset(fast->table, -1, sizeof_tlb(fast));
+     memset(desc->vtable, -1, sizeof(desc->vtable));
+@@ -259,8 +261,11 @@ typedef struct VitaSpace {
+     bool valid;
+     uint32_t key[VITA_SPACE_KEY];
+     uint64_t turn;                  /* when it was last entered */
++    uint64_t drops;                 /* CPUState.vita_drops when it was last current */
+ } VitaSpace;
+ 
++static void tlb_flush_page_locked(CPUArchState *env, int midx, target_ulong page);
++
+ static void vita_space_drop_others(CPUState *cpu)
+ {
+     int i;
+@@ -300,6 +305,7 @@ void vita_space_enter(CPUState *cpu, const uint32_t key[VITA_SPACE_KEY])
+ 
+     memcpy(from->f, tlb->f, sizeof(from->f));
+     from->dirty = tlb->c.dirty;
++    from->drops = cpu->vita_drops;
+     memcpy(tlb->f, to->f, sizeof(to->f));
+     tlb->c.dirty = to->dirty;
+     tlb->d = to->d;
+@@ -307,7 +313,7 @@ void vita_space_enter(CPUState *cpu, const uint32_t key[VITA_SPACE_KEY])
+     to->turn = ++cpu->vita_space_turns;
+     vita_forget_seen(cpu);
+ 
+-    if (i == VITA_SPACES) { /* a new space */
++    if (i == VITA_SPACES || cpu->vita_drops - to->drops > VITA_DROPPED) { /* a new space, or one too long away */
+         memcpy(to->key, key, sizeof(to->key));
+         to->valid = true;
+         for (work = tlb->c.dirty; work != 0; work &= work - 1) {
+@@ -322,6 +328,11 @@ void vita_space_enter(CPUState *cpu, const uint32_t key[VITA_SPACE_KEY])
+                 tlb_flush_one_mmuidx_locked(env, mmu_idx, get_clock_realtime());
+             }
+         }
++        for (; to->drops != cpu->vita_drops; to->drops++) {
++            for (work = tlb->c.dirty; work != 0; work &= work - 1) {
++                tlb_flush_page_locked(env, ctz32(work), cpu->vita_dropped[to->drops % VITA_DROPPED]);
++            }
++        }
+     }
+ }
+ 
+@@ -538,7 +549,24 @@ static void tlb_flush_page_locked(CPUArchState *env, int midx,
+ 
+     /* Check if we need to flush due to large pages.  */
+     if ((page & lp_mask) == lp_addr) {
+-        tlb_flush_one_mmuidx_locked(env, midx, get_clock_realtime());
++        /* VitaEMU: only what can be of the same large page */
++        CPUTLBDesc *d = &env_tlb(env)->d[midx];
++        CPUTLBDescFast *f = &env_tlb(env)->f[midx];
++        const target_ulong size = d->vita_large >> (page >> 20 & 63) & 1 ? d->vita_large_size : TARGET_PAGE_SIZE;
++        const target_ulong first = page & ~(size - 1);
++        const size_t n = MIN(tlb_n_entries(f), size >> TARGET_PAGE_BITS);
++        size_t i;
++
++        for (i = 0; i < n + CPU_VTLB_SIZE; i++) {
++            CPUTLBEntry *entry = i < n ? tlb_entry(env, midx, first + (target_ulong)(i << TARGET_PAGE_BITS)) : &d->vtable[i - n];
++            const target_ulong at = entry->addr_read != -1 ? entry->addr_read
++                                    : entry->addr_write != -1 ? entry->addr_write : entry->addr_code;
++
++            if (!tlb_entry_is_empty(entry) && !((at ^ page) & ~(size - 1))) {
++                memset(entry, -1, sizeof(*entry));
++                tlb_n_used_entries_dec(env, midx);
++            }
++        }
+     } else {
+         if (tlb_flush_entry_locked(env->uc, tlb_entry(env, midx, page), page)) {
+             tlb_n_used_entries_dec(env, midx);
+@@ -564,14 +592,14 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
+     int mmu_idx;
+ 
+     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+-        if ((idxmap >> mmu_idx) & 1) {
++        if ((idxmap & env_tlb(env)->c.dirty) >> mmu_idx & 1) {
+             tlb_flush_page_locked(env, mmu_idx, addr);
+         }
+     }
+ 
+     tb_flush_jmp_cache(cpu, addr);
+     vita_forget_seen(cpu);
+-    vita_space_drop_others(cpu);
++    cpu->vita_dropped[cpu->vita_drops++ % VITA_DROPPED] = addr;
+ }
+ 
+ /**
+@@ -949,6 +977,8 @@ static void tlb_add_large_page(CPUArchState *env, int mmu_idx,
+     }
+     env_tlb(env)->d[mmu_idx].large_page_addr = lp_addr & lp_mask;
+     env_tlb(env)->d[mmu_idx].large_page_mask = lp_mask;
++    env_tlb(env)->d[mmu_idx].vita_large_size = MAX(env_tlb(env)->d[mmu_idx].vita_large_size, size);
++    env_tlb(env)->d[mmu_idx].vita_large |= size > 0x100000 ? ~0ull : 1ull << (vaddr >> 20 & 63);
+ }
+ 
+ /* Add a new TLB entry. At most one entry for a given virtual address
+@@ -1416,6 +1446,7 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
+                 return;
+             }
+         }
++        vita_page_written(cpu, ram_addr);
+         tlb_set_dirty1_locked(tlbe, mem_vaddr & TARGET_PAGE_MASK);
+         return;
+     }
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index 9de4412..9c7a682 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -84,6 +84,7 @@ typedef struct PageDesc {
+     unsigned long *code_bitmap;
+     unsigned int code_write_count;
+     struct VitaPage *vita; /* VitaEMU: kept once there has been code */
++    uint32_t vita_writers; /* cores that may write to it the quick way, a bit for each */
+ } PageDesc;
+ 
+ /*
+@@ -1323,6 +1324,18 @@ bool vita_page_has_code(struct uc_struct *uc, ram_addr_t at)
+     return p && p->first_tb;
+ }
+ 
++void vita_page_written(CPUState *cpu, ram_addr_t at)
++{
++    struct uc_struct *uc = cpu->uc;
++    uint32_t i;
++
++    for (i = 0; i < uc->vita_cpu_count; i++) {
++        if (uc->vita_cpus[i] == cpu) {
++            page_find_alloc(uc, at >> TARGET_PAGE_BITS, 1)->vita_writers |= 1u << i;
++        }
++    }
++}
++
+ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t len) 
+ {
+     tb_page_addr_t start, end;
+@@ -1809,8 +1822,11 @@ static inline void tb_page_add(struct uc_struct *uc, PageDesc *p, TranslationBlo
+             uint32_t i;
+ 
+             for (i = 0; i < uc->vita_cpu_count; i++) {
+-                vita_protect_code(uc->vita_cpus[i], page_addr);
++                if (p->vita_writers >> i & 1) {
++                    vita_protect_code(uc->vita_cpus[i], page_addr);
++                }
+             }
++            p->vita_writers = 0;
+         }
+     }
+ }
+diff --git a/qemu/arm.h b/qemu/arm.h
+index 83eab4c..83d8561 100644
+--- a/qemu/arm.h
++++ b/qemu/arm.h
+@@ -1764,6 +1764,7 @@
+ #define vita_pc_of vita_pc_of_arm
+ #define vita_protect_code vita_protect_code_arm
+ #define vita_page_has_code vita_page_has_code_arm
++#define vita_page_written vita_page_written_arm
+ #define helper_yield helper_yield_arm
+ #define helper_exception_internal helper_exception_internal_arm
+ #define helper_exception_with_syndrome helper_exception_with_syndrome_arm
+diff --git a/qemu/include/exec/cpu-defs.h b/qemu/include/exec/cpu-defs.h
+index 55bb07a..7edd2d6 100644
+--- a/qemu/include/exec/cpu-defs.h
++++ b/qemu/include/exec/cpu-defs.h
+@@ -157,6 +157,9 @@ typedef struct CPUTLBDesc {
+      */
+     target_ulong large_page_addr;
+     target_ulong large_page_mask;
++    /* VitaEMU: the size of the largest, and the megabytes that have one, by the address's bits 20 to 25 */
++    target_ulong vita_large_size;
++    uint64_t vita_large;
+     /* host time (in ns) at the beginning of the time window */
+     int64_t window_begin_ns;
+     /* maximum number of entries observed in the window */
+diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
+index f9df9ea..a333282 100644
+--- a/qemu/include/exec/exec-all.h
++++ b/qemu/include/exec/exec-all.h
+@@ -499,6 +499,8 @@ void tlb_set_dirty(CPUState *cpu, target_ulong vaddr);
+  */
+ void vita_protect_code(CPUState *cpu, ram_addr_t page);
+ bool vita_page_has_code(struct uc_struct *uc, ram_addr_t at);
++/* The core may write to that page the quick way from here on: vita_protect_code() has to look for it there. */
++void vita_page_written(CPUState *cpu, ram_addr_t at);
+ 
+ /* exec.c */
+ void tb_flush_jmp_cache(CPUState *cpu, target_ulong addr);
+diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
+index 0c1598f..8a7656a 100644
+--- a/qemu/include/hw/core/cpu.h
++++ b/qemu/include/hw/core/cpu.h
+@@ -268,6 +268,7 @@ typedef struct VitaShortJump {
+ } VitaShortJump;
+ #define VITA_SHORT_JUMP_BITS 10
+ 
++#define VITA_DROPPED 16
+ #define VITA_SECTIONS 8
+ /* VitaEMU: places in vita.ways: where what nobody wants to know goes */
+ #define VITA_WAY_NOWHERE (UC_VITA_WAYS * (uint32_t)sizeof(uc_vita_way))
+@@ -320,6 +321,9 @@ struct CPUState {
+     /* VitaEMU: the address spaces whose translations are kept (accel/tcg/cputlb.c) */
+     struct VitaSpace *vita_spaces, *vita_space;
+     uint64_t vita_space_turns;
++    /* the pages last invalidated, which the spaces that are not current drop when they are entered */
++    uint32_t vita_dropped[VITA_DROPPED];
++    uint64_t vita_drops;
+     /* VitaEMU: what else each of the cores has for itself */
+     struct {
+         bool secure; /* the world last reported through uc->vita_trace */
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index e267dfd..1cf8f3b 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -318,18 +318,18 @@ static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+  * VitaEMU: each core is an instance of its own, so "all CPUs" in the four
+  * functions below is this one. The host passes it on to the others.
+  */
+-static void vita_note_shared_tlb(CPUARMState *env)
++static void vita_note_shared_tlb(CPUARMState *env, bool page, uint32_t address)
+ {
+     struct uc_struct *uc = env->uc;
+ 
+     if (uc->vita_system && uc->vita_trace) {
+-        uc->vita_trace(uc, UC_VITA_TRACE_TRANSLATIONS, 0, 0, 0,
++        uc->vita_trace(uc, UC_VITA_TRACE_TRANSLATIONS, page, address, 0,
+                        uc->vita_trace_user);
+     }
+ }
+ 
+ /* VitaEMU: the kept sections go, or the one at an address; see get_phys_addr_v6() */
+-static void vita_forget_sections(CPUARMState *env, const uint64_t *address)
++void vita_forget_sections(CPUARMState *env, const uint64_t *address)
+ {
+     CPUState *cs = env_cpu(env);
+     int i;
+@@ -348,7 +348,7 @@ static void tlbiall_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     CPUState *cs = env_cpu(env);
+ 
+     tlb_flush_all_cpus_synced(cs);
+-    vita_note_shared_tlb(env);
++    vita_note_shared_tlb(env, false, 0);
+     vita_forget_sections(env, NULL);
+     vita_preload_forget(env, 0x100, true);
+ }
+@@ -359,7 +359,7 @@ static void tlbiasid_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     CPUState *cs = env_cpu(env);
+ 
+     tlb_flush_all_cpus_synced(cs);
+-    vita_note_shared_tlb(env);
++    vita_note_shared_tlb(env, false, 0);
+     vita_preload_forget(env, value & 0xff, true);
+ }
+ 
+@@ -370,7 +370,7 @@ static void tlbimva_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     CPUState *cs = env_cpu(env);
+ 
+     tlb_flush_page_all_cpus_synced(cs, value & TARGET_PAGE_MASK);
+-    vita_note_shared_tlb(env);
++    vita_note_shared_tlb(env, true, value & TARGET_PAGE_MASK);
+     vita_forget_sections(env, &value);
+     vita_preload_forget(env, value & 0xff, true);
+ }
+@@ -382,7 +382,7 @@ static void tlbimvaa_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     CPUState *cs = env_cpu(env);
+ 
+     tlb_flush_page_all_cpus_synced(cs, value & TARGET_PAGE_MASK);
+-    vita_note_shared_tlb(env);
++    vita_note_shared_tlb(env, true, value & TARGET_PAGE_MASK);
+     vita_forget_sections(env, &value);
+     vita_preload_forget(env, 0x100, true);
+ }
+diff --git a/qemu/target/arm/unicorn_arm.c b/qemu/target/arm/unicorn_arm.c
+index f7e1696..c2f35d9 100644
+--- a/qemu/target/arm/unicorn_arm.c
++++ b/qemu/target/arm/unicorn_arm.c
+@@ -1265,6 +1265,16 @@ static void arm_vita_drop_line(struct uc_struct *uc, uint32_t line)
+     tb_invalidate_phys_range(uc, start, start + 32);
+ }
+ 
++/* VitaEMU: drop the translations of one page, for every ASID; helper.c has vita_forget_sections() */
++void vita_forget_sections(CPUARMState *env, const uint64_t *address);
++static void arm_vita_drop_page(struct uc_struct *uc, uint32_t address)
++{
++    const uint64_t page = address & ~0xfffu;
++
++    tlb_flush_page(uc->cpu, page);
++    vita_forget_sections(uc->cpu->env_ptr, &page);
++}
++
+ /* VitaEMU: line 0 is IRQ, anything else FIQ; level-sensitive. */
+ static void arm_vita_set_line(struct uc_struct *uc, int line, int level)
+ {
+@@ -1287,6 +1297,7 @@ void uc_init(struct uc_struct *uc)
+     uc->vita_set_line = arm_vita_set_line;
+     uc->vita_sysreg_read = arm_vita_sysreg_read;
+     uc->vita_drop_line = arm_vita_drop_line;
++    uc->vita_drop_page = arm_vita_drop_page;
+     uc->reg_read = reg_read;
+     uc->reg_write = reg_write;
+     uc->reg_reset = reg_reset;
+diff --git a/uc.c b/uc.c
+index 846fb89..3aac2bd 100644
+--- a/uc.c
++++ b/uc.c
+@@ -3190,6 +3190,9 @@ uc_err uc_vita_drop(uc_engine *uc, uc_vita_drop_what what, uint32_t line)
+     case UC_VITA_DROP_CHANGED:
+         uc->vita_drop_changed(uc);
+         break;
++    case UC_VITA_DROP_PAGE:
++        uc->vita_drop_page(uc, line);
++        break;
+     case UC_VITA_DROP_TRANSLATIONS:
+         memset(uc->cpu->vita.sections, 0, sizeof(uc->cpu->vita.sections));
+         uc->tcg_flush_tlb(uc);

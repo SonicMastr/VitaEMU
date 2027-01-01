@@ -1,4 +1,4 @@
-#include "hw/gpu/workers.h"
+#include "common/workers.h"
 
 #include "common/simd.h"
 

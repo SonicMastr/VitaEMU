@@ -424,12 +424,13 @@ private:
     }
     bool stays_asleep(unsigned processor) const;  // one that is asleep: nothing can have woken it
     // Those that something has woken are awake from `at` on, before their first turn: the turns of
-    // the others depend on who is. Not those in `but`, a bit for each.
+    // the others depend on who is. Not those in `but`, a bit for each. It looks only if `look_` says so.
     void wake(Picoseconds at, std::uint32_t but);
     bool awake(unsigned processor) const { return runnable(processor) && !asleep(processor); }
     bool asleep(unsigned processor) const { return asleep_ones_ >> processor & 1; }
     void set_asleep(unsigned processor, bool is) {
         asleep_ones_ = (asleep_ones_ & ~(1u << processor)) | std::uint32_t{is} << processor;
+        look_ = look_ || is;
     }
     // The time of the processor that is running, as it has it; between slices, the clock.
     Picoseconds now();
@@ -554,6 +555,11 @@ private:
     std::uint64_t cmep_remainder_ = 0;    // of the Cmep's time: see elapsed
     unsigned running_ = kNobody;          // whose slice it is
     std::uint64_t slice_start_ = 0;       // that processor's `spent` when the slice began
+
+    // Something has happened since `wake` found that all who sleep stay asleep: an ARM core has reached the
+    // bus or sent an event, another processor has had a turn, something was due on the clock, the syscon
+    // has run, or somebody has fallen asleep. Nothing else wakes a processor.
+    bool look_ = true;
 
     // Held: in reset, or its boot ROM has given up. Waiting: let go, and its boot ROM
     // polls the mailbox for an image's address. In neither does it run an instruction.

@@ -63,6 +63,10 @@ private:
     std::filesystem::path path_;
     std::uint64_t sectors_ = 0;
     bool writable_ = false;
+    // A reader that goes on where it was, a sector or a few at a time, gets them from here.
+    static constexpr std::uint32_t kAhead = 64;
+    std::uint64_t next_ = 0, ahead_at_ = 0;  // behind the last read; where ahead_ begins
+    Bytes ahead_;
 };
 
 // A base that stays as it is: what is written is kept in memory and gone with this.

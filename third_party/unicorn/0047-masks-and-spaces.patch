@@ -1,0 +1,89 @@
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index b760383..6897df1 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -262,6 +262,7 @@ typedef struct VitaSpace {
+     uint32_t key[VITA_SPACE_KEY];
+     uint64_t turn;                  /* when it was last entered */
+     uint64_t drops;                 /* CPUState.vita_drops when it was last current */
++    struct VitaSpace *next;         /* the one entered from here the last time */
+ } VitaSpace;
+ 
+ static void tlb_flush_page_locked(CPUArchState *env, int midx, target_ulong page);
+@@ -288,7 +289,10 @@ void vita_space_enter(CPUState *cpu, const uint32_t key[VITA_SPACE_KEY])
+     if (!memcmp(from->key, key, sizeof(from->key))) {
+         return;
+     }
+-    for (i = 0; i < VITA_SPACES; i++) {
++    i = 0;
++    if (from->next && from->next->valid && !memcmp(from->next->key, key, sizeof(from->key))) {
++        to = from->next;
++    } else for (; i < VITA_SPACES; i++) {
+         VitaSpace *space = &cpu->vita_spaces[i];
+         if (space == from) {
+             continue;
+@@ -309,6 +313,7 @@ void vita_space_enter(CPUState *cpu, const uint32_t key[VITA_SPACE_KEY])
+     memcpy(tlb->f, to->f, sizeof(to->f));
+     tlb->c.dirty = to->dirty;
+     tlb->d = to->d;
++    from->next = to;
+     cpu->vita_space = to;
+     to->turn = ++cpu->vita_space_turns;
+     vita_forget_seen(cpu);
+diff --git a/qemu/target/arm/op_helper.c b/qemu/target/arm/op_helper.c
+index 874f9aa..00f8cb7 100644
+--- a/qemu/target/arm/op_helper.c
++++ b/qemu/target/arm/op_helper.c
+@@ -534,6 +534,14 @@ uint32_t HELPER(cpsr_read)(CPUARMState *env)
+     return cpsr_read(env) & ~(CPSR_EXEC | PSTATE_SS);
+ }
+ 
++/* VitaEMU: a function of its own, for the short way not to need its registers */
++static void QEMU_NOINLINE vita_cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask)
++{
++    cpsr_write(env, val, mask, CPSRWriteByInstr);
++    /* TODO: Not all cpsr bits are relevant to hflags.  */
++    arm_rebuild_hflags(env);
++}
++
+ void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
+ {
+     env->uc->vita_ra = GETPC();
+@@ -544,9 +552,7 @@ void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
+         env->daif = (env->daif & ~(uint64_t)(mask & CPSR_I)) | (val & mask & CPSR_I);
+         return;
+     }
+-    cpsr_write(env, val, mask, CPSRWriteByInstr);
+-    /* TODO: Not all cpsr bits are relevant to hflags.  */
+-    arm_rebuild_hflags(env);
++    vita_cpsr_write(env, val, mask);
+ }
+ 
+ /* Write the CPSR for a 32-bit exception return */
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index 646fe8b..7fa03cf 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -3113,6 +3113,22 @@ static int gen_set_psr_im(DisasContext *s, uint32_t mask, int spsr, uint32_t val
+ {
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+     TCGv_i32 tmp;
++
++    if (s->uc->vita_system && !spsr && mask == CPSR_I) {
++        /* VitaEMU: what the helper's short way does */
++        TCGv_i64 daif = tcg_temp_new_i64(tcg_ctx);
++
++        tcg_gen_ld_i64(tcg_ctx, daif, tcg_ctx->cpu_env, offsetof(CPUARMState, daif));
++        if (val & CPSR_I) {
++            tcg_gen_ori_i64(tcg_ctx, daif, daif, CPSR_I);
++        } else {
++            tcg_gen_andi_i64(tcg_ctx, daif, daif, ~(uint64_t)CPSR_I);
++        }
++        tcg_gen_st_i64(tcg_ctx, daif, tcg_ctx->cpu_env, offsetof(CPUARMState, daif));
++        tcg_temp_free_i64(tcg_ctx, daif);
++        gen_lookup_tb(s);
++        return 0;
++    }
+     tmp = tcg_temp_new_i32(tcg_ctx);
+     tcg_gen_movi_i32(tcg_ctx, tmp, val);
+     return gen_set_psr(s, mask, spsr, tmp);

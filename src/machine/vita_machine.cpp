@@ -1294,6 +1294,7 @@ std::unique_ptr<MotionBoard> VitaMachine::take_motion() {
 void VitaMachine::catch_up_motion(Picoseconds until) {
     if (cmep.diag.stopped())
         return;
+    look_ = true;
     const unsigned processor = cmep.diag.selected_processor();
     const std::uint32_t pc = cmep.diag.pc();
     cmep.diag.select_processor(kMotion);
@@ -1367,6 +1368,7 @@ void VitaMachine::power_on_syscon() {
 void VitaMachine::run_syscon(Picoseconds until) {
     if (!ernie_ || cmep.diag.stopped())
         return;
+    look_ = true;
     const unsigned processor = cmep.diag.selected_processor();
     const std::uint32_t pc = cmep.diag.pc();
     cmep.diag.select_processor(kSyscon);
@@ -1421,6 +1423,7 @@ void VitaMachine::finish_frame() {
         run_syscon(std::min(limit, ernie_->now() - ernie_start_ + 1'000'000));
     if (frame_open_ && next > kSecond)
         cmep.diag.stop("syscon", "a frame that does not end");
+    look_ = true;
     scheduler.advance(std::clamp(ernie_->now() - ernie_start_, start, limit) - start);
 }
 
@@ -1739,6 +1742,7 @@ RunResult VitaMachine::run_slice(unsigned processor, std::uint64_t count, std::u
         std::uint64_t& left = unlooked_[processor - kArm0];
         left = result.reason == StopReason::Sleep ? 0 : left - std::min(left, result.cycles);
     }
+    look_ = look_ || !is_arm(processor) || sev_ || cores_[processor - kArm0]->reached_bus();
     deliver_event();
     running_ = kNobody;
     cmep.diag.select_processor(0);
@@ -1758,8 +1762,10 @@ void VitaMachine::advance_clock() {
             latest = std::max(latest, time_[p]);
     }
     const Picoseconds target = awake != UINT64_MAX ? awake : latest;
-    if (target > scheduler.now())
+    if (target > scheduler.now()) {
+        look_ = look_ || target - scheduler.now() >= scheduler.until_next_event();
         scheduler.advance(target - scheduler.now());
+    }
 }
 
 VitaMachine::End VitaMachine::run(std::uint64_t max_instructions, std::optional<unsigned> until) {
@@ -1805,6 +1811,7 @@ void VitaMachine::step(unsigned core) {
     }
     over();
     apply_reset_write(time_[p]);
+    look_ = true;
 }
 
 bool VitaMachine::stays_asleep(unsigned p) const {
@@ -1818,6 +1825,9 @@ bool VitaMachine::stays_asleep(unsigned p) const {
 }
 
 void VitaMachine::wake(Picoseconds at, std::uint32_t but) {
+    if (!look_)
+        return;
+    look_ = but != 0;  // they are still to be looked at
     const std::uint32_t can_run = runnable_ones() & ~but;
     for (const unsigned p : Ones{asleep_ones_}) {
         time_[p] = std::max(time_[p], at);
@@ -1833,6 +1843,8 @@ VitaMachine::End VitaMachine::run_loop(std::uint64_t max_instructions) {
     bool ticked = false;  // nothing has run since the clock went to an event
     if (ernie_ && !ernie_ready_)
         power_on_syscon();
+    // The host may have done anything since the last run.
+    look_ = true;
     apply_reset_write(scheduler.now());  // written by the host since the last run
     for (;;) {
         if (cmep.diag.stopped())
@@ -1845,6 +1857,7 @@ VitaMachine::End VitaMachine::run_loop(std::uint64_t max_instructions) {
             return End::Ended;
         if (std::exchange(pause_, false) && on_pause) {
             on_pause();
+            look_ = true;  // whoever looks may have changed anything
             continue;
         }
         if (done >= max_instructions)
@@ -1853,6 +1866,7 @@ VitaMachine::End VitaMachine::run_loop(std::uint64_t max_instructions) {
             next_second_ = (scheduler.now() / kSecond + 1) * kSecond;
             if (on_second)
                 on_second();
+            look_ = true;
         }
 
         // Between two frames nobody sees the syscon, unless it takes the power away.
@@ -1932,6 +1946,7 @@ VitaMachine::End VitaMachine::run_loop(std::uint64_t max_instructions) {
             return End::Asleep;
         work_.sleeps++;
         work_.slept += next;
+        look_ = true;
         scheduler.advance(next);
     }
 }

@@ -408,6 +408,46 @@ TEST(blockdev_memory) {
     CHECK(dev.read_bytes(8 * kSectorSize + 699, 2) == Bytes({0x33, 0x00}));
 }
 
+// An image read a sector or a few at a time, forwards, backwards and past the end of what is read ahead, with writes in
+// between: always what the file holds.
+TEST(file_device_reads_in_any_order) {
+    const fs::path dir = scratch_dir("file_device_reads_in_any_order");
+    constexpr std::uint32_t kSectors = 200;
+    {
+        const auto dev = FileBlockDevice::create(dir / "image.bin", kSectors);
+        Bytes all(kSectors * kSectorSize);
+        const auto fill = [&](std::uint32_t lba, std::uint32_t count, std::uint32_t seed) {
+            for (std::size_t i = lba * kSectorSize; i < (lba + count) * kSectorSize; i++)
+                all[i] = static_cast<std::uint8_t>(i * 7 + (i >> 9) * 31 + seed);
+            dev->write(lba, count, ByteSpan(all).subspan(lba * kSectorSize, count * kSectorSize));
+        };
+        const auto read = [&](std::uint32_t lba, std::uint32_t count) {
+            Bytes out(count * kSectorSize);
+            dev->read(lba, count, out);
+            CHECK(std::equal(out.begin(), out.end(), all.begin() + static_cast<std::ptrdiff_t>(lba * kSectorSize)));
+        };
+        fill(0, kSectors, 0);
+        for (std::uint32_t lba = 0; lba < kSectors; lba++)
+            read(lba, 1);
+        for (std::uint32_t lba = 0; lba + 3 <= kSectors; lba += 3)
+            read(lba, 3);
+        for (std::uint32_t lba = kSectors; lba-- > 0;)
+            read(lba, 1);
+        read(10, 1);
+        read(11, 1);      // from here on it is read ahead
+        fill(12, 2, 99);  // some of that
+        read(12, 1);
+        read(13, 4);
+        read(17, 100);  // more than is read ahead
+        read(117, 80);
+        read(197, 2);
+        read(199, 1);
+        CHECK(throws<std::out_of_range>([&] { read(199, 2); }));
+        read(0, 1);
+    }
+    fs::remove_all(dir);
+}
+
 TEST(blockdev_file) {
     const fs::path dir = scratch_dir("blockdev_file");
     {

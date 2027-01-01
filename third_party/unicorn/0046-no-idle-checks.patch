@@ -1,0 +1,367 @@
+diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
+index db04a4f..7aba264 100644
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -154,6 +154,15 @@ static void * QEMU_NOINLINE vita_lookup_far(CPUArchState *env)
+     struct uc_struct *uc = (struct uc_struct *)cpu->uc;
+ 
+     vita_tb_state(env, &pc, &cs_base, &flags);
++    if (uc->vita_system && tlb_entry(env, cpu_mmu_index(env, true), pc)->addr_code != (pc & TARGET_PAGE_MASK) &&
++        get_page_addr_code(env, pc) != -1) {
++        /* The TLB had put the page aside or did not have it, which is all that was missing, mostly. */
++        void *const code = flags >> 29 ? NULL : vita_jump_find(cpu, env, pc, flags, curr_cflags(uc));
++
++        if (code) {
++            return code;
++        }
++    }
+     tb = vita_jump_miss(cpu, pc, cs_base, flags, curr_cflags(uc));
+     if (tb == NULL) {
+         return uc->tcg_ctx->code_gen_epilogue;
+@@ -167,15 +176,12 @@ static inline void *vita_lookup(CPUArchState *env)
+     CPUState *cpu = env_cpu(env);
+     target_ulong pc;
+     uint32_t flags;
++    void *code;
+ 
+-    if (likely(vita_tb_little(env, &pc, &flags))) {
+-        void *const code = vita_jump_find(cpu, pc, flags, curr_cflags(cpu->uc));
+-
+-        if (likely(code)) {
+-            return code;
+-        }
+-    }
+-    return vita_lookup_far(env);
++    /* If it is not little there is no such entry: the flags are all ones. */
++    (void)vita_tb_little(env, &pc, &flags);
++    code = vita_jump_find(cpu, env, pc, flags, curr_cflags(cpu->uc));
++    return likely(code) ? code : vita_lookup_far(env);
+ }
+ 
+ void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+diff --git a/qemu/include/exec/tb-lookup.h b/qemu/include/exec/tb-lookup.h
+index 83431b2..97f98f3 100644
+--- a/qemu/include/exec/tb-lookup.h
++++ b/qemu/include/exec/tb-lookup.h
+@@ -34,10 +34,12 @@ static inline uint64_t vita_jump_memory(uintptr_t addend, uint32_t flags)
+     return (uint64_t)addend << 17 | flags;
+ }
+ 
+-/* VitaEMU: the code for an address, if the table has it and the address is still that memory */
+-static inline void *vita_jump_find(CPUState *cpu, target_ulong pc, uint32_t flags, uint32_t cflags)
++/*
++ * VitaEMU: the code for an address, if the table has it and the address is still that memory. No entry has
++ * flags from bit 29 on, but those would be mixed up with the memory: only all ones may have them.
++ */
++static inline void *vita_jump_find(CPUState *cpu, CPUArchState *env, target_ulong pc, uint32_t flags, uint32_t cflags)
+ {
+-    CPUArchState *env = (CPUArchState *)cpu->env_ptr;
+     const VitaJump *jump = &cpu->tb_jmp_cache[tb_jmp_cache_hash_func(cpu->uc, pc)];
+     const CPUTLBEntry *entry;
+ 
+@@ -49,13 +51,20 @@ static inline void *vita_jump_find(CPUState *cpu, target_ulong pc, uint32_t flag
+         }
+         jump = &other->jump;
+     }
+-    if (unlikely(jump->pc != pc || flags >> 29)) {
++    if (unlikely(jump->pc != pc)) {
+         return NULL;
+     }
+     entry = tlb_entry(env, cpu_mmu_index(env, true), pc);
+     if (likely(entry->addr_code == (pc & TARGET_PAGE_MASK) &&
+                jump->memory == vita_jump_memory(entry->addend, flags))) {
+-        return cpu->vita_code_base + jump->code;
++        uint8_t *const base = cpu->vita_code_base;
++
++#ifdef __GNUC__
++        if (!base) {
++            __builtin_unreachable(); /* it was set before there was an entry */
++        }
++#endif
++        return base + jump->code;
+     }
+     return NULL;
+ }
+@@ -107,22 +116,16 @@ TranslationBlock *vita_jump_miss(CPUState *cpu, target_ulong pc, target_ulong cs
+ static inline bool vita_tb_little(CPUArchState *env, target_ulong *pc, uint32_t *flags)
+ {
+ #if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+-    if (likely(env->uc->vita_system && !(env->hflags & (R_TBFLAG_ANY_AARCH64_STATE_MASK | R_TBFLAG_ANY_SS_ACTIVE_MASK)))) {
+-        uint32_t f = env->hflags;
++    const uint32_t f = env->vita_flags;
+ 
+-        FIELD_DP32(f, TBFLAG_A32, VECLEN, env->vfp.vec_len, f);
+-        FIELD_DP32(f, TBFLAG_A32, VECSTRIDE, env->vfp.vec_stride, f);
+-        if (env->vfp.xregs[ARM_VFP_FPEXC] & (1 << 30)) {
+-            FIELD_DP32(f, TBFLAG_A32, VFPEN, 1, f);
+-        }
+-        FIELD_DP32(f, TBFLAG_AM32, THUMB, env->thumb, f);
+-        FIELD_DP32(f, TBFLAG_AM32, CONDEXEC, env->condexec_bits, f);
+-        *pc = env->regs[15];
+-        *flags = f;
+-        return true;
+-    }
+-#endif
++    *pc = env->regs[15];
++    *flags = f | env->thumb << R_TBFLAG_AM32_THUMB_SHIFT | env->condexec_bits << R_TBFLAG_AM32_CONDEXEC_SHIFT;
++    return likely(!(f >> 29)); /* see vita_note_flags() */
++#else
++    *pc = 1;
++    *flags = ~0u;
+     return false;
++#endif
+ }
+ 
+ static inline void vita_tb_state(CPUArchState *env, target_ulong *pc, target_ulong *cs_base, uint32_t *flags)
+@@ -143,7 +146,7 @@ tb_lookup__cpu_state(CPUState *cpu, target_ulong *pc, target_ulong *cs_base,
+     void *code;
+ 
+     vita_tb_state(env, pc, cs_base, flags);
+-    code = vita_jump_find(cpu, *pc, *flags, cf_mask);
++    code = likely(!(*flags >> 29)) ? vita_jump_find(cpu, env, *pc, *flags, cf_mask) : NULL;
+     if (likely(code)) {
+         return vita_block_at(env->uc, code);
+     }
+diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
+index a432b4c..8a79e72 100644
+--- a/qemu/target/arm/cpu.h
++++ b/qemu/target/arm/cpu.h
+@@ -210,6 +210,13 @@ typedef struct CPUARMState {
+     uint32_t CF; /* 0 or 1 */
+     uint32_t VF; /* V is the bit 31. All other bits are undefined */
+     uint32_t ZF; /* Z set if zero.  */
++    /*
++     * VitaEMU: what a block is looked up with besides the address. The first is hflags with the
++     * three that the floating-point registers add, or all ones: see vita_note_flags().
++     */
++    uint32_t vita_flags;
++    uint32_t thumb; /* cpsr[5]. 0 = arm mode, 1 = thumb mode. */
++    uint32_t condexec_bits; /* IT bits.  cpsr[15:10,26:25].  */
+     /* Regs for A64 mode.  */
+     uint64_t xregs[32];
+     uint64_t pc;
+@@ -249,8 +256,6 @@ typedef struct CPUARMState {
+     /* cpsr flag cache for faster execution */
+     uint32_t QF; /* 0 or 1 */
+     uint32_t GE; /* cpsr[19:16] */
+-    uint32_t thumb; /* cpsr[5]. 0 = arm mode, 1 = thumb mode. */
+-    uint32_t condexec_bits; /* IT bits.  cpsr[15:10,26:25].  */
+     uint32_t btype;  /* BTI branch type.  spsr[11:10].  */
+     uint64_t daif; /* exception masks, in the bits they are in PSTATE */
+ 
+@@ -2683,6 +2688,11 @@ struct ARMCPRegInfo {
+  * defines at those coordinates (helper.c).
+  */
+ bool vita_cp_unmodelled(const ARMCPRegInfo *ri);
++/* VitaEMU: whether a core without EL2 always allows the access, so that nobody need ask when it is done */
++bool vita_cp_allowed(CPUARMState *env, const ARMCPRegInfo *ri, int el);
++/* VitaEMU: whether a write leaves alone all that hflags are made from */
++bool vita_cp_no_flags(const ARMCPRegInfo *ri);
++CPAccessResult vita_monitor_access(CPUARMState *env, const ARMCPRegInfo *ri, bool isread);
+ 
+ /*
+  * VitaEMU: from a register's write function: the value asks for something that
+@@ -3265,6 +3275,25 @@ FIELD(TBFLAG_A64, UNPRIV, 14, 1)
+  * Return the core mmu index for the current translation regime.
+  * This function is used by generic TCG code paths.
+  */
++/* VitaEMU: after every change of hflags, VECLEN, VECSTRIDE or FPEXC. All ones is for what vita_tb_little() does not do. */
++static inline void vita_note_flags(CPUARMState *env)
++{
++#ifndef TARGET_AARCH64
++    uint32_t f = env->hflags;
++
++    if (!env->uc->vita_system || (f & (R_TBFLAG_ANY_AARCH64_STATE_MASK | R_TBFLAG_ANY_SS_ACTIVE_MASK))) {
++        f = ~0u;
++    } else {
++        FIELD_DP32(f, TBFLAG_A32, VECLEN, env->vfp.vec_len, f);
++        FIELD_DP32(f, TBFLAG_A32, VECSTRIDE, env->vfp.vec_stride, f);
++        if (env->vfp.xregs[ARM_VFP_FPEXC] & (1 << 30)) {
++            FIELD_DP32(f, TBFLAG_A32, VFPEN, 1, f);
++        }
++    }
++    env->vita_flags = f;
++#endif
++}
++
+ static inline int cpu_mmu_index(CPUARMState *env, bool ifetch)
+ {
+     return FIELD_EX32(env->hflags, TBFLAG_ANY, MMUIDX);
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index 1cf8f3b..b0a4e99 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -1716,6 +1716,24 @@ static void vbar_write(CPUARMState *env, const ARMCPRegInfo *ri,
+  * the processor really defines among them is listed here; anything else is
+  * reported as unmodelled instead of being accepted.
+  */
++bool vita_cp_allowed(CPUARMState *env, const ARMCPRegInfo *ri, int el)
++{
++    if (!env->uc->vita_system || arm_feature(env, ARM_FEATURE_EL2) || arm_feature(env, ARM_FEATURE_V8) ||
++        arm_feature(env, ARM_FEATURE_XSCALE)) {
++        return false;
++    }
++    return ri->accessfn == access_tvm_trvm || ri->accessfn == cpacr_access ||
++           (ri->accessfn == vita_monitor_access && el > 0);
++}
++
++static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value);
++
++bool vita_cp_no_flags(const ARMCPRegInfo *ri)
++{
++    return ri->writefn == dacr_write || ri->writefn == contextidr_write || ri->writefn == vmsa_ttbr_write ||
++           ri->accessfn == vita_monitor_access;
++}
++
+ bool vita_cp_unmodelled(const ARMCPRegInfo *ri)
+ {
+     if (!ri->vita_wild) {
+@@ -12088,6 +12106,7 @@ static uint32_t rebuild_hflags_internal(CPUARMState *env)
+ void arm_rebuild_hflags(CPUARMState *env)
+ {
+     env->hflags = rebuild_hflags_internal(env);
++    vita_note_flags(env);
+ }
+ 
+ /*
+@@ -12100,6 +12119,7 @@ void HELPER(rebuild_hflags_m32_newel)(CPUARMState *env)
+     int fp_el = fp_exception_el(env, el);
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+     env->hflags = rebuild_hflags_m32(env, fp_el, mmu_idx);
++    vita_note_flags(env);
+ }
+ 
+ void HELPER(rebuild_hflags_m32)(CPUARMState *env, int el)
+@@ -12108,6 +12128,7 @@ void HELPER(rebuild_hflags_m32)(CPUARMState *env, int el)
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_m32(env, fp_el, mmu_idx);
++    vita_note_flags(env);
+ }
+ 
+ /*
+@@ -12120,6 +12141,7 @@ void HELPER(rebuild_hflags_a32_newel)(CPUARMState *env)
+     int fp_el = fp_exception_el(env, el);
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+     env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
++    vita_note_flags(env);
+ }
+ 
+ void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
+@@ -12128,6 +12150,7 @@ void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
++    vita_note_flags(env);
+ }
+ 
+ void HELPER(rebuild_hflags_a64)(CPUARMState *env, int el)
+@@ -12136,6 +12159,7 @@ void HELPER(rebuild_hflags_a64)(CPUARMState *env, int el)
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_a64(env, el, fp_el, mmu_idx);
++    vita_note_flags(env);
+ }
+ 
+ static inline void assert_hflags_rebuild_correctly(CPUARMState *env)
+diff --git a/qemu/target/arm/op_helper.c b/qemu/target/arm/op_helper.c
+index ed8b16d..874f9aa 100644
+--- a/qemu/target/arm/op_helper.c
++++ b/qemu/target/arm/op_helper.c
+@@ -537,6 +537,13 @@ uint32_t HELPER(cpsr_read)(CPUARMState *env)
+ void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
+ {
+     env->uc->vita_ra = GETPC();
++    /* VitaEMU: mostly only interrupts are masked or allowed, and on that hflags do not depend. */
++    if (env->uc->vita_system && !(mask & CACHED_CPSR_BITS & ~CPSR_AIF) &&
++        !(((env->uncached_cpsr & ~CPSR_AIF) ^ (val & ~CPSR_AIF)) & mask & ~CPSR_AIF) &&
++        !((env->daif ^ val) & mask & (CPSR_A | CPSR_F))) {
++        env->daif = (env->daif & ~(uint64_t)(mask & CPSR_I)) | (val & mask & CPSR_I);
++        return;
++    }
+     cpsr_write(env, val, mask, CPSRWriteByInstr);
+     /* TODO: Not all cpsr bits are relevant to hflags.  */
+     arm_rebuild_hflags(env);
+diff --git a/qemu/target/arm/translate-vfp.inc.c b/qemu/target/arm/translate-vfp.inc.c
+index 230d99c..f815e98 100644
+--- a/qemu/target/arm/translate-vfp.inc.c
++++ b/qemu/target/arm/translate-vfp.inc.c
+@@ -771,6 +771,16 @@ static bool trans_VMSR_VMRS(DisasContext *s, arg_VMSR_VMRS *a)
+              */
+             tmp = load_reg(s, a->rt);
+             tcg_gen_andi_i32(tcg_ctx, tmp, tmp, 1 << 30);
++            {
++                /* VitaEMU: see vita_note_flags(); all ones stay no flags at all */
++                TCGv_i32 flags = load_cpu_field(tcg_ctx, vita_flags);
++                TCGv_i32 on = tcg_temp_new_i32(tcg_ctx);
++
++                tcg_gen_shri_i32(tcg_ctx, on, tmp, 30);
++                tcg_gen_deposit_i32(tcg_ctx, flags, flags, on, R_TBFLAG_A32_VFPEN_SHIFT, 1);
++                tcg_temp_free_i32(tcg_ctx, on);
++                store_cpu_field(tcg_ctx, flags, vita_flags);
++            }
+             store_cpu_field(tcg_ctx, tmp, vfp.xregs[a->reg]);
+             gen_lookup_tb(s);
+             break;
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index 51e428c..646fe8b 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -7609,8 +7609,10 @@ static int disas_coproc_insn(DisasContext *s, uint32_t insn)
+             tmpptr = tcg_const_ptr(tcg_ctx, ri);
+             tcg_syn = tcg_const_i32(tcg_ctx, syndrome);
+             tcg_isread = tcg_const_i32(tcg_ctx, isread);
+-            gen_helper_access_check_cp_reg(tcg_ctx, tcg_ctx->cpu_env, tmpptr, tcg_syn,
+-                                           tcg_isread);
++            if (s->hstr_active || !vita_cp_allowed(s->uc->cpu->env_ptr, ri, s->current_el)) {
++                gen_helper_access_check_cp_reg(tcg_ctx, tcg_ctx->cpu_env, tmpptr, tcg_syn,
++                                               tcg_isread);
++            }
+             tcg_temp_free_ptr(tcg_ctx, tmpptr);
+             tcg_temp_free_i32(tcg_ctx, tcg_syn);
+             tcg_temp_free_i32(tcg_ctx, tcg_isread);
+@@ -7750,7 +7752,9 @@ static int disas_coproc_insn(DisasContext *s, uint32_t insn)
+              * must rebuild the hflags for the next TB.
+              */
+             TCGv_i32 tcg_el = tcg_const_i32(tcg_ctx, s->current_el);
+-            if (arm_dc_feature(s, ARM_FEATURE_M)) {
++            if (s->uc->vita_system && vita_cp_no_flags(ri)) {
++                /* VitaEMU: they are what they were */
++            } else if (arm_dc_feature(s, ARM_FEATURE_M)) {
+                 gen_helper_rebuild_hflags_m32(tcg_ctx, tcg_ctx->cpu_env, tcg_el);
+             } else {
+                 if (ri->type & ARM_CP_NEWEL) {
+diff --git a/qemu/target/arm/unicorn_arm.c b/qemu/target/arm/unicorn_arm.c
+index c2f35d9..add660f 100644
+--- a/qemu/target/arm/unicorn_arm.c
++++ b/qemu/target/arm/unicorn_arm.c
+@@ -467,6 +467,7 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
+         case UC_ARM_REG_FPEXC:
+             CHECK_REG_TYPE(int32_t);
+             env->vfp.xregs[ARM_VFP_FPEXC] = *(int32_t *)value;
++            vita_note_flags(env);
+             break;
+         case UC_ARM_REG_FPSCR:
+             CHECK_REG_TYPE(int32_t);
+@@ -855,8 +856,7 @@ static void vita_monitor_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ }
+ 
+ /* From user mode only while PMUSERENR says so. */
+-static CPAccessResult vita_monitor_access(CPUARMState *env,
+-                                          const ARMCPRegInfo *ri, bool isread)
++CPAccessResult vita_monitor_access(CPUARMState *env, const ARMCPRegInfo *ri, bool isread)
+ {
+     if (arm_current_el(env) == 0 && !(vita_monitor(env, 14 << 4, 0, 0) & 1)) {
+         return CP_ACCESS_TRAP;
+diff --git a/qemu/target/arm/vfp_helper.c b/qemu/target/arm/vfp_helper.c
+index eb3debf..bcef67e 100644
+--- a/qemu/target/arm/vfp_helper.c
++++ b/qemu/target/arm/vfp_helper.c
+@@ -193,6 +193,7 @@ void HELPER(vfp_set_fpscr)(CPUARMState *env, uint32_t val)
+     env->vfp.xregs[ARM_VFP_FPSCR] = val & 0xf7c80000;
+     env->vfp.vec_len = (val >> 16) & 7;
+     env->vfp.vec_stride = (val >> 20) & 3;
++    vita_note_flags(env);
+ 
+     /*
+      * The bit we set within fpscr_q is arbitrary; the register as a

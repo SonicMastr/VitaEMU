@@ -1,0 +1,71 @@
+diff --git a/qemu/accel/tcg/cpu-exec-common.c b/qemu/accel/tcg/cpu-exec-common.c
+index 1856fe0..177d5de 100644
+--- a/qemu/accel/tcg/cpu-exec-common.c
++++ b/qemu/accel/tcg/cpu-exec-common.c
+@@ -30,6 +30,46 @@ void cpu_loop_exit_noexc(CPUState *cpu)
+     cpu_loop_exit(cpu);
+ }
+ 
++#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
++/* What a function has to leave as it was: see osdep.h. "value" is not 0. */
++__attribute__((naked, noinline)) int vita_setjmp(void *to)
++{
++    __asm__("mov x1, sp\n\t"
++            "stp x19, x20, [x0]\n\t"
++            "stp x21, x22, [x0, #16]\n\t"
++            "stp x23, x24, [x0, #32]\n\t"
++            "stp x25, x26, [x0, #48]\n\t"
++            "stp x27, x28, [x0, #64]\n\t"
++            "stp x29, x30, [x0, #80]\n\t"
++            "stp d8, d9, [x0, #96]\n\t"
++            "stp d10, d11, [x0, #112]\n\t"
++            "stp d12, d13, [x0, #128]\n\t"
++            "stp d14, d15, [x0, #144]\n\t"
++            "str x1, [x0, #160]\n\t"
++            "mov w0, #0\n\t"
++            "ret");
++}
++
++__attribute__((naked, noinline, noreturn)) void vita_longjmp(void *from, int value)
++{
++    __asm__("ldp x19, x20, [x0]\n\t"
++            "ldp x21, x22, [x0, #16]\n\t"
++            "ldp x23, x24, [x0, #32]\n\t"
++            "ldp x25, x26, [x0, #48]\n\t"
++            "ldp x27, x28, [x0, #64]\n\t"
++            "ldp x29, x30, [x0, #80]\n\t"
++            "ldp d8, d9, [x0, #96]\n\t"
++            "ldp d10, d11, [x0, #112]\n\t"
++            "ldp d12, d13, [x0, #128]\n\t"
++            "ldp d14, d15, [x0, #144]\n\t"
++            "ldr x2, [x0, #160]\n\t"
++            "mov sp, x2\n\t"
++            "mov w0, w1\n\t"
++            "ret");
++}
++QEMU_BUILD_BUG_ON(sizeof(sigjmp_buf) < 168);
++#endif
++
+ void cpu_reloading_memory_map(void)
+ {
+ }
+diff --git a/qemu/include/qemu/osdep.h b/qemu/include/qemu/osdep.h
+index ad18b8d..57f9221 100644
+--- a/qemu/include/qemu/osdep.h
++++ b/qemu/include/qemu/osdep.h
+@@ -94,6 +94,15 @@ struct uc_struct;
+ /* setjmp must be declared before sysemu/os-win32.h
+  * because it is redefined there. */
+ #include <setjmp.h>
++#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
++/* VitaEMU: every entry into a core comes by here, and the system's looks after more than the registers */
++int vita_setjmp(void *to) __attribute__((returns_twice));
++void vita_longjmp(void *from, int value) __attribute__((noreturn));
++#undef sigsetjmp
++#undef siglongjmp
++#define sigsetjmp(env, savemask) vita_setjmp(env)
++#define siglongjmp(env, val) vita_longjmp(env, val)
++#endif
+ #include <signal.h>
+ 
+ #ifdef __OpenBSD__

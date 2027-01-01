@@ -170,17 +170,39 @@ std::unique_ptr<FileBlockDevice> FileBlockDevice::create(const std::filesystem::
 
 void FileBlockDevice::read(std::uint64_t lba, std::uint32_t count, std::span<std::uint8_t> out) {
     check_range(lba, count, out.size());
-    file_.clear();
-    file_.seekg(static_cast<std::streamoff>(lba * kSectorSize));
-    file_.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
-    if (!file_)
-        throw std::runtime_error("read failed on image " + path_.string());
+    const auto load = [&](std::span<std::uint8_t> to) {
+        file_.clear();
+        file_.seekg(static_cast<std::streamoff>(lba * kSectorSize));
+        file_.read(reinterpret_cast<char*>(to.data()), static_cast<std::streamsize>(to.size()));
+        if (!file_)
+            throw std::runtime_error("read failed on image " + path_.string());
+    };
+    const bool goes_on = lba == next_;
+    next_ = lba + count;
+    if (!goes_on)
+        ahead_.clear();
+    if (lba < ahead_at_ || lba + count > ahead_at_ + ahead_.size() / kSectorSize) {
+        if (!goes_on || count >= kAhead) {
+            load(out);
+            return;
+        }
+        ahead_.resize(static_cast<std::size_t>(std::min<std::uint64_t>(kAhead, sectors_ - lba) * kSectorSize));
+        ahead_at_ = lba;
+        try {
+            load(ahead_);
+        } catch (...) {
+            ahead_.clear();
+            throw;
+        }
+    }
+    std::copy_n(ahead_.begin() + static_cast<std::ptrdiff_t>((lba - ahead_at_) * kSectorSize), out.size(), out.begin());
 }
 
 void FileBlockDevice::write(std::uint64_t lba, std::uint32_t count, ByteSpan in) {
     check_range(lba, count, in.size());
     if (!writable_)
         throw std::runtime_error("image " + path_.string() + " is open read-only");
+    ahead_.clear();
     file_.clear();
     file_.seekp(static_cast<std::streamoff>(lba * kSectorSize));
     file_.write(reinterpret_cast<const char*>(in.data()), static_cast<std::streamsize>(in.size()));

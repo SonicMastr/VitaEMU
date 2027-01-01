@@ -52,7 +52,14 @@ public:
     void on_control_bus(std::uint32_t pc, std::uint32_t reg, bool write, std::uint32_t value, bool pending = false);
     // Whether any byte of [addr, addr + size) is in a masked range.
     bool masked(Addr addr, unsigned size = 1) const;
-    void note_instructions(std::uint64_t count);  // the CPU loop reports progress here
+    // The CPU loop reports progress here.
+    void note_instructions(std::uint64_t count) {
+        Window& w = windows_[selected_];
+        if (w.addresses == 0)
+            w.instructions = w.excused = 0;  // nothing is being polled: a computation, not a wait
+        else
+            waited(w, count);
+    }
     // So many can be reported before that may stop the run, whatever is read in between.
     std::uint64_t instructions_before_stop() const {
         const Window& w = windows_[selected_];
@@ -134,13 +141,17 @@ public:
     std::string describe(const MmioRecord& record) const;
 
 private:
+    struct Window;
     void record(const MmioRecord& record);
     void note(const MmioRecord& record);  // into the recent list and the trace, nothing more
     void restart_window();
+    void waited(Window& w, std::uint64_t count);  // note_instructions, while something is polled
 
     bool enabled_[kChannels] = {};
     std::function<void(const std::string&)> sink_;
     std::vector<std::pair<Addr, Addr>> masks_;
+    // Where on_access last met no mask, up to the nearest ones: a program stays with a device for a while.
+    std::uint64_t clear_from_ = 0, clear_to_ = 0;
     // The last sixteen.
     struct Recent {
         std::array<MmioRecord, 16> records;

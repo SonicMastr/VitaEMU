@@ -575,3 +575,85 @@ other.
 
 QEMU's decoder has Thumb's `pld` and `pldw` with the hints that do nothing. They now go to the hook of patch 0031 as ARM's do, so that
 a program's preloads are known where the caches are.
+
+### 0043-count-written-once.patch
+
+The count that a chain of blocks is given is known when `vita_grant()` writes it: whoever calls that has just made it 0. It was
+added to the 0 in memory, though, and then read again for `vita_granted`, at every turn, and the processor waited for these. Now
+both are written, and nothing is read.
+
+### 0044-less-around-the-code.patch
+
+On an ARM64 host the first instruction of a block holds nearly half of the samples of the translated code: the processor waits
+for the code itself, so what counts is less code in the blocks, and less work between them. All of it gives the same
+results.
+
+- `vita_adds` and `vita_subs` give N, C and V of a sum at once with the host's own flags, and not from the operands
+  afterwards. They have three outputs, so the register allocator now takes three. The four flags lie right after `regs`.
+- Neighbouring 32-bit loads and stores of the core's state are one `ldp` or `stp`.
+- `vita_range` checks the page once for all accesses of an LDM, STM, LDRD, STRD, VLDM or VSTM. If they do not lie on one page
+  of plain RAM, each of them goes the slow way, as before, so faults and devices see the same accesses in the same order.
+- Jumps are written in the state that `tb_reset_jump()` gives them, hot and cold code wait for the instruction cache
+  together, and to link two blocks does not wait.
+- The usual way through the lookup of a block is small, and the rest is a function of its own.
+- `uc_vita_set_compare()` takes a function that compares pages of code with what was translated. Those that are due are
+  collected and given to it together, so that the caller can share them out between threads.
+
+### 0045-one-page-dropped.patch
+
+An invalidation of one page (TLBIMVA, TLBIMVAA) dropped all that was kept for the other address spaces (0012), and the
+inner-shareable ones emptied everything in the other cores: 74,000 times in the first 34 seconds of 3.74, which then walked the
+tables 3.8 million times. Now it is that page everywhere, as in the processor, and there are 1.2 million walks.
+
+- The current space drops it at once. The others do when they are entered, from a list of the last 16; a space that was away
+  for longer starts empty.
+- If it can be part of a large page or section, all of that goes, and not the whole table: which megabytes have such a page is
+  noted.
+- `UC_VITA_TRACE_TRANSLATIONS` says whether it is one page and which, and `uc_vita_drop()` takes `UC_VITA_DROP_PAGE`.
+- When a page of RAM gets its first code, all kept translations of all cores were searched for one that may write to it.
+  `vita_page_written()` notes which cores have such a one, mostly none.
+
+### 0046-no-idle-checks.patch
+
+What a turn did again and again with the same answer:
+
+- `vita_cp_allowed()`: DACR, CONTEXTIDR, TTBR, CPACR and, outside user mode, the performance monitor are asked for 14 million
+  times in the first 34 seconds of 3.74 whether the access is trapped. Only EL2 could do that, and this processor has none.
+- `vita_cp_no_flags()`: a write of these, but for CPACR, changes nothing that `hflags` are made from.
+- `vita_note_flags()` keeps in one word what a block is looked up with besides address, state and IT bits. The look-up put it
+  together from five places each time. All ones stand for what the quick way does not do, and match no block.
+- CPS and MSR that only mask or allow interrupts change that bit and no more.
+- If the look-up of a block fails because the TLB had put its page aside, it is fetched and the quick way tried again, before
+  the table of all blocks is.
+
+### 0047-masks-and-spaces.patch
+
+- CPSID I and CPSIE I are three instructions of generated code; MSR, which has to look at more, does without the registers that
+  the long way needs. The block ends there as before.
+- The kernel goes to and fro between two address spaces, by DACR: the one entered last from here is compared first.
+
+### 0048-writes-beside-code.patch
+
+- A page that has both code and data keeps its map of where the code is while blocks come and go: to make the map, or to do
+  without, all of the page's blocks are visited, most of them in no cache. It is made at the first write. A bit of a block that
+  is no more only costs a visit in vain, after which the map is made again.
+- Which translations have to be told that a page has code now is seen from the entry alone, without its other half in
+  another table.
+- LSL, LSR and ASR by a register with flags, and RBIT, are generated code.
+- Tried without gain: blocks translated ahead, one instruction cache maintenance for several (the maintenance takes as long
+  for one line as for 24, but too many of the blocks never run), and fetching the next block's place for writing.
+
+### 0049-shorter-setjmp.patch
+
+On an ARM64 Mac, the setjmp() at every entry into a core and the longjmp() out of it keep and give back the registers that a
+function has to leave as they were, and nothing else: macOS's do several times as much.
+
+### 0050-aligned-stack.patch
+
+Words at a distance from SP or PC that is a multiple of four, and all halfwords, are taken for aligned: one mask then says
+both that the page is the right one and that the access does not go beyond it, instead of an addition and a mask. One that is
+unaligned all the same takes the slow way and is done right there.
+
+Tried without gain: the same for every word (too many are unaligned: 2 % slower), also with a block made again when it meets
+one; dropping at once what is left of a page's code when other code is being copied over it; and fetching the code a core
+goes on with at the end of its turn.

@@ -1,0 +1,101 @@
+diff --git a/qemu/include/exec/memop.h b/qemu/include/exec/memop.h
+index 529d07b..e1207c8 100644
+--- a/qemu/include/exec/memop.h
++++ b/qemu/include/exec/memop.h
+@@ -76,6 +76,8 @@ typedef enum MemOp {
+     MO_ALIGN_16 = 4 << MO_ASHIFT,
+     MO_ALIGN_32 = 5 << MO_ASHIFT,
+     MO_ALIGN_64 = 6 << MO_ASHIFT,
++    /* VitaEMU: it is hardly ever unaligned. That is no fault, but takes the slow way. */
++    MO_VITA_EVEN = 1 << 7,
+ 
+     /* Combinations of the above, for ease of use.  */
+     MO_UB    = MO_8,
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index 56eb47f..408a97c 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -1276,6 +1276,15 @@ static inline TCGv gen_aa32_addr(DisasContext *s, TCGv_i32 a32, MemOp op)
+     return addr;
+ }
+ 
++/* VitaEMU: whether the address is sure to be, or as good as, a multiple of the size: see op_load_ri() */
++static MemOp vita_even(DisasContext *s, MemOp opc)
++{
++    const bool even = s->vita_even || (opc & MO_SIZE) == MO_16;
++
++    s->vita_even = false;
++    return even && !(opc & MO_AMASK) && (opc & MO_SIZE) != MO_8 ? MO_VITA_EVEN : 0;
++}
++
+ static void gen_aa32_ld_i32(DisasContext *s, TCGv_i32 val, TCGv_i32 a32,
+                             int index, MemOp opc)
+ {
+@@ -1291,7 +1300,7 @@ static void gen_aa32_ld_i32(DisasContext *s, TCGv_i32 val, TCGv_i32 a32,
+ 
+     vita_touch(s, a32, UC_VITA_TOUCH_LOAD, index, opc);
+     addr = gen_aa32_addr(s, a32, opc);
+-    tcg_gen_qemu_ld_i32(tcg_ctx, val, addr, index, opc);
++    tcg_gen_qemu_ld_i32(tcg_ctx, val, addr, index, opc | vita_even(s, opc));
+     tcg_temp_free(tcg_ctx, addr);
+ }
+ 
+@@ -1310,7 +1319,7 @@ static void gen_aa32_st_i32(DisasContext *s, TCGv_i32 val, TCGv_i32 a32,
+ 
+     vita_touch(s, a32, UC_VITA_TOUCH_STORE, index, opc);
+     addr = gen_aa32_addr(s, a32, opc);
+-    tcg_gen_qemu_st_i32(tcg_ctx, val, addr, index, opc);
++    tcg_gen_qemu_st_i32(tcg_ctx, val, addr, index, opc | vita_even(s, opc));
+     tcg_temp_free(tcg_ctx, addr);
+ }
+ 
+@@ -9591,6 +9600,7 @@ static bool op_load_ri(DisasContext *s, arg_ldst_ri *a,
+     addr = op_addr_ri_pre(s, a);
+ 
+     tmp = tcg_temp_new_i32(tcg_ctx);
++    s->vita_even = (a->rn == 13 || a->rn == 15) && !(a->imm & 3);
+     gen_aa32_ld_i32(s, tmp, addr, mem_idx, mop | s->be_data);
+     disas_set_da_iss(s, mop, issinfo);
+ 
+@@ -9613,6 +9623,7 @@ static bool op_store_ri(DisasContext *s, arg_ldst_ri *a,
+     addr = op_addr_ri_pre(s, a);
+ 
+     tmp = load_reg(s, a->rt);
++    s->vita_even = a->rn == 13 && !(a->imm & 3);
+     gen_aa32_st_i32(s, tmp, addr, mem_idx, mop | s->be_data);
+     disas_set_da_iss(s, mop, issinfo);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+@@ -11769,6 +11780,7 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+ 
+     // unicorn handle
+     dc->uc = uc;
++    dc->vita_even = false;
+     dc->isar = &cpu->isar;
+     dc->condjmp = 0;
+ 
+diff --git a/qemu/target/arm/translate.h b/qemu/target/arm/translate.h
+index 2a3a9c4..cfd4ff6 100644
+--- a/qemu/target/arm/translate.h
++++ b/qemu/target/arm/translate.h
+@@ -74,6 +74,7 @@ typedef struct DisasContext {
+     bool is_ldex;
+     /* VitaEMU: which uc_vita_count this instruction has been counted as, a bit each */
+     uint32_t vita_counted;
++    bool vita_even; /* VitaEMU: the next load or store is at an aligned address */
+     uint32_t vita_line; /* VitaEMU: the line of the last fetch that was told, and 1 */
+     /* True if AccType_UNPRIV should be used for LDTR et al */
+     bool unpriv;
+diff --git a/qemu/tcg/aarch64/tcg-target.inc.c b/qemu/tcg/aarch64/tcg-target.inc.c
+index 6ffc130..d810c55 100644
+--- a/qemu/tcg/aarch64/tcg-target.inc.c
++++ b/qemu/tcg/aarch64/tcg-target.inc.c
+@@ -1816,6 +1816,9 @@ static bool tcg_out_tlb_read(TCGContext *s, TCGReg addr_reg, MemOp opc,
+        cross pages using the address of the last byte of the access.  */
+     if (a_bits >= s_bits) {
+         x3 = addr_reg;
++    } else if (TARGET_LONG_BITS == 32 && (opc & MO_VITA_EVEN)) {
++        x3 = addr_reg;
++        a_mask = s_mask;
+     } else {
+         tcg_out_insn(s, 3401, ADDI, TARGET_LONG_BITS == 64,
+                      TCG_REG_X3, addr_reg, s_mask - a_mask);

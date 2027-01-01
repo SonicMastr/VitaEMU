@@ -1,0 +1,292 @@
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index 6897df1..a47aa1c 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -1405,6 +1405,7 @@ void vita_protect_code(CPUState *cpu, ram_addr_t page)
+ {
+     struct uc_struct *uc = cpu->uc;
+     CPUArchState *env = cpu->env_ptr;
++    const uintptr_t host = (uintptr_t)qemu_map_ram_ptr(uc, NULL, page); /* the entries say it without their other half */
+     int space;
+ 
+     for (space = 0; space < VITA_SPACES; space++) {
+@@ -1420,10 +1421,9 @@ void vita_protect_code(CPUState *cpu, ram_addr_t page)
+ 
+             for (i = 0; i < n + CPU_VTLB_SIZE; i++) {
+                 CPUTLBEntry *e = i < n ? &f[mmu_idx].table[i] : &d->vtable[i - n];
+-                CPUIOTLBEntry *io = i < n ? &d->iotlb[i] : &d->viotlb[i - n];
+ 
+                 if (!(e->addr_write & (TLB_INVALID_MASK | TLB_MMIO | TLB_DISCARD_WRITE | TLB_NOTDIRTY)) &&
+-                    (ram_addr_t)(io->addr + (e->addr_write & TARGET_PAGE_MASK)) == page) {
++                    (uintptr_t)(e->addend + (e->addr_write & TARGET_PAGE_MASK)) == host) {
+                     e->addr_write |= TLB_NOTDIRTY;
+                 }
+             }
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index 9c7a682..490342d 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -83,6 +83,7 @@ typedef struct PageDesc {
+        of lookups we do to a given page to use a bitmap */
+     unsigned long *code_bitmap;
+     unsigned int code_write_count;
++    bool vita_gone; /* VitaEMU: the bitmap may have bits of blocks that are no more */
+     struct VitaPage *vita; /* VitaEMU: kept once there has been code */
+     uint32_t vita_writers; /* cores that may write to it the quick way, a bit for each */
+ } PageDesc;
+@@ -1446,6 +1447,20 @@ static inline void invalidate_page_bitmap(PageDesc *p)
+     g_free(p->code_bitmap);
+     p->code_bitmap = NULL;
+     p->code_write_count = 0;
++    p->vita_gone = false;
++}
++
++/*
++ * VitaEMU: a page that is written to beside its code keeps its bitmap while blocks come and go, for to make it all of
++ * them are visited. A bit too many only means a visit in vain, and then it is made again.
++ */
++static inline void vita_bitmap_gone(PageDesc *p)
++{
++    if (p->first_tb) {
++        p->vita_gone = true;
++    } else {
++        invalidate_page_bitmap(p);
++    }
+ }
+ 
+ static void tb_clean_internal(void **p, int x)
+@@ -1725,11 +1740,11 @@ static void do_tb_phys_invalidate(TCGContext *tcg_ctx, TranslationBlock *tb, boo
+     if (rm_from_page_list) {
+         p = page_find(tcg_ctx->uc, tb->page_addr[0] >> TARGET_PAGE_BITS);
+         tb_page_remove(p, tb);
+-        invalidate_page_bitmap(p);
++        vita_bitmap_gone(p);
+         if (tb->page_addr[1] != -1) {
+             p = page_find(tcg_ctx->uc, tb->page_addr[1] >> TARGET_PAGE_BITS);
+             tb_page_remove(p, tb);
+-            invalidate_page_bitmap(p);
++            vita_bitmap_gone(p);
+         }
+     }
+ 
+@@ -1766,29 +1781,38 @@ void tb_phys_invalidate(TCGContext *tcg_ctx, TranslationBlock *tb, tb_page_addr_
+ }
+ 
+ /* call with @p->lock held */
++static void vita_bitmap_add(struct uc_struct *uc, PageDesc *p, TranslationBlock *tb, int n)
++{
++    int tb_start, tb_end;
++
++    /* NOTE: this is subtle as a TB may span two physical pages */
++    if (n == 0) {
++        /* NOTE: tb_end may be after the end of the page, but
++           it is not a problem */
++        tb_start = tb->pc & ~TARGET_PAGE_MASK;
++        tb_end = tb_start + tb->size;
++        if (tb_end > TARGET_PAGE_SIZE) {
++            tb_end = TARGET_PAGE_SIZE;
++        }
++    } else {
++        tb_start = 0;
++        tb_end = ((tb->pc + tb->size) & ~TARGET_PAGE_MASK);
++    }
++    qemu_bitmap_set(p->code_bitmap, tb_start, tb_end - tb_start);
++}
++
+ static void build_page_bitmap(struct uc_struct *uc, PageDesc *p)
+ {
+-    int n, tb_start, tb_end;
++    int n;
+     TranslationBlock *tb;
+ 
+     assert_page_locked(p);
++    g_free(p->code_bitmap);
+     p->code_bitmap = bitmap_new(TARGET_PAGE_SIZE);
++    p->vita_gone = false;
+ 
+     PAGE_FOR_EACH_TB(p, tb, n) {
+-        /* NOTE: this is subtle as a TB may span two physical pages */
+-        if (n == 0) {
+-            /* NOTE: tb_end may be after the end of the page, but
+-               it is not a problem */
+-            tb_start = tb->pc & ~TARGET_PAGE_MASK;
+-            tb_end = tb_start + tb->size;
+-            if (tb_end > TARGET_PAGE_SIZE) {
+-                tb_end = TARGET_PAGE_SIZE;
+-             }
+-        } else {
+-            tb_start = 0;
+-            tb_end = ((tb->pc + tb->size) & ~TARGET_PAGE_MASK);
+-        }
+-        qemu_bitmap_set(p->code_bitmap, tb_start, tb_end - tb_start);
++        vita_bitmap_add(uc, p, tb, n);
+     }
+ }
+ 
+@@ -1808,7 +1832,9 @@ static inline void tb_page_add(struct uc_struct *uc, PageDesc *p, TranslationBlo
+     tb->page_next[n] = p->first_tb;
+     page_already_protected = p->first_tb != (uintptr_t)NULL;
+     p->first_tb = (uintptr_t)tb | n;
+-    invalidate_page_bitmap(p);
++    if (p->code_bitmap) {
++        vita_bitmap_add(uc, p, tb, n);
++    }
+ 
+     /* if some code is already present, then the pages are already
+        protected. So we handle the case where only the first TB is
+@@ -2284,7 +2310,7 @@ void tb_invalidate_phys_page_fast(struct uc_struct *uc, struct page_collection *
+ 
+     assert_page_locked(p);
+     if (!p->code_bitmap &&
+-        ++p->code_write_count >= SMC_BITMAP_USE_THRESHOLD) {
++        ++p->code_write_count >= (uc->vita_system ? 1 : SMC_BITMAP_USE_THRESHOLD)) {
+         build_page_bitmap(uc, p);
+     }
+     if (p->code_bitmap) {
+@@ -2294,10 +2320,18 @@ void tb_invalidate_phys_page_fast(struct uc_struct *uc, struct page_collection *
+         nr = start & ~TARGET_PAGE_MASK;
+         b = p->code_bitmap[BIT_WORD(nr)] >> (nr & (BITS_PER_LONG - 1));
+         if (b & ((1 << len) - 1)) {
+-            goto do_invalidate;
++            const bool gone = p->vita_gone;
++
++            p->vita_gone = false;
++            tb_invalidate_phys_page_range__locked(uc, pages, p, start, start + len,
++                                                  retaddr);
++            if (p->code_bitmap && gone && !p->vita_gone) {
++                build_page_bitmap(uc, p); /* nothing was there */
++            } else {
++                p->vita_gone |= gone;
++            }
+         }
+     } else {
+-    do_invalidate:
+         tb_invalidate_phys_page_range__locked(uc, pages, p, start, start + len,
+                                               retaddr);
+     }
+diff --git a/qemu/include/tcg/tcg-opc.h b/qemu/include/tcg/tcg-opc.h
+index 072a93d..ed022fb 100644
+--- a/qemu/include/tcg/tcg-opc.h
++++ b/qemu/include/tcg/tcg-opc.h
+@@ -51,6 +51,7 @@ DEF(mb, 0, 0, 1, 0)
+ /* VitaEMU: see tcg.h */
+ DEF(vita_adds, 3, 2, 0, IMPL(TCG_TARGET_HAS_vita_flags))
+ DEF(vita_subs, 3, 2, 0, IMPL(TCG_TARGET_HAS_vita_flags))
++DEF(vita_rbit, 1, 1, 0, IMPL(TCG_TARGET_HAS_vita_flags))
+ DEF(vita_range, 0, 1, 3, TCG_OPF_CALL_CLOBBER | IMPL(TCG_TARGET_HAS_vita_range))
+ DEF(vita_vfp, 0, 0, 4, TCG_OPF_SIDE_EFFECTS | IMPL(TCG_TARGET_HAS_vita_vfp))
+ DEF(vita_neon, 0, 0, 4, TCG_OPF_SIDE_EFFECTS | IMPL(TCG_TARGET_HAS_vita_vfp))
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index 7fa03cf..56eb47f 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -898,10 +898,64 @@ static inline void gen_arm_shift_im(TCGContext *tcg_ctx, TCGv_i32 var, int shift
+     }
+ };
+ 
++/*
++ * VitaEMU: LSL, LSR and ASR by a register, with flags. The carry goes in at the end where the last bit that is shifted
++ * out arrives, so that it stays what it was if there is no shift; 63 places are as good as any more.
++ */
++static void vita_shift_cc(TCGContext *tcg_ctx, TCGv_i32 var, int shiftop, TCGv_i32 shift)
++{
++    TCGv_i64 wide = tcg_temp_new_i64(tcg_ctx), other = tcg_temp_new_i64(tcg_ctx);
++    TCGv_i32 most = tcg_const_i32(tcg_ctx, 63), by = tcg_temp_new_i32(tcg_ctx);
++
++    tcg_gen_andi_i32(tcg_ctx, by, shift, 0xff);
++    tcg_gen_umin_i32(tcg_ctx, by, by, most);
++    if (shiftop == 0) {
++        tcg_gen_concat_i32_i64(tcg_ctx, wide, var, tcg_ctx->cpu_CF);
++        tcg_gen_extu_i32_i64(tcg_ctx, other, by);
++        tcg_gen_shl_i64(tcg_ctx, wide, wide, other);
++        tcg_gen_extrl_i64_i32(tcg_ctx, var, wide);
++        tcg_gen_shri_i64(tcg_ctx, wide, wide, 32);
++    } else {
++        if (shiftop == 1) {
++            tcg_gen_extu_i32_i64(tcg_ctx, wide, var);
++        } else {
++            tcg_gen_ext_i32_i64(tcg_ctx, wide, var);
++        }
++        tcg_gen_shli_i64(tcg_ctx, wide, wide, 1);
++        tcg_gen_extu_i32_i64(tcg_ctx, other, tcg_ctx->cpu_CF);
++        tcg_gen_or_i64(tcg_ctx, wide, wide, other);
++        tcg_gen_extu_i32_i64(tcg_ctx, other, by);
++        if (shiftop == 1) {
++            tcg_gen_shr_i64(tcg_ctx, wide, wide, other);
++        } else {
++            tcg_gen_sar_i64(tcg_ctx, wide, wide, other);
++        }
++        tcg_gen_shri_i64(tcg_ctx, other, wide, 1);
++        tcg_gen_extrl_i64_i32(tcg_ctx, var, other);
++    }
++    tcg_gen_extrl_i64_i32(tcg_ctx, tcg_ctx->cpu_CF, wide);
++    tcg_gen_andi_i32(tcg_ctx, tcg_ctx->cpu_CF, tcg_ctx->cpu_CF, 1);
++    tcg_temp_free_i64(tcg_ctx, wide);
++    tcg_temp_free_i64(tcg_ctx, other);
++    tcg_temp_free_i32(tcg_ctx, most);
++    tcg_temp_free_i32(tcg_ctx, by);
++}
++
++static void vita_rbit(TCGContext *tcg_ctx, TCGv_i32 to, TCGv_i32 from)
++{
++    if (TCG_TARGET_HAS_vita_flags) {
++        tcg_gen_op2_i32(tcg_ctx, INDEX_op_vita_rbit, to, from);
++    } else {
++        gen_helper_rbit(tcg_ctx, to, from);
++    }
++}
++
+ static inline void gen_arm_shift_reg(TCGContext *tcg_ctx, TCGv_i32 var, int shiftop,
+                                      TCGv_i32 shift, int flags)
+ {
+-    if (flags) {
++    if (flags && shiftop != 3 && TCG_TARGET_REG_BITS == 64) {
++        vita_shift_cc(tcg_ctx, var, shiftop, shift);
++    } else if (flags) {
+         switch (shiftop) {
+         case 0: gen_helper_shl_cc(tcg_ctx, var, tcg_ctx->cpu_env, var, shift); break;
+         case 1: gen_helper_shr_cc(tcg_ctx, var, tcg_ctx->cpu_env, var, shift); break;
+@@ -10466,7 +10520,7 @@ static bool trans_RBIT(DisasContext *s, arg_rr *a)
+     if (!ENABLE_ARCH_6T2) {
+         return false;
+     }
+-    return op_rr(s, a, gen_helper_rbit);
++    return op_rr(s, a, vita_rbit);
+ }
+ 
+ /*
+diff --git a/qemu/tcg/aarch64/tcg-target.inc.c b/qemu/tcg/aarch64/tcg-target.inc.c
+index d5cfcc0..6ffc130 100644
+--- a/qemu/tcg/aarch64/tcg-target.inc.c
++++ b/qemu/tcg/aarch64/tcg-target.inc.c
+@@ -2404,6 +2404,9 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
+     case INDEX_op_vita_range:
+         tcg_out_vita_range(s, a0, a1, a2, args[3] >> 1, args[3] & 1);
+         break;
++    case INDEX_op_vita_rbit:
++        tcg_out_insn(s, 3507, RBIT, TCG_TYPE_I32, a0, a1);
++        break;
+     case INDEX_op_vita_adds:
+     case INDEX_op_vita_subs:
+         {
+@@ -2814,6 +2817,8 @@ static const TCGTargetOpDef *tcg_target_op_def(TCGOpcode op)
+     case INDEX_op_vita_adds:
+     case INDEX_op_vita_subs:
+         return &flags;
++    case INDEX_op_vita_rbit:
++        return &r_r;
+     case INDEX_op_vita_range:
+         return &l;
+ 
+diff --git a/qemu/tcg/tcg.c b/qemu/tcg/tcg.c
+index 1673094..5163a0c 100644
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -1223,6 +1223,7 @@ bool tcg_op_supported(TCGOpcode op)
+         return TCG_TARGET_HAS_vita_range;
+     case INDEX_op_vita_adds:
+     case INDEX_op_vita_subs:
++    case INDEX_op_vita_rbit:
+         return TCG_TARGET_HAS_vita_flags;
+     case INDEX_op_vita_start:
+         return TCG_TARGET_HAS_vita_start;

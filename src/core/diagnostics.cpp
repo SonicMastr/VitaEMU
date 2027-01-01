@@ -12,7 +12,10 @@ void Diagnostics::enable(Channel channel, bool on) { enabled_[static_cast<int>(c
 
 void Diagnostics::set_sink(std::function<void(const std::string&)> sink) { sink_ = std::move(sink); }
 
-void Diagnostics::mask_range(Addr base, Addr size) { masks_.emplace_back(base, size); }
+void Diagnostics::mask_range(Addr base, Addr size) {
+    masks_.emplace_back(base, size);
+    clear_to_ = 0;
+}
 
 void Diagnostics::begin_anew() {
     recent_ = {};
@@ -69,7 +72,19 @@ void Diagnostics::on_access(std::uint32_t pc, Addr addr, unsigned size, bool wri
     r.addr = addr;
     r.size = size;
     r.write = write;
-    r.masked = masked(addr, size);
+    if (addr < clear_from_ || std::uint64_t{addr} + size > clear_to_) {
+        r.masked = masked(addr, size);
+        if (!r.masked) {
+            clear_from_ = 0;
+            clear_to_ = std::uint64_t{1} << 32;
+            for (const auto& [base, length] : masks_) {
+                if (base > addr)
+                    clear_to_ = std::min<std::uint64_t>(clear_to_, base);
+                else
+                    clear_from_ = std::max(clear_from_, std::uint64_t{base} + length);
+            }
+        }
+    }
     r.value = r.masked ? 0 : value;
     record(r);
 }
@@ -180,12 +195,7 @@ void Diagnostics::record(const MmioRecord& r) {
     reading_ |= 1u << selected_;
 }
 
-void Diagnostics::note_instructions(std::uint64_t count) {
-    Window& w = windows_[selected_];
-    if (w.addresses == 0) {
-        w.instructions = w.excused = 0;  // nothing is being polled: a computation, not a wait
-        return;
-    }
+void Diagnostics::waited(Window& w, std::uint64_t count) {
     since_read_[selected_] += count;
     if (since_read_[selected_] > stuck_window_ / 4) {
         restart_window();  // the reads stopped: it is computing, not waiting
