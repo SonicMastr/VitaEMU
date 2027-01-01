@@ -596,6 +596,7 @@ TEST(kernel_second_boot) {
     const fs_path fw = env_or_skip("VITAEMU_FW_365");
     const fs_path key_dir = env_or_skip("VITAEMU_KEYS");
     RealFirmware real(fw, key_dir, {32});  // what the first start writes stays in its storage
+    real.console.set_memory_card(true);    // so that it does not restart: kernel_turns_its_card_on
     std::array<Picoseconds, 2> shell{};
     for (Picoseconds& at : shell) {
         Skbl s(real);
@@ -615,6 +616,24 @@ TEST(kernel_second_boot) {
         CHECK(!s.vm.cmep.diag.stopped() && at != 0 && iftu(0x10A0) == 1);
     }
     std::printf("  the shell's layer after %llu and %llu ms\n", shell[0] / 1'000'000'000, shell[1] / 1'000'000'000);
+}
+
+// As it is installed a console has storage for a memory card of its own, but does not use it. With no card in the slot
+// either, the shell turns it on as it first starts, in the syscon's settings, and has the console restart.
+TEST(kernel_turns_its_card_on) {
+    const fs_path fw = env_or_skip("VITAEMU_FW_365");
+    const fs_path key_dir = env_or_skip("VITAEMU_KEYS");
+    RealFirmware real(fw, key_dir, {32});
+    CHECK(!real.console.memory_card());
+    Skbl s(real);
+    auto end = VitaMachine::End::Budget;
+    while (s.vm.scheduler.now() < 9'000'000'000'000 && !s.vm.cmep.diag.stopped() && end != VitaMachine::End::PoweredOff)
+        end = s.vm.run(1'000'000);
+    CHECK(!s.vm.cmep.diag.stopped() && end == VitaMachine::End::PoweredOff);
+    std::printf("  it restarts after %llu ms\n", s.vm.scheduler.now() / 1'000'000'000);
+    const Bytes settings = s.vm.take_ernie()->memory().nvs;
+    std::ranges::copy(ByteSpan(settings).first(real.console.nvs().size()), real.console.nvs().begin());
+    CHECK(real.console.memory_card());
 }
 
 // With the network's adapter in the connector the kernel makes port 2 a host, finds the
@@ -859,6 +878,7 @@ TEST(console_sleeps_between_runs) {
     const fs_path fw = env_or_skip("VITAEMU_FW_365");
     const fs_path key_dir = env_or_skip("VITAEMU_KEYS");
     RealFirmware real(fw, key_dir, {32});
+    real.console.set_memory_card(true);  // or it restarts once: kernel_turns_its_card_on
     constexpr Picoseconds kSecond = 1'000'000'000'000;
     std::vector<std::string> lines;
     std::shared_ptr<SleepingConsole> asleep = std::make_shared<SleepingConsole>();
@@ -1052,6 +1072,7 @@ TEST(kernel_refuses_memory_stick) {
     const fs_path fw = env_or_skip("VITAEMU_FW_365");
     const fs_path key_dir = env_or_skip("VITAEMU_KEYS");
     RealFirmware real(fw, key_dir, {32});
+    real.console.set_memory_card(true);  // or it restarts once: kernel_turns_its_card_on
     Skbl s(real);
     std::vector<std::string> said;
     s.vm.cmep.diag.set_sink([&](const std::string& line) {

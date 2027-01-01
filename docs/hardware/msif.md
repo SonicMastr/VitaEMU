@@ -83,7 +83,7 @@ What the 3.65 firmware does then, seen in runs with cards of 8, 32 and 64 GB:
 | the card is empty, or comes from a PC | offers to format it. After that it restarts, and uses the card |
 | it was formatted by a console | mounts it at once: `ux0:`, with the usual directories |
 | taken out while it runs | "The memory card has been removed", and a restart, even if the card is back in the slot by then |
-| the console's card in its own eMMC is on | that one is `ux0:`; the SD card is not |
+| the console's card in its own eMMC is on | turns that one off and restarts, and then uses this one. A console whose partitions have no rights ([kernel-start.md](../boot/kernel-start.md), step 10) keeps its own as `ux0:` |
 
 The console formats a card from a PC for a reason: it looks for Sony's own partition table in sector 0, with a
 partition for the media id (code 13, at sector `0x8000`) and the exFAT one (code 8, at `0x10000`). Beside it stands an

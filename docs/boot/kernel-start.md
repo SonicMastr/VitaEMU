@@ -60,7 +60,9 @@ firmware here; **psp2** and **wiki** are those sources' claims.
     `vd0`, `tm0`, `ur0`, `ux0`, `pd0`. A partition that is not formatted is refused, and the
     shell then ends in an error of its own; the installer therefore formats them
     ([STANDINS](../STANDINS.md), row 13). The first writes to the card are here, CMD24 for
-    one block and CMD25 for more.
+    one block and CMD25 for more. Each partition has rights in the table of the storage's first sector, and without them
+    `ux0` is there for the kernel but not for the shell. With them, and with no card in the slot, the shell's first start turns the
+    console's own card on (bit 0 of the syscon's setting `0x486`) and restarts the console, once.
 11. **The shell (seen).** `SceShell` starts as a user process about two seconds in, loads its
     libraries, starts the GPU's microkernel and draws with it. What it draws is laid over the
     logo's plane by the IFTU. A console whose clock has never been set takes the time of its communication

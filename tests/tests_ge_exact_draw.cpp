@@ -710,7 +710,7 @@ std::uint32_t drawn_as_on_the_vita(bool exact, unsigned what) {
         const unsigned doubled = what >> 4 & 1;
         r.cmd(c::tfunc, five_in ? 1 << 8 | doubled << 16 : (what >> 8 & 15) | (what & 1) << 8 | doubled << 16);
         r.cmd(c::tec, 0xE08020);
-        rows(five_in ? 64 : 256, false);
+        rows(five_in ? 64.0f : 256.0f, false);
     } else if (part == 5) {  // a row for each amount of fog, from the distance as the PlayStation's emulator has it
         constexpr std::uint32_t kFog[] = {0, 0xFFFFFF, 0xE08020, 0x7F8001};
         r.camera();

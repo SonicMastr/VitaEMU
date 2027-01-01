@@ -1393,17 +1393,21 @@ Seen seen_part(const std::array<const float*, 3>& corners, const std::array<floa
     }
     const auto cut = [&](auto&& inside) {
         std::size_t kept = 0;
+        // Each cut adds one corner at most, but for a sliver whose corners rounding puts on either side in turns.
+        const auto keep = [&](const At& at) {
+            if (kept < left.size())
+                left[kept++] = at;
+        };
         for (std::size_t n = 0; n < count; n++) {
             const At& a = of[n];
             const At& b = of[(n + 1) % count];
             const double da = inside(a);
             const double db = inside(b);
             if (da >= 0)
-                left[kept++] = a;
+                keep(a);
             if ((da >= 0) != (db >= 0)) {
                 const double t = da / (da - db);
-                left[kept++] = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t,
-                                a.w + (b.w - a.w) * t};
+                keep({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t});
             }
         }
         std::swap(of, left);
@@ -1437,8 +1441,6 @@ Seen seen_part(const std::array<const float*, 3>& corners, const std::array<floa
 
 }  // namespace
 
-// A triangle has as much of its area in the picture as the box round it. Only one that is partly behind the eye is
-// cut: its corners say nothing about how much of the picture it covers.
 void Renderer::take_memory(Target& target, std::size_t number, const std::vector<InPicture>& shapes,
                            std::vector<Page>& pages) {
     const Draw& draw = target.draws[number];
@@ -1453,6 +1455,8 @@ void Renderer::take_memory(Target& target, std::size_t number, const std::vector
     }
 }
 
+// A triangle has as much of its area in the picture as the box round it. Only one that is partly behind the eye is
+// cut: its corners say nothing about how much of the picture it covers.
 void Renderer::measure(const Target& target, Draw& draw, std::vector<InPicture>* shapes) {
     const State& state = draw.state;
     const unsigned width = (target.screen & 0xFFF) + 1;
@@ -3379,7 +3383,7 @@ void Renderer::Tile::run(const Shading& s, const Triangle* t, unsigned tile_x, u
             to[n] += (from ? below : over)[n];
     };
     const auto registers = [&](unsigned reg) {
-        return reinterpret_cast<std::uint32_t (*)[kLanes]>(&machine.primary[reg]);
+        return reinterpret_cast<std::uint32_t(*)[kLanes]>(&machine.primary[reg]);
     };
     unsigned reg = 0;
     for (const Shading::Input& i : s.inputs) {
@@ -3664,8 +3668,8 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
     const int top = static_cast<int>(tile_y * kTile);
     // Of each part for the depth, whether some shape is in it, if only at its edge and whether or not a pixel is
     unsigned touched = picture.every_tile ? (1u << parts) - 1 : 0;
-    const auto touch = [&](const Triangle& t, const std::int64_t (&at_corner)[3], const std::int64_t (&across)[3],
-                           const std::int64_t (&down)[3]) {
+    const auto touch = [&](const Triangle& t, const std::int64_t(&at_corner)[3], const std::int64_t(&across)[3],
+                           const std::int64_t(&down)[3]) {
         for (unsigned p = 0; p < parts; p++) {
             const int x = static_cast<int>(p % picture.fine_x() * part_wide);
             const int y = static_cast<int>(p / picture.fine_x() * part_high);

@@ -461,9 +461,10 @@ and with `--keep-writes` what the console writes lands there. Sony's driver for 
 `--sd-card`, and only then, the emulator leaves that question out in the running console's memory (firmware 3.65 and
 4.00, tried with 3.65); its storage does not change ([STANDINS](docs/STANDINS.md), 375).
 
-*A card inside the console.* `console card D:\vita\console1 on` gives the console a partition of its own eMMC
-as its memory card, as the consoles with built-in storage have. While it is on, it is `ux0:` and an SD card in the slot is not:
-`console card D:\vita\console1 off` changes that.
+*A card inside the console.* A partition of its own eMMC is its memory card, as in the consoles with built-in storage. The
+console sees to that by itself: as it first starts with no card in the slot it turns this one on and restarts, and a card that is
+put in the slot later takes its place, with another restart. A console that was installed with an older VitaEMU does not:
+there `console card D:\vita\console1 on` turns it on, and `off` makes room for a card in the slot.
 
 `vitaemu-fw put holiday.mp4 video/holiday.mp4 --image D:\vita\emmc.img` copies a file onto the card inside the console,
 while the console is not running (pictures to `picture/`, music to `music/`). Videos does not list

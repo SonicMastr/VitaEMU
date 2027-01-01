@@ -801,8 +801,8 @@ bool AllegrexWriter::native() {
     case k_tltiu: trap(true, If::Below); return true;
     case k_teqi: trap(true, If::Equal); return true;
     case k_tnei: trap(true, If::NotEqual); return true;
-    case k_nothing: return true;                  // sync
-    case k_cache: return rt() >= 0x10;            // the data cache: there is none
+    case k_nothing: return true;        // sync
+    case k_cache: return rt() >= 0x10;  // the data cache: there is none
     case k_mfic:
         e_.load(rax, at(&cpu_.cop0[c0::status]));
         e_.alu(Alu::And, rax, c0status::ie);
