@@ -106,7 +106,8 @@ console it is the SD card of above. Nothing in the firmware is changed for it.
   Windows leave in folders, names that exFAT cannot have, and links that lead back.
 - **What it writes** goes into the folder with `--keep-writes`, half a second after its last write, and is gone with the
   run without it. A file's new length is on the card once the program closes the file or synchronises it: until then a log
-  that is being written has no length on the PC either. On Windows names are kept that its own programs do not take, as
+  that is being written has no length on the PC either. The PC's file gets the time that the console gave it, for a game
+  may look at that in its next run: Peace Walker installed its data again each time. On Windows names are kept that its own programs do not take, as
   `nul`, or one with a dot at its end, and paths of more than 260 characters.
 - **What the PC changes** while the card is in is on the card within about a second. The 3.65 firmware keeps hardly
   anything of a directory: it reads the sectors again each time it looks for a name. A program that has the file open

@@ -66,6 +66,8 @@ private:
         std::shared_ptr<HostFile> host;  // of those that the folder has
         std::uint64_t place = 0;         // the byte of the card at which its name begins
         std::uint32_t made = 0;          // when, as the volume says it
+        std::uint32_t written = 0;       // last, likewise
+        std::uint8_t zone = 0;           // that `written` is in: 0x80 and quarters of an hour from Greenwich
         Bytes before;                    // of what was put there while the card was in: the entry that was at `place`
         // What it was before the PC changed it, as the console may still have it: first cluster and size
         std::vector<std::pair<std::uint32_t, std::uint64_t>> former;

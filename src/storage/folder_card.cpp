@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 
+#include "common/file_time.h"
 #include "storage/exfat_volume.h"
 #include "storage/volume_format.h"
 
@@ -76,8 +77,7 @@ std::string readable(const fs::path& path) {
 
 std::uint32_t volume_time(fs::file_time_type time) {
     namespace chrono = std::chrono;
-    const auto ago = chrono::duration_cast<chrono::seconds>(fs::file_time_type::clock::now() - time);
-    const auto at = chrono::floor<chrono::seconds>(chrono::system_clock::now()) - ago;
+    const auto at = chrono::floor<chrono::seconds>(system_time(time));
     const auto day = chrono::floor<chrono::days>(at);
     const chrono::year_month_day date(day);
     const chrono::hh_mm_ss clock(at - day);
@@ -87,6 +87,21 @@ std::uint32_t volume_time(fs::file_time_type time) {
     return exfat_time(static_cast<unsigned>(year), static_cast<unsigned>(date.month()),
                       static_cast<unsigned>(date.day()), static_cast<unsigned>(clock.hours().count()),
                       static_cast<unsigned>(clock.minutes().count()), static_cast<unsigned>(clock.seconds().count()));
+}
+
+// The other way round; none for one that is no time
+std::optional<fs::file_time_type> host_time(std::uint32_t written, std::uint8_t zone) {
+    namespace chrono = std::chrono;
+    const chrono::year_month_day date(chrono::year(static_cast<int>(1980 + (written >> 25))),
+                                      chrono::month(written >> 21 & 15), chrono::day(written >> 16 & 31));
+    const unsigned hour = written >> 11 & 31, minute = written >> 5 & 63, second = (written & 31) * 2;
+    if (!date.ok() || hour > 23 || minute > 59 || second > 59)
+        return std::nullopt;
+    int quarters = zone & 0x80 ? zone & 0x7F : 0;
+    if (quarters >= 64)
+        quarters -= 128;
+    return file_time(chrono::sys_days(date) + chrono::hours(hour) +
+                     chrono::minutes(static_cast<int>(minute) - quarters * 15) + chrono::seconds(second));
 }
 
 std::uint16_t sum_of(ByteSpan set) {  // of a file's entries, but for the sum itself
@@ -788,6 +803,8 @@ void FolderCard::read_directory(const std::vector<std::uint32_t>& clusters, cons
         one.directory = rd16(data, at + 4) & kIsDirectory;
         one.place = place;
         one.made = rd32(data, at + 8);
+        one.written = rd32(data, at + 0x0C);
+        one.zone = data[at + 0x17];
         one.first = rd32(data, stream + 0x14);
         one.valid = rd64(data, stream + 8);
         one.size = rd64(data, stream + 0x18);
@@ -1111,8 +1128,13 @@ bool FolderCard::bring_up_to_date() {
         const Entry& entry = known_.at(name);
         map_file(entry);
         forget_written(entry);
-        if (changed.contains(name))
+        if (changed.contains(name)) {
+            // Its time is the console's too: some games look whether what they installed still has the same.
+            std::error_code error;
+            if (const auto time = host_time(entry.written, entry.zone))
+                fs::last_write_time(entry.host->path, *time, error);
             stand(*entry.host);
+        }
     }
     dirty_.clear();
 
