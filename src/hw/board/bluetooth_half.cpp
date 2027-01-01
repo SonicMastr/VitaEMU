@@ -61,10 +61,11 @@ void BluetoothHalf::set_keys(const Controls::Keys& keys) {
 }
 
 void BluetoothHalf::take(ByteSpan data) {
-    if (data.size() >= 7 && (data[3] == kCommand || data[3] == kMakers))
+    if (data.size() >= 7 && (data[3] == kCommand || data[3] == kMakers)) {
         command(data);
-    else if (data.size() >= 8 && data[3] == kData)
+    } else if (data.size() >= 8 && data[3] == kData) {
         this->data(data.subspan(4));
+    }
 }
 
 void BluetoothHalf::event(std::uint8_t kind, std::initializer_list<unsigned> head, const Bytes& rest, bool makers) {
@@ -133,14 +134,15 @@ void BluetoothHalf::command(ByteSpan data) {
         const unsigned length = data.size() > 10 ? data[10] : 0;
         const unsigned now = ++inquiry_;
         if (keyboard_ && !linked_) {
-            scheduler_.schedule(std::min<Picoseconds>(kFound, length * kInquiryUnit), [this, now, address] {
-                constexpr unsigned c = BluetoothKeyboard::kClass;
-                Bytes rest = address;
-                rest.insert(rest.end(),
-                            {1, 0, 0, c & 0xFF, c >> 8 & 0xFF, c >> 16, kKeyboardClock & 0xFF, kKeyboardClock >> 8});
-                if (now == inquiry_)
-                    event(0x02, {1}, rest);
-            });
+            scheduler_.schedule(std::min<Picoseconds>(kFound, length * kInquiryUnit),
+                                [this, now, address = Bytes(address)] {
+                                    constexpr unsigned c = BluetoothKeyboard::kClass;
+                                    Bytes rest = address;
+                                    rest.insert(rest.end(), {1, 0, 0, c & 0xFF, c >> 8 & 0xFF, c >> 16,
+                                                             kKeyboardClock & 0xFF, kKeyboardClock >> 8});
+                                    if (now == inquiry_)
+                                        event(0x02, {1}, rest);
+                                });
         }
         scheduler_.schedule(length * kInquiryUnit, [this, now] {
             if (now == inquiry_)

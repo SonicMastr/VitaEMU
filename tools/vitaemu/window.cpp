@@ -24,8 +24,10 @@
 #include "gamepads.h"
 #include "motion_keys.h"
 #include "mouse_fingers.h"
+#include "pc_keys.h"
 #include "run_rates.h"
 #include "screenshot.h"
+#include "typed_keys.h"
 
 using Clock = std::chrono::steady_clock;
 
@@ -128,10 +130,12 @@ struct Window::State {
     HWND window = nullptr;
     std::atomic<bool> closed = false;
     bool has_monitor = false;
+    bool has_keyboard = false;
     std::atomic<bool> monitor = false;  // its picture is shown
     std::atomic<bool> threads_turned = false;
-    std::mutex lock;                    // for what is below
+    std::mutex lock;  // for what is below
     vitaemu::Controls controls;
+    bool typing = false;  // the keys are the Bluetooth keyboard's
     unsigned width = 960, height = 544;
     std::vector<std::uint32_t> pixels;
     bool fresh = false;                  // `pixels` is not `painted` yet
@@ -234,6 +238,28 @@ struct Window::State {
                 }
             }
         }
+    }
+    // Control and K: the keys go to the Bluetooth keyboard, and back.
+    void change_keys(HWND of) {
+        {
+            const std::lock_guard hold(lock);
+            typing = !typing;
+            controls.keys = {};
+            controls.buttons = 0;
+            controls.sticks = vitaemu::Controls{}.sticks;
+            mouse.move(controls, mouse_x, mouse_y, false);  // Control put a second finger down
+        }
+        retitle(of);
+    }
+    // Whether the key was for the Bluetooth keyboard. `about` is what Windows says of it beside its number.
+    bool type(bool down, LPARAM about) {
+        const auto holds = [](int key) { return GetKeyState(key) < 0; };
+        const std::lock_guard hold(lock);
+        if (!typing)
+            return false;
+        typed_keys::press(controls.keys, pc_keys::usage(about >> 16 & 0xFF, about >> 24 & 1), down);
+        controls.keys.held = typed_keys::held(holds(VK_CONTROL), holds(VK_SHIFT), holds(VK_MENU));
+        return true;
     }
     void look_at_xbox(HWND of) {
         const auto pad = GetForegroundWindow() == of ? xinput.look() : std::nullopt;
@@ -473,6 +499,8 @@ struct Window::State {
         {
             const std::lock_guard hold(lock);
             text = motion_keys::title(controls.motion, monitor, rates.text());
+            if (typing)
+                text += " - keyboard (Ctrl K)";
         }
         SetWindowTextA(of, text.c_str());
     }
@@ -565,6 +593,10 @@ struct Window::State {
                 self->whole_screen(window);
                 return 0;
             }
+            [[fallthrough]];
+        case WM_SYSKEYUP:  // with Alt, which would open a menu
+            if (self && w != VK_F4 && self->type(message == WM_SYSKEYDOWN, l))
+                return 0;
             return DefWindowProcA(window, message, w, l);
         case WM_TIMER:
             if (self) {
@@ -588,9 +620,14 @@ struct Window::State {
                 self->whole_screen(window);
                 return 0;
             }
+            if (self && self->has_keyboard && w == 'K' && GetKeyState(VK_CONTROL) < 0) {
+                if (!(l & 1 << 30))
+                    self->change_keys(window);
+                return 0;
+            }
             [[fallthrough]];
         case WM_KEYUP:
-            if (self) {
+            if (self && !self->type(message == WM_KEYDOWN, l)) {
                 if (message == WM_KEYDOWN && !(l & 1 << 30) && w == 'B')
                     self->turn_side(window);
                 if (message == WM_KEYDOWN && !(l & 1 << 30) && w == 'F')
@@ -661,8 +698,9 @@ struct Window::State {
     }
 };
 
-Window::Window(bool has_monitor, bool monitor_first, bool /*has_keyboard*/) : state_(std::make_unique<State>()) {
+Window::Window(bool has_monitor, bool monitor_first, bool has_keyboard) : state_(std::make_unique<State>()) {
     state_->has_monitor = has_monitor;
+    state_->has_keyboard = has_keyboard;
     state_->monitor = monitor_first;
     std::promise<bool> opened;
     std::future<bool> result = opened.get_future();

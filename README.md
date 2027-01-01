@@ -271,7 +271,8 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--interpreter <processors>]
             [--kit-port <n>] [--gdb <port>] [--usb usbip[:<port>]|qcma|<folder>]
             [--usb-device <0|1|2>:<bus id>[@<port>][,...]]
-            [--network test|internet|<recording> [--wifi [--wifi-password <text>] [--bluetooth-keyboard]] [--network-lan] [--network-imported] [--network-record <file>]
+            [--network test|internet|<recording> [--wifi [--wifi-password <text>] [--bluetooth-keyboard]]
+             [--network-lan] [--network-imported] [--network-record <file>]
              [--network-adapter smsc|realtek] [--usb-hub] [--retail-network]]
             [--battery <percent>] [--hdmi [<file>]] [--pretend-hdcp] [--scene room]
             [--sd-card <file or folder> | --memory-stick <file> [--memory-card <file>] |

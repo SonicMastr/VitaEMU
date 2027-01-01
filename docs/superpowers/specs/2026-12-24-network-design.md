@@ -68,6 +68,9 @@ So "the wired network of a PDEL-1000" is way C:
 
 B is the only way for ad hoc play and for a console without a kit's adapter. It stays a later question. Nothing in this design blocks it.
 
+**The owner's decision, 2027-01-01:** B1 is taken in as an option that is off by default (`--wifi`, pull request 40), named as a
+stand-in (STANDINS 421), and a model of the chip itself, B2, is wanted beside it.
+
 ### C. USB Ethernet: which adapter
 
 | | SMSC LAN9500 | Realtek RTL8152 |

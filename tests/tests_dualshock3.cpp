@@ -122,7 +122,7 @@ TEST(dualshock3_features) {
     CHECK(!t.diag.stopped());
     CHECK(t.ask(0xA1, 1, 0x3A0, 8) == Answer::Stall && t.diag.stopped());
     // Two pages about its motion sensors; a PS TV asks for them once its Bluetooth is there
-    for (const std::uint8_t page : {0xA0, 0xB0}) {
+    for (const std::uint8_t page : Bytes{0xA0, 0xB0}) {
         Bytes which(48);
         which[4] = 3;
         which[5] = 1;

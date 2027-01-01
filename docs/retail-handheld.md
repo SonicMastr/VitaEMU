@@ -57,7 +57,7 @@ broken off begins again at the next start. Controllers that macOS knows work bes
 this has not been tried with a real one.
 
 **A keyboard.** `--wifi --bluetooth-keyboard`: once, Settings, Devices, Bluetooth Devices, and a touch on `VitaEMU Keyboard`; the number that the console
-may show need not be typed. From then on Cmd and K gives it the Mac's keys, and back to the console's; the title says so. The first key after a start
+may show need not be typed. From then on Ctrl and K (Cmd and K on a Mac) gives it the PC's keys, and back to the console's; the title says so. The first key after a start
 makes the link and may be lost. With `--input`: `9400 type info.cern.ch`, `9500 key enter`.
 
 ## Sleep

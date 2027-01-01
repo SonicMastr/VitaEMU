@@ -19,8 +19,11 @@ class BluetoothHalf {
 public:
     using Mac = std::array<std::uint8_t, 6>;
     BluetoothHalf(Diagnostics& diag, Scheduler& scheduler, const Mac& mac);
+    ~BluetoothHalf() = default;
     BluetoothHalf(const BluetoothHalf&) = delete;
+    BluetoothHalf(BluetoothHalf&&) = delete;
     BluetoothHalf& operator=(const BluetoothHalf&) = delete;
+    BluetoothHalf& operator=(BluetoothHalf&&) = delete;
 
     std::function<void(Bytes)> on_say;   // to the kernel, with those four bytes
     std::function<void()> on_alarm_set;  // an event was scheduled

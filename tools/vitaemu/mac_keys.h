@@ -1,11 +1,8 @@
-// The keys of a Mac's keyboard by their place, as USB numbers them, and what is held of them.
+// The keys of a Mac's keyboard by their place, as USB numbers them.
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
-
-#include "hw/board/controls.h"
 
 namespace mac_keys {
 
@@ -27,24 +24,6 @@ inline constexpr std::array<std::uint8_t, 0x7F> kUsages = {
     0x45,                                                                                       // F5 F6 F7 F3 F8 F9
     0,    0,    0,    0x4A, 0x4B, 0x4C, 0x3D, 0x4D, 0x3B, 0x4E, 0x3A, 0x50, 0x4F, 0x51, 0x52};  // and the arrows
 
-// More than six at once: the seventh is not heard.
-inline void press(vitaemu::Controls::Keys& keys, unsigned place, bool down) {
-    const std::uint8_t usage = place < kUsages.size() ? kUsages[place] : 0;
-    if (!usage)
-        return;
-    const auto at = std::ranges::find(keys.down, usage);
-    if (!down) {
-        if (at != keys.down.end())
-            *at = 0;
-    } else if (at == keys.down.end()) {
-        if (const auto room = std::ranges::find(keys.down, 0); room != keys.down.end())
-            *room = usage;
-    }
-}
-
-// The four that only go with others, all as the left one
-constexpr std::uint8_t held(bool control, bool shift, bool option) {
-    return static_cast<std::uint8_t>((control ? 1 : 0) | (shift ? 2 : 0) | (option ? 4 : 0));
-}
+constexpr std::uint8_t usage(unsigned place) { return place < kUsages.size() ? kUsages[place] : std::uint8_t{0}; }
 
 }  // namespace mac_keys

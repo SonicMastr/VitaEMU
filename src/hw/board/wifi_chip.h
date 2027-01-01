@@ -28,7 +28,9 @@ public:
              const std::string& password = {});
     ~WifiChip() override { leave(); }
     WifiChip(const WifiChip&) = delete;
+    WifiChip(WifiChip&&) = delete;
     WifiChip& operator=(const WifiChip&) = delete;
+    WifiChip& operator=(WifiChip&&) = delete;
 
     // From the syscon. Without it nothing answers, as before the first time.
     void set_power(bool on);
@@ -61,6 +63,12 @@ private:
     void send(unsigned function, Bytes data);  // to the kernel, in a while
     void show(unsigned function);              // the next of those waits in the port
     void line();
+    // `text` makes what is traced, and is called only if somebody reads it.
+    template <class Text>
+    void note(const Text& text) const {
+        if (diag_.wants(Channel::Emmc))
+            diag_.event(Channel::Emmc, std::string("wifi: ") + text());
+    }
 
     Diagnostics& diag_;
     Scheduler& scheduler_;

@@ -9,13 +9,6 @@
 
 #include "common/numbers.h"
 
-// The text is only made when somebody reads it.
-#define NOTE(text)                                                      \
-    do {                                                                \
-        if (diag_.wants(Channel::Emmc))                                 \
-            diag_.event(Channel::Emmc, std::string("wifi: ") + (text)); \
-    } while (false)
-
 namespace vitaemu {
 
 namespace {
@@ -73,13 +66,15 @@ Bytes cis(unsigned function) {
     return out;
 }
 
+std::uint32_t le16(ByteSpan data, std::size_t at) { return static_cast<std::uint32_t>(data[at] | data[at + 1] << 8); }
+
 // What an element holds, of those that begin at `at`: two bytes of kind and two of length before each. None: nothing
 ByteSpan element(ByteSpan all, std::size_t at, unsigned kind) {
     while (at + 4 <= all.size()) {
-        const std::size_t size = all[at + 2] | all[at + 3] << 8;
+        const std::size_t size = le16(all, at + 2);
         if (at + 4 + size > all.size())
             break;
-        if ((all[at] | all[at + 1] << 8) == kind)
+        if (le16(all, at) == kind)
             return all.subspan(at + 4, size);
         at += 4 + size;
     }
@@ -243,7 +238,7 @@ std::size_t WifiChip::size_of(std::uint32_t argument) const {
 }
 
 void WifiChip::set_power(bool on) {
-    NOTE(on ? "power on" : "power off");
+    note([&] { return on ? "power on" : "power off"; });
     powered_ = on;
     reset();  // the program goes with it
 }
@@ -255,27 +250,27 @@ bool WifiChip::command(unsigned index, std::uint32_t argument, Reply& reply) {
     switch (index) {
     case 0:
         selected_ = false;
-        NOTE("CMD0");
+        note([] { return "CMD0"; });
         return true;
     case 5:
         awake_ = true;
         reply.kind = Kind::R3;
         reply.word = 0x8000'0000 | (kFunctions - 1) << 28 | 0xFF'8000;
-        NOTE("CMD5 " + hex_number(argument));
+        note([&] { return "CMD5 " + hex_number(argument); });
         return true;
     case 3:
         // Not before it has been asked for its voltage: the kernel takes an answer to mean that it need not begin anew.
         if (!awake_) {
-            NOTE("CMD3: no answer");
+            note([] { return "CMD3: no answer"; });
             return false;
         }
         reply.kind = Kind::R1;
         reply.word = 0x0001'0000;
-        NOTE("CMD3");
+        note([] { return "CMD3"; });
         return true;
     case 7:
         selected_ = argument >> 16 == 1;
-        NOTE("CMD7 " + hex_number(argument));
+        note([&] { return "CMD7 " + hex_number(argument); });
         if (!selected_)
             return false;
         reply.kind = Kind::R1b;
@@ -286,13 +281,13 @@ bool WifiChip::command(unsigned index, std::uint32_t argument, Reply& reply) {
         const std::uint32_t at = argument >> 9 & 0x1'FFFF;
         if (function >= kFunctions)
             return false;
-        std::uint8_t value = static_cast<std::uint8_t>(argument);
+        auto value = static_cast<std::uint8_t>(argument);
         const bool writes = argument >> 31;
         if (writes)
             write(function, at, value);
         if (!writes || (argument >> 27 & 1))
             value = read(function, at);
-        NOTE(std::format("{} {}:{:05x} {:02x}", writes ? "W" : "R", function, at, value));
+        note([&] { return std::format("{} {}:{:05x} {:02x}", writes ? "W" : "R", function, at, value); });
         reply.kind = Kind::R1;
         reply.word = 0x1000u | value;
         return true;
@@ -303,8 +298,10 @@ bool WifiChip::command(unsigned index, std::uint32_t argument, Reply& reply) {
         if (function >= kFunctions)
             return false;
         const std::size_t size = size_of(argument);
-        NOTE(std::format("{} many {}:{:05x} {} bytes{}", argument >> 31 ? "W" : "R", function, at, size,
-                         argument >> 27 & 1 ? " in blocks" : ""));
+        note([&] {
+            return std::format("{} many {}:{:05x} {} bytes{}", argument >> 31 ? "W" : "R", function, at, size,
+                               argument >> 27 & 1 ? " in blocks" : "");
+        });
         reply.kind = Kind::R1;
         reply.word = 0x2000;
         if (argument >> 31) {
@@ -315,7 +312,9 @@ bool WifiChip::command(unsigned index, std::uint32_t argument, Reply& reply) {
         }
         return true;
     }
-    default: NOTE("CMD" + std::to_string(index) + " " + hex_number(argument) + ": no answer"); return false;
+    default:
+        note([&] { return "CMD" + std::to_string(index) + " " + hex_number(argument) + ": no answer"; });
+        return false;
     }
 }
 
@@ -367,8 +366,10 @@ void WifiChip::to_port(unsigned function, std::uint32_t at, ByteSpan data) {
         } while (at & kSeveral);
     } else if (function == 2 && data.size() >= 7) {
         // Not a pairing's number or key
-        NOTE("bluetooth: " +
-             words(data, data[3] == 1 && (data[4] == 0x0B || data[4] == 0x0D) && data[5] == 4 ? 7 : 48));
+        note([&] {
+            return "bluetooth: " +
+                   words(data, data[3] == 1 && (data[4] == 0x0B || data[4] == 0x0D) && data[5] == 4 ? 7 : 48);
+        });
         bluetooth.take(data);
     }
     regs_[function][kAsks] |= kTaken;
@@ -380,17 +381,21 @@ void WifiChip::packet(ByteSpan data) {
     if (kind == 1 && data.size() >= 12) {
         order(data);
     } else if (kind == 0 && data.size() >= 12 && joined_) {
-        const std::size_t size = data[6] | data[7] << 8, from = 4u + (data[8] | data[9] << 8);
+        const std::size_t size = data[6] | data[7] << 8;
+        const std::size_t from = 4u + (data[8] | data[9] << 8);
         if (size >= 14 && from + size <= data.size())
             network_->send(data.subspan(from, size));
     }
 }
 
 void WifiChip::order(ByteSpan data) {
-    const unsigned id = data[4] | data[5] << 8, size = data[6] | data[7] << 8;
+    const unsigned id = data[4] | data[5] << 8;
+    const unsigned size = data[6] | data[7] << 8;
     const ByteSpan body = data.subspan(12, std::min<std::size_t>(data.size() - 12, size < 8 ? 0 : size - 8));
-    NOTE(std::format("ORDER {:04x} size {} number {:04x}: {}", id, size, data[8] | data[9] << 8,
-                     id == 0xC4 || id == 0x5E ? "a key" : words(body, 128)));
+    note([&] {
+        return std::format("ORDER {:04x} size {} number {:04x}: {}", id, size, data[8] | data[9] << 8,
+                           id == 0xC4 || id == 0x5E ? "a key" : words(body, 128));
+    });
     Bytes answer(data.begin(), data.begin() + 12);
     const std::optional<Bytes> done = answer_to(id, body);
     if (diag_.stopped())
@@ -412,7 +417,7 @@ void WifiChip::order(ByteSpan data) {
         if (given_ == master_) {
             send(1, {8, 0, 3, 0, kLetIn, 0, 0, 0});
         } else {
-            NOTE("another password");
+            note([] { return "another password"; });
             leave();
             send(1, {10, 0, 3, 0, kSentAway, 0, 0, 0, 15, 0});  // 15: the exchange of keys failed
         }
@@ -454,9 +459,10 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
         out.insert(out.end(), kName.begin(), kName.end());
         out.insert(out.end(), kRates.begin(), kRates.end());
         out.insert(out.end(), {3, 1, kChannel});
-        if (!master_.empty())  // WPA2 with a common key, and CCMP
+        if (!master_.empty()) {  // WPA2 with a common key, and CCMP
             out.insert(out.end(),
                        {0x30, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0});
+        }
         half(3, static_cast<unsigned>(out.size() - 5));
         half(0, static_cast<unsigned>(out.size() - 3));
         out.insert(out.end(), {0x13, 0x01, 8, 0, 0, 0, 0, 1, 0, 0, 0, 0});  // when it was heard
@@ -473,7 +479,7 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
             network_->attached(scheduler_, turn_);
             out = {0x21, 0x04, 0, 0, 0x01, 0xC0};
             out.insert(out.end(), kRates.begin(), kRates.end());
-            NOTE("joined");
+            note([] { return "joined"; });
         }
         break;
     case 0xA4:                                        // how strong the signal is
@@ -509,7 +515,7 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
             leave();
         break;
     case 0x2B:  // ad hoc: begin, join
-    case 0x2C: return std::nullopt;
+    case 0x2C:
     case 0x5E:  // keys: for the older kind of password
         return std::nullopt;
     default: diag_.stop("wifi chip", "order " + hex_number(id) + " is not modelled"); return std::nullopt;
@@ -585,7 +591,9 @@ void WifiChip::load(ByteSpan data) {
     } else {
         kind_ = word(0);
         left_ = word(8);
-        NOTE(std::format("program: kind {} to {:08x}, {} bytes, so far {}", kind_, word(4), left_, taken_));
+        note([&] {
+            return std::format("program: kind {} to {:08x}, {} bytes, so far {}", kind_, word(4), left_, taken_);
+        });
         next = left_ ? std::min(left_, kMostAtOnce) : kHeader;
         if (!left_) {
             runs_ = true;
@@ -597,7 +605,7 @@ void WifiChip::load(ByteSpan data) {
                 regs_[f][kCanWrite] = regs_[f][kCanWrite + 1] = 0xFF;
                 regs_[f][kCardStatus] = kIoReady | kLoadReady;
             }
-            NOTE("the program is there and runs");
+            note([] { return "the program is there and runs"; });
         }
     }
     wifi[kLoadLength] = static_cast<std::uint8_t>(next);

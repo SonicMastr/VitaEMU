@@ -90,8 +90,10 @@ const std::vector<Record>& records() {
 std::optional<std::pair<unsigned, ByteSpan>> element(ByteSpan& data) {
     if (data.empty())
         return std::nullopt;
-    const unsigned kind = data[0] >> 3, how = data[0] & 7;
-    std::size_t head = 1, size = std::size_t{1} << how;
+    const unsigned kind = data[0] >> 3;
+    const unsigned how = data[0] & 7;
+    std::size_t head = 1;
+    std::size_t size = std::size_t{1} << how;
     if (how >= 5) {
         head += std::size_t{1} << (how - 5);
         if (how == 7 || data.size() < head)
@@ -159,17 +161,19 @@ void BluetoothKeyboard::take(ByteSpan packet) {
     if (le(packet, 2) == 1) {
         signals(data);
     } else if (const Channel* c = own(le(packet, 2)); c && !data.empty()) {
-        if (c->service == kSdp)
+        if (c->service == kSdp) {
             describe(*c, data);
-        else if (c->service == kControl)
+        } else if (c->service == kControl) {
             control(*c, data);
+        }
         // On the other there are only the lamps, which nobody sees.
     }
 }
 
 void BluetoothKeyboard::signals(ByteSpan data) {
     while (data.size() >= 4 && data.size() >= le(data, 2) + std::size_t{4}) {
-        const std::uint8_t code = data[0], number = data[1];
+        const std::uint8_t code = data[0];
+        const std::uint8_t number = data[1];
         const ByteSpan body = data.subspan(4, le(data, 2));
         data = data.subspan(4 + body.size());
         if (code == 2 && body.size() >= 4) {  // a channel, please
@@ -226,8 +230,10 @@ void BluetoothKeyboard::describe(const Channel& channel, ByteSpan question) {
     std::vector<const Record*> found;
     if (kind == 2 || kind == 6) {
         const auto pattern = element(rest);
-        if (!pattern || pattern->first != 6)
-            return wrong();
+        if (!pattern || pattern->first != 6) {
+            wrong();
+            return;
+        }
         std::vector<unsigned> asked;
         for (ByteSpan each = pattern->second; const auto one = element(each);) {
             if (one->first == 3 && one->second.size() >= 2)  // a long one has the short one in its first four bytes
@@ -240,14 +246,19 @@ void BluetoothKeyboard::describe(const Channel& channel, ByteSpan question) {
     } else if (kind == 4 && rest.size() >= 4) {
         const unsigned handle = be(rest, 0) << 16 | be(rest, 2);
         rest = rest.subspan(4);
-        if (handle - 0x10000 >= records().size())
-            return answer(1, {0, 2});
+        if (handle - 0x10000 >= records().size()) {
+            answer(1, {0, 2});
+            return;
+        }
         found.push_back(&records()[handle - 0x10000]);
     } else {
-        return wrong();
+        wrong();
+        return;
     }
-    if (rest.size() < 2)
-        return wrong();
+    if (rest.size() < 2) {
+        wrong();
+        return;
+    }
     const std::size_t most = std::min<std::size_t>(be(rest, 0), kMostAtOnce);
     rest = rest.subspan(2);
     if (kind == 2) {
@@ -257,17 +268,21 @@ void BluetoothKeyboard::describe(const Channel& channel, ByteSpan question) {
             body.insert(body.end(), handle.begin(), handle.end());
         }
         body.push_back(0);
-        return answer(3, body);
+        answer(3, body);
+        return;
     }
     const auto wanted = element(rest);
-    if (!wanted || wanted->first != 6 || !most)
-        return wrong();
+    if (!wanted || wanted->first != 6 || !most) {
+        wrong();
+        return;
+    }
     std::vector<std::pair<unsigned, unsigned>> ranges;
     for (ByteSpan each = wanted->second; const auto one = element(each);) {
-        if (one->second.size() == 2)
+        if (one->second.size() == 2) {
             ranges.emplace_back(be(one->second, 0), be(one->second, 0));
-        else if (one->second.size() == 4)
+        } else if (one->second.size() == 4) {
             ranges.emplace_back(be(one->second, 0), be(one->second, 2));
+        }
     }
     Bytes all;
     for (const Record* record : found) {
@@ -290,16 +305,19 @@ void BluetoothKeyboard::describe(const Channel& channel, ByteSpan question) {
     }
     // In parts: the question says where the last one ended
     const std::size_t from = rest.size() >= 3 && rest[0] == 2 ? be(rest, 1) : 0;
-    if (from > all.size())
-        return answer(1, {0, 5});
+    if (from > all.size()) {
+        answer(1, {0, 5});
+        return;
+    }
     const std::size_t size = std::min(most, all.size() - from);
     Bytes body{high(size), low(size)};
     body.insert(body.end(), all.begin() + static_cast<std::ptrdiff_t>(from),
                 all.begin() + static_cast<std::ptrdiff_t>(from + size));
-    if (from + size < all.size())
+    if (from + size < all.size()) {
         body.insert(body.end(), {2, high(from + size), low(from + size)});
-    else
+    } else {
         body.push_back(0);
+    }
     answer(kind + 1, body);
 }
 

@@ -27,6 +27,7 @@
 #include "mouse_fingers.h"
 #include "run_rates.h"
 #include "screenshot.h"
+#include "typed_keys.h"
 #include "window.h"
 
 using Clock = std::chrono::steady_clock;
@@ -415,7 +416,7 @@ int key_of(NSEvent* event) {
     if (!_shared->typing)
         return false;
     if (!(event.modifierFlags & NSEventModifierFlagCommand) || !down)
-        mac_keys::press(_shared->controls.keys, event.keyCode, down);
+        typed_keys::press(_shared->controls.keys, mac_keys::usage(event.keyCode), down);
     return true;
 }
 - (void)keyDown:(NSEvent*)event {
@@ -438,7 +439,7 @@ int key_of(NSEvent* event) {
     const std::lock_guard hold(_shared->lock);
     if (_shared->typing) {
         const NSEventModifierFlags flags = event.modifierFlags;
-        _shared->controls.keys.held = mac_keys::held(
+        _shared->controls.keys.held = typed_keys::held(
             flags & NSEventModifierFlagControl, flags & NSEventModifierFlagShift, flags & NSEventModifierFlagOption);
         return;
     }

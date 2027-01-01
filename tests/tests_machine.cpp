@@ -17,8 +17,10 @@
 #include "../tools/vitaemu/gamepads.h"
 #include "../tools/vitaemu/mac_keys.h"
 #include "../tools/vitaemu/mouse_fingers.h"
+#include "../tools/vitaemu/pc_keys.h"
 #include "../tools/vitaemu/run_rates.h"
 #include "../tools/vitaemu/screenshot.h"
+#include "../tools/vitaemu/typed_keys.h"
 #include "boot/install.h"
 #include "boot/loader_image.h"
 #include "common/io.h"
@@ -5828,11 +5830,16 @@ TEST(input_script_keyboard) {
     CHECK(throws<std::invalid_argument>([] { parse_input_script("100 key any"); }));
     Keys keys;
     for (const unsigned place : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 0x7Eu})
-        mac_keys::press(keys, place, true);
+        typed_keys::press(keys, mac_keys::usage(place), true);
     CHECK(keys == Keys({0, {0x04, 0x16, 0x07, 0x09, 0x0B, 0x0A}}));
-    mac_keys::press(keys, 0, false);
-    mac_keys::press(keys, 0x7E, true);
-    CHECK(keys.down[0] == 0x52 && mac_keys::held(true, false, true) == 5);
+    typed_keys::press(keys, mac_keys::usage(0), false);
+    typed_keys::press(keys, mac_keys::usage(0x7E), true);
+    CHECK(keys.down[0] == 0x52 && typed_keys::held(true, false, true) == 5);
+    // A PC's: the same keys, by other places. 0x48 is the number pad's 8, or the arrow.
+    CHECK(pc_keys::usage(0x1E, false) == 0x04 && pc_keys::usage(0x2C, false) == 0x1D);
+    CHECK(pc_keys::usage(0x1C, false) == 0x28 && pc_keys::usage(0x58, false) == 0x45);
+    CHECK(pc_keys::usage(0x48, false) == 0x60 && pc_keys::usage(0x48, true) == 0x52);
+    CHECK(!pc_keys::usage(0x2A, false) && !pc_keys::usage(0x59, false) && !pc_keys::usage(0x5B, true));
 }
 
 TEST(input_script_headphones) {

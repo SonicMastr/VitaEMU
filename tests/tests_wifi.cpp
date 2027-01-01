@@ -17,7 +17,7 @@ constexpr Picoseconds kMs = 1'000'000'000;
 struct Wire final : NetLink {
     bool in = false;
     std::vector<Bytes> sent;
-    void attached(Scheduler&, Turn) override { in = true; }
+    void attached(Scheduler& /*scheduler*/, Turn /*turn*/) override { in = true; }
     void detached() override { in = false; }
     void send(ByteSpan frame) override { sent.emplace_back(frame.begin(), frame.end()); }
 };
@@ -36,40 +36,41 @@ struct Rig {
         chip->on_interrupt = [this](bool level) { asks = level; };
         chip->set_power(true);
     }
-    bool cmd(unsigned index, std::uint32_t argument) {
+    bool cmd(unsigned index, std::uint32_t argument) const {
         SdifCard::Reply reply;
         return chip->command(index, argument, reply);
     }
-    unsigned r(unsigned function, unsigned at) {
+    unsigned r(unsigned function, unsigned at) const {
         SdifCard::Reply reply;
         CHECK(chip->command(52, function << 28 | at << 9, reply) && reply.kind == SdifCard::Kind::R1);
         return reply.word & 0xFF;
     }
-    void w(unsigned function, unsigned at, unsigned value) {
+    void w(unsigned function, unsigned at, unsigned value) const {
         SdifCard::Reply reply;
         CHECK(chip->command(52, 1u << 31 | function << 28 | at << 9 | value, reply));
     }
     // In blocks of 256, as the driver does
-    void put(unsigned function, unsigned at, Bytes data) {
+    void put(unsigned function, unsigned at, Bytes data) const {
         data.resize((data.size() + 255) / 256 * 256);
         SdifCard::Reply reply;
-        CHECK(chip->command(53, 1u << 31 | function << 28 | 1u << 27 | at << 9 | data.size() / 256, reply));
+        const auto blocks = static_cast<std::uint32_t>(data.size() / 256);
+        CHECK(chip->command(53, 1u << 31 | function << 28 | 1u << 27 | at << 9 | blocks, reply));
         CHECK(reply.wants == data.size());
         chip->take(data);
     }
-    Bytes get(unsigned function, unsigned at, unsigned size, bool blocks = false) {
+    Bytes get(unsigned function, unsigned at, unsigned size, bool blocks = false) const {
         SdifCard::Reply reply;
         CHECK(chip->command(53, function << 28 | (blocks ? 1u << 27 : 0) | at << 9 | (blocks ? size / 256 : size),
                             reply));
         return reply.data;
     }
-    void wake() {
+    void wake() const {
         CHECK(cmd(5, 0) && cmd(3, 0) && cmd(7, 0x10000));
         w(0, 0x111, 1);  // blocks of 256
         w(0, 0x211, 1);
         w(0, 0x02, 6);
     }
-    void load() {
+    void load() const {
         Bytes head(16);
         head[0] = 1;
         head[9] = 4;  // 1024 bytes
