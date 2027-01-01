@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <vector>
 
 #include "core/scheduler.h"
@@ -44,7 +45,8 @@ private:
         SoundRate rate;
         std::uint64_t first = 0;  // the number of the first frame that is still here, as it came
         std::deque<SoundFrame> frames;
-        std::vector<std::int32_t> weights;  // 2 * kReach for each of `rate.of` places between two frames
+        // 2 * kReach for each of `rate.of` places between two frames; pieces of one rate share them.
+        std::shared_ptr<const std::vector<std::int32_t>> weights;
     };
     std::deque<Piece> pieces_;
 };
