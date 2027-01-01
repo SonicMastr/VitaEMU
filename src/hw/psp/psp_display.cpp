@@ -96,10 +96,12 @@ std::uint64_t PspLcdc::count_at(bool sync) const {
     if (!(reg(0) & 1) || !line_dots() || !lines())
         return sync ? sync_before_ : lines_before_;
     const std::uint64_t line = (clock_.now() - started_) * (kDotHz / 1'000'000) / 1'000'000 / line_dots();
-    const std::uint64_t first = std::uint64_t{reg(0x2C)} + reg(0x28);  // after what is shown and the front porch
+    // Kept where the sync ends, before the line that begins there counts: the driver takes count - kept - 1 + 4 for
+    // the line in the blank, whose first four are the front porch and the sync.
+    const std::uint64_t first = std::uint64_t{reg(0x2C)} + reg(0x20) + reg(0x24);
     if (!sync)
         return lines_before_ + line;
-    return line < first ? sync_before_ : lines_before_ + line - (line - first) % lines();
+    return line < first ? sync_before_ : lines_before_ + line - (line - first) % lines() - 1;
 }
 
 std::uint32_t PspLcdc::read(Addr offset, unsigned size) {

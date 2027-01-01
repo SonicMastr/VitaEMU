@@ -166,7 +166,8 @@ TEST(ge_commands) {
     }
     // The numbers no command has; then, with a value of nothing: the two curves (cut into 0), a
     // copy from address 0, and immediate drawing.
-    CHECK(stopped == 17 + 6 + 2 + 1 + 1);
+    CHECK(stopped == 17 + 5 + 2 + 1 + 1);
+    CHECK(stop_of([](Rig& r) { r.cmd(0xFF, 0x123456); }).empty());  // known, and does nothing
     CHECK(stop_of([](Rig& r) { r.cmd(0x29); }).find("command 0x29") != std::string::npos);
     CHECK(stop_of([](Rig& r) { r.cmd(c::ap2); }).find("AP2") != std::string::npos);
     CHECK(stop_of([](Rig& r) {

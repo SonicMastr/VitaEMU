@@ -989,6 +989,8 @@ struct VfpuOps {
         const unsigned reg = op & 0xFF;
         if (reg < 128) {
             *gpr_of(c, op) = v(c)[reg];
+        } else if (reg == 255 && gpr_of(c, op) == &c.gpr[0]) {
+            // The thread manager's wait, behind vsync and vflush: what is read goes nowhere.
         } else if (control(c, reg - 128)) {
             *gpr_of(c, op) = ctrl(c)[reg - 128];
         }

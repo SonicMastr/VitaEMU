@@ -324,22 +324,17 @@ struct AllegrexOps {
     }
     // Status's lowest bit by itself: the kernel turns interrupts off with mtic and leaves it
     // to the Status it puts back, at the end of an interrupt or for another thread, to turn
-    // them on.
-    static void mfic(Allegrex& c, std::uint32_t op) {
-        if (system(c))
-            gpr_t(c, op) = c.cop0[c0::status] & c0status::ie;
-    }
+    // them on. A program may do it too: usersystemlib.prx, the firmware's library in user
+    // memory, has sceKernelCpuSuspendIntr and sceKernelCpuResumeIntr as these two instructions.
+    static void mfic(Allegrex& c, std::uint32_t op) { gpr_t(c, op) = c.cop0[c0::status] & c0status::ie; }
     static void mtic(Allegrex& c, std::uint32_t op) {
-        if (system(c)) {
-            std::uint32_t& status = c.cop0[c0::status];
-            status = (status & ~c0status::ie) | (gpr_t(c, op) & c0status::ie);
-            c.attention_ = true;
-        }
+        std::uint32_t& status = c.cop0[c0::status];
+        status = (status & ~c0status::ie) | (gpr_t(c, op) & c0status::ie);
+        c.attention_ = true;
     }
-    static void cache(Allegrex& c, std::uint32_t op) {
-        if (system(c))
-            c.cache_op(rt(op), gpr_s(c, op) + simm(op));
-    }
+    // A program's too: memset and memcpy of usersystemlib.prx take a line for writing with 0x18, and
+    // a game drops lines of the instruction cache with 0x04 after it has loaded code.
+    static void cache(Allegrex& c, std::uint32_t op) { c.cache_op(rt(op), gpr_s(c, op) + simm(op)); }
 
     // ------------------------------------------------------------ memory
     static std::uint32_t address(const Allegrex& c, std::uint32_t op) { return c.gpr[rs(op)] + simm(op); }

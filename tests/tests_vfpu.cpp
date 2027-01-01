@@ -768,6 +768,7 @@ TEST(vfpu_control_and_stops) {
         a.word(0xFFFF0000);  // vnop
         a.word(0xFFFF0320);  // vsync
         a.word(0xFFFF040D);  // vflush
+        a.mfv(zero, 255);    // and the wait behind them
     });
     CHECK(rig.cpu.vfpu.v[Asm::S(0, 0, 0)] == 0x2A);
     CHECK(rig.cpu.vfpu.ctrl[vfpuctrl::rcx0] == 77);
@@ -796,6 +797,7 @@ TEST(vfpu_control_and_stops) {
     CHECK(stops([](Asm& a) { a.v3(vcrsp, 2, 0, 0, 0); }));
     CHECK(stops([](Asm& a) { a.v2(vh2f, 4, 0, 0); }));
     CHECK(stops([](Asm& a) { a.mfv(t0, 200); }));
+    CHECK(stops([](Asm& a) { a.mfv(t0, 255); }));
 }
 
 }  // namespace

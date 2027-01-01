@@ -51,6 +51,7 @@ private:
 // What the LCD controller is fed with.
 struct PspFrame {
     bool enabled = false;
+    // `format` as the graphics engine counts: 5-6-5, 5-5-5-1, 4-4-4-4, 8-8-8-8.
     std::uint32_t address = 0, format = 0, width = 0, stride = 0;
 };
 

@@ -467,8 +467,10 @@ std::uint32_t PspMemoryControl::read(Addr offset, unsigned size) {
 }
 
 std::shared_ptr<RegisterList> psp_protection() {
+    // The firmware stops at 0x48. A custom firmware opens the memory past 64 MiB with ones in all
+    // sixteen words from 0x40 on.
     std::map<Addr, RegisterList::Kind> registers;
-    for (Addr at = 0; at <= 0x48; at += 4)
+    for (Addr at = 0; at < 0x80; at += 4)
         registers.emplace(at, RegisterList::Kind::ReadWrite);
     return std::make_shared<RegisterList>("PSP memory protection", std::move(registers));
 }

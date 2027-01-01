@@ -1,6 +1,7 @@
 #include "hw/psp/kermit.h"
 
 #include <algorithm>
+#include <format>
 #include <utility>
 
 namespace vitaemu {
@@ -302,7 +303,8 @@ public:
         try {
             k_.ge_->write(offset, size, value);
         } catch (const GeUnknown& e) {
-            k_.diag_.stop("graphics engine", e.what());
+            k_.diag_.stop("graphics engine",
+                          std::format("{}, before {:08x} of the list", e.what(), k_.ge_->read(0x108, 4)));
             throw UnmappedOffset("GE", offset);
         }
     }
@@ -350,7 +352,7 @@ Kermit::Kermit(Scheduler& scheduler, Diagnostics& diag, std::shared_ptr<Ram> edr
             on_picture();
     };
 
-    bus_.add_device(pspmap::protection, 0x4C, psp_protection());
+    bus_.add_device(pspmap::protection, 0x80, psp_protection());
     bus_.add_device(pspmap::sysreg, 0x100, sysreg_);
     bus_.add_device(pspmap::dividers, 0x8, dividers_);
     bus_.add_device(pspmap::interrupts, 0x30, interrupts_);

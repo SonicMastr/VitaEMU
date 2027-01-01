@@ -54,6 +54,7 @@ bool assigned(unsigned c) {
     case 0xD1:
     case 0xED:
     case 0xEF: return false;
+    case 0xFF: return true;  // does nothing: paf.prx puts one between the numbers of its matrices
     default: return c <= 0xF9;
     }
 }

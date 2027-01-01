@@ -112,7 +112,12 @@ std::uint64_t PspDmaEngine::when_over(std::function<void()> over) {
 // 0x04 ends seen, 0x08 writes them off; 0x0C, 0x10 the same for errors, of which there are
 // none here; 0x14, 0x18 both before the channel's say whether to interrupt.
 
-PspFrame PspDmacPlus::frame() const { return {(lcd_[4] & 1) != 0, lcd_[0] & kPhysical, lcd_[1], lcd_[2], lcd_[3]}; }
+PspFrame PspDmacPlus::frame() const {
+    // The register's 0 is 8-8-8-8 and 1 to 3 the formats of 16 bits, one more than everywhere else:
+    // display.prx turns its own number n into 57 >> 2n & 3.
+    const std::uint32_t format = (lcd_[1] + 3) & 3;
+    return {(lcd_[4] & 1) != 0, lcd_[0] & kPhysical, format, lcd_[2], lcd_[3]};
+}
 
 void PspDmacPlus::update() { irq_.set(pspirq::dmacplus, (done_ & telling_) != 0); }
 

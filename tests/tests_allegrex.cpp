@@ -835,7 +835,17 @@ TEST(allegrex_privileges) {
         },
         excode::address_store);
     in_user([](Asm& a) { a.mfc0(t0, c0::status); }, excode::unusable);
-    in_user([](Asm& a) { a.cache(0x08, 0, zero); }, excode::unusable);
+    // Interrupts off and as they were are a program's too, and so are the caches' commands.
+    in_user(
+        [](Asm& a) {
+            a.mfic(t0);
+            a.mtic(zero);
+            a.mtic(t0);
+            a.cache(0x18, 0, zero);
+            a.cache(0x04, 0, zero);
+            a.syscall(0);
+        },
+        excode::syscall);
     in_user(
         [](Asm& a) {
             a.lui(t0, 0x8800);

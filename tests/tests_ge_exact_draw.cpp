@@ -730,7 +730,7 @@ TEST(ge_exact_lists) {
         stopped += !stop_of([&](Rig& r) { r.cmd(n, 0); }, true).empty();
     }
     // The numbers that no command has, a copy from address 0, and immediate drawing.
-    CHECK(stopped == 17 + 6 + 1 + 1);
+    CHECK(stopped == 17 + 5 + 1 + 1);
     Exact r;
     const Addr start = kList;
     const auto at = [&](std::size_t index) { return start + static_cast<Addr>(index * 4); };
