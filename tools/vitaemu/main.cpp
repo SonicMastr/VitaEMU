@@ -98,7 +98,8 @@ void usage(std::FILE* to) {
         "--two-threads gives core 1, which a game's main thread is on, a thread of the PC's of its own from\n"
         "       that second on, but not in the first ten after a start. No run is like another one any more,\n"
         "       so take no figures from it. With --window, Y goes over to two threads and back, and `key`\n"
-        "       leaves it all to that. While GDB is there (--gdb) there is one thread. Not on Windows.\n"
+        "       leaves it all to that. While GDB is there (--gdb) there is one thread. Not in a build of MSVC's,\n"
+        "       and not with --arm-caches, --arm-watch, --arm-fresh or --accurate.\n"
         "--arm-fresh makes the cores forget translated code and addresses before every turn.\n"
         "       A check, and slow: a run that goes differently with it depends on something\n"
         "       the guest did not invalidate.\n"
@@ -519,6 +520,8 @@ RunRequest request_from(const Options& options) {
             if (options.contains(other))
                 throw UsageError("--two-threads does not go with --" + std::string(other));
         }
+        if (!ArmCore::can_be_parallel())
+            throw UsageError("--two-threads is not possible in a VitaEMU built with MSVC, only with GCC or Clang");
         request.machine.two_threads = true;
         if (it->second != "key") {
             constexpr std::uint64_t kLongest = 1'000'000;

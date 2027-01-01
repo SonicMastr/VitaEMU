@@ -1,5 +1,5 @@
 diff --git a/include/uc_priv.h b/include/uc_priv.h
-index cb7bb60..2912d69 100644
+index 5b0e4c21..3d4ebece 100644
 --- a/include/uc_priv.h
 +++ b/include/uc_priv.h
 @@ -290,6 +290,8 @@ struct uc_struct {
@@ -12,7 +12,7 @@ index cb7bb60..2912d69 100644
      uint32_t vita_pages_used, vita_pages_size;
      bool vita_loose; /* there may be a block that is on no page */
 diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
-index 616a93c..b7a5976 100644
+index 88278ecf..74f2d4a2 100644
 --- a/include/unicorn/unicorn.h
 +++ b/include/unicorn/unicorn.h
 @@ -1321,6 +1321,16 @@ typedef uint32_t (*uc_vita_preload_t)(uc_vita_preload what, uint32_t first,
@@ -33,7 +33,7 @@ index 616a93c..b7a5976 100644
  uc_err uc_vita_set_preload(uc_engine *uc, uc_vita_preload_t callback,
                             void *user_data);
 diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
-index 6e7a3fa..db04a4f 100644
+index 6e7a3fa7..af386a3c 100644
 --- a/qemu/accel/tcg/tcg-runtime.c
 +++ b/qemu/accel/tcg/tcg-runtime.c
 @@ -145,20 +145,15 @@ uint64_t HELPER(ctpop_i64)(uint64_t arg)
@@ -41,7 +41,7 @@ index 6e7a3fa..db04a4f 100644
  }
  
 -void *HELPER(lookup_tb_ptr)(CPUArchState *env)
-+static void * QEMU_NOINLINE vita_lookup_far(CPUArchState *env)
++static QEMU_NOINLINE void *vita_lookup_far(CPUArchState *env)
  {
      CPUState *cpu = env_cpu(env);
      TranslationBlock *tb;
@@ -97,7 +97,7 @@ index 6e7a3fa..db04a4f 100644
  
  void HELPER(exit_atomic)(CPUArchState *env)
 diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
-index ab07585..9de4412 100644
+index ab075856..9de44120 100644
 --- a/qemu/accel/tcg/translate-all.c
 +++ b/qemu/accel/tcg/translate-all.c
 @@ -1235,17 +1235,40 @@ static gboolean vita_drop_if_changed(gpointer key, gpointer value, gpointer data
@@ -165,7 +165,7 @@ index ab07585..9de4412 100644
      }
  
 diff --git a/qemu/include/exec/tb-lookup.h b/qemu/include/exec/tb-lookup.h
-index 0b31263..83431b2 100644
+index 0b31263b..83431b2e 100644
 --- a/qemu/include/exec/tb-lookup.h
 +++ b/qemu/include/exec/tb-lookup.h
 @@ -103,8 +103,8 @@ static inline void vita_jump_remove(CPUState *cpu, TranslationBlock *tb)
@@ -202,7 +202,7 @@ index 0b31263..83431b2 100644
  }
  
 diff --git a/qemu/include/tcg/tcg-opc.h b/qemu/include/tcg/tcg-opc.h
-index 6ffa699..072a93d 100644
+index 6ffa6997..072a93dc 100644
 --- a/qemu/include/tcg/tcg-opc.h
 +++ b/qemu/include/tcg/tcg-opc.h
 @@ -49,6 +49,9 @@ DEF(br, 0, 0, 1, TCG_OPF_BB_END)
@@ -216,7 +216,7 @@ index 6ffa699..072a93d 100644
  DEF(vita_neon, 0, 0, 4, TCG_OPF_SIDE_EFFECTS | IMPL(TCG_TARGET_HAS_vita_vfp))
  DEF(vita_look, 0, 0, 1, TCG_OPF_SIDE_EFFECTS | IMPL(TCG_TARGET_HAS_vita_vfp))
 diff --git a/qemu/include/tcg/tcg.h b/qemu/include/tcg/tcg.h
-index d4e9888..30f980b 100644
+index d4e98883..30f980be 100644
 --- a/qemu/include/tcg/tcg.h
 +++ b/qemu/include/tcg/tcg.h
 @@ -152,6 +152,20 @@ typedef uint64_t TCGRegSet;
@@ -288,7 +288,7 @@ index d4e9888..30f980b 100644
  
      /* target/riscv/translate.c */
 diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
-index 6fd13ed..a432b4c 100644
+index 6fd13edb..a432b4ca 100644
 --- a/qemu/target/arm/cpu.h
 +++ b/qemu/target/arm/cpu.h
 @@ -205,6 +205,11 @@ typedef struct CPUARMState {
@@ -315,7 +315,7 @@ index 6fd13ed..a432b4c 100644
      uint32_t GE; /* cpsr[19:16] */
      uint32_t thumb; /* cpsr[5]. 0 = arm mode, 1 = thumb mode. */
 diff --git a/qemu/target/arm/translate-vfp.inc.c b/qemu/target/arm/translate-vfp.inc.c
-index b93fbf9..230d99c 100644
+index b93fbf95..230d99c6 100644
 --- a/qemu/target/arm/translate-vfp.inc.c
 +++ b/qemu/target/arm/translate-vfp.inc.c
 @@ -1037,6 +1037,7 @@ static bool trans_VLDM_VSTM_sp(DisasContext *s, arg_VLDM_VSTM_sp *a)
@@ -335,10 +335,10 @@ index b93fbf9..230d99c 100644
      for (i = 0; i < n; i++) {
          if (a->l) {
 diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
-index 1c9ec4f..51e428c 100644
+index 5c116a7e..a4170042 100644
 --- a/qemu/target/arm/translate.c
 +++ b/qemu/target/arm/translate.c
-@@ -735,6 +735,12 @@ static void gen_add_CC(TCGContext *tcg_ctx, TCGv_i32 dest, TCGv_i32 t0, TCGv_i32
+@@ -759,6 +759,12 @@ static void gen_add_CC(TCGContext *tcg_ctx, TCGv_i32 dest, TCGv_i32 t0, TCGv_i32
  {
      mb_tcg_opcode_cmp_hook(tcg_ctx, t0, t1, 32);
  
@@ -351,7 +351,7 @@ index 1c9ec4f..51e428c 100644
      TCGv_i32 tmp = tcg_temp_new_i32(tcg_ctx);
      tcg_gen_movi_i32(tcg_ctx, tmp, 0);
      tcg_gen_add2_i32(tcg_ctx, tcg_ctx->cpu_NF, tcg_ctx->cpu_CF, t0, tmp, t1, tmp);
-@@ -779,6 +785,12 @@ static void gen_sub_CC(TCGContext *tcg_ctx, TCGv_i32 dest, TCGv_i32 t0, TCGv_i32
+@@ -803,6 +809,12 @@ static void gen_sub_CC(TCGContext *tcg_ctx, TCGv_i32 dest, TCGv_i32 t0, TCGv_i32
  {
      mb_tcg_opcode_cmp_hook(tcg_ctx, t0, t1, 32);
  
@@ -364,7 +364,7 @@ index 1c9ec4f..51e428c 100644
      TCGv_i32 tmp;
      tcg_gen_sub_i32(tcg_ctx, tcg_ctx->cpu_NF, t0, t1);
      tcg_gen_mov_i32(tcg_ctx, tcg_ctx->cpu_ZF, tcg_ctx->cpu_NF);
-@@ -1248,6 +1260,16 @@ static void gen_aa32_st_i32(DisasContext *s, TCGv_i32 val, TCGv_i32 a32,
+@@ -1272,6 +1284,16 @@ static void gen_aa32_st_i32(DisasContext *s, TCGv_i32 val, TCGv_i32 a32,
      tcg_temp_free(tcg_ctx, addr);
  }
  
@@ -381,7 +381,7 @@ index 1c9ec4f..51e428c 100644
  #define DO_GEN_LD(SUFF, OPC)                                             \
  static inline void gen_aa32_ld##SUFF(DisasContext *s, TCGv_i32 val,      \
                                       TCGv_i32 a32, int index)            \
-@@ -9533,6 +9555,7 @@ static bool op_ldrd_ri(DisasContext *s, arg_ldst_ri *a, int rt2)
+@@ -9564,6 +9586,7 @@ static bool op_ldrd_ri(DisasContext *s, arg_ldst_ri *a, int rt2)
  
      addr = op_addr_ri_pre(s, a);
  
@@ -389,7 +389,7 @@ index 1c9ec4f..51e428c 100644
      tmp = tcg_temp_new_i32(tcg_ctx);
      gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
      store_reg(s, a->rt, tmp);
-@@ -9573,6 +9596,7 @@ static bool op_strd_ri(DisasContext *s, arg_ldst_ri *a, int rt2)
+@@ -9604,6 +9627,7 @@ static bool op_strd_ri(DisasContext *s, arg_ldst_ri *a, int rt2)
  
      addr = op_addr_ri_pre(s, a);
  
@@ -397,7 +397,7 @@ index 1c9ec4f..51e428c 100644
      tmp = load_reg(s, a->rt);
      gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | s->be_data);
      tcg_temp_free_i32(tcg_ctx, tmp);
-@@ -10730,6 +10754,9 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a, int min_n)
+@@ -10761,6 +10785,9 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a, int min_n)
  
      addr = op_addr_block_pre(s, a, n);
      mem_idx = get_mem_index(s);
@@ -407,7 +407,7 @@ index 1c9ec4f..51e428c 100644
  
      for (i = j = 0; i < 16; i++) {
          if (!(list & (1 << i))) {
-@@ -10813,6 +10840,9 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a, int min_n)
+@@ -10844,6 +10871,9 @@ static bool do_ldm(DisasContext *s, arg_ldst_block *a, int min_n)
      mem_idx = get_mem_index(s);
      loaded_base = false;
      loaded_var = NULL;
@@ -418,7 +418,7 @@ index 1c9ec4f..51e428c 100644
      for (i = j = 0; i < 16; i++) {
          if (!(list & (1 << i))) {
 diff --git a/qemu/tcg/aarch64/tcg-target.h b/qemu/tcg/aarch64/tcg-target.h
-index 36f46fc..3a8b5af 100644
+index 36f46fc1..3a8b5af1 100644
 --- a/qemu/tcg/aarch64/tcg-target.h
 +++ b/qemu/tcg/aarch64/tcg-target.h
 @@ -94,6 +94,8 @@ typedef enum {
@@ -472,7 +472,7 @@ index 36f46fc..3a8b5af 100644
  
  #ifdef CONFIG_SOFTMMU
 diff --git a/qemu/tcg/aarch64/tcg-target.inc.c b/qemu/tcg/aarch64/tcg-target.inc.c
-index 04312b1..d5cfcc0 100644
+index 04312b11..d5cfcc09 100644
 --- a/qemu/tcg/aarch64/tcg-target.inc.c
 +++ b/qemu/tcg/aarch64/tcg-target.inc.c
 @@ -1011,6 +1011,14 @@ static bool tcg_out_dupm_vec(TCGContext *s, TCGType type, unsigned vece,
@@ -778,7 +778,7 @@ index 04312b1..d5cfcc0 100644
          return &r;
  
 diff --git a/qemu/tcg/tcg-ldst.inc.c b/qemu/tcg/tcg-ldst.inc.c
-index 3b4f86a..e18b356 100644
+index 3b4f86a1..e18b3561 100644
 --- a/qemu/tcg/tcg-ldst.inc.c
 +++ b/qemu/tcg/tcg-ldst.inc.c
 @@ -21,6 +21,7 @@
@@ -790,7 +790,7 @@ index 3b4f86a..e18b356 100644
      TCGMemOpIdx oi;
      TCGType type;           /* result type of a load */
 diff --git a/qemu/tcg/tcg.c b/qemu/tcg/tcg.c
-index eacd442..1673094 100644
+index eacd4428..1673094e 100644
 --- a/qemu/tcg/tcg.c
 +++ b/qemu/tcg/tcg.c
 @@ -251,6 +251,8 @@ static void tcg_out_label(TCGContext *s, TCGLabel *l, tcg_insn_unit *ptr)
@@ -875,10 +875,10 @@ index eacd442..1673094 100644
      return tcg_current_code_size(s);
  }
 diff --git a/uc.c b/uc.c
-index a3611dc..846fb89 100644
+index c704a9f9..b77a5edd 100644
 --- a/uc.c
 +++ b/uc.c
-@@ -3290,6 +3290,15 @@ uc_err uc_vita_set_monitor(uc_engine *uc, uc_vita_monitor_t callback,
+@@ -3291,6 +3291,15 @@ uc_err uc_vita_set_monitor(uc_engine *uc, uc_vita_monitor_t callback,
      return UC_ERR_OK;
  }
  

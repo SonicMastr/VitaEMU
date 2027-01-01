@@ -119,8 +119,9 @@ public:
     ArmCore& operator=(ArmCore&&) = delete;
 
     // Cores that do not share their code can run at the same time in the same memory, each on a thread: all of them
-    // have to be told before the first run. False: not on this PC.
+    // have to be told before the first run. False, and then can_be_parallel is too: not in this build.
     bool set_parallel();
+    static bool can_be_parallel();
     // Who runs a core has the lock, and the core lets go of it while it is in translated code. One that is `apart` is
     // run by somebody who does not have it: then it enters for whatever it asks of others, and runs of it only
     // begin and end by themselves. null: there is one thread. Between two runs.

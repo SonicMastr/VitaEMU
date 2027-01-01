@@ -1050,7 +1050,7 @@ TEST(gpu_picture_samples) {
         s.mean = 0x40'0000;
     };  // at x = 6, 14, 2 and 10 sixteenths
     const auto across = [](float pixels) { return pixels / 40.0f - 1.0f; };
-    for (const auto [edge, red] :
+    for (const auto& [edge, red] :
          {std::pair{10.25f, 0x3Fu}, {10.5f, 0x7Fu}, {10.75f, 0xBFu}, {11.0f, 0xFFu}}) {  // cut off
         Scene s;
         four(s);
@@ -2340,7 +2340,7 @@ TEST(gpu_picture_tile_and_pixel) {
 
 TEST(gpu_picture_place_of_a_pixel) {
     // Asked for as it should be, and with one register for its four values
-    for (const std::uint32_t iterate : {0x0700'0032u, 0x0700'0002u})
+    for (const std::uint32_t iterate : {0x0700'0032u, 0x0700'0002u}) {
         for (const bool by_w : {false, true}) {
             for (const unsigned which : {2u, 3u}) {
                 Scene s;
@@ -2363,30 +2363,31 @@ TEST(gpu_picture_place_of_a_pixel) {
                 }
             }
         }
-    // It is not held from 0 to 1, in memory neither
-    Scene deep;
-    const std::uint32_t depth = deep.put(Words(96 * 64, 0), 4096);
-    deep.detail_words = {{27, 0x10'0000 | 2u << 3 | 2u << 17 | 4}, {29, depth}};
-    deep.front = 0x01C0'0000;
-    deep.cull = 0x4000;
-    deep.draw(corners({corner(-0.25f, -0.25f, 0, 0.25f, 1, 0, 0, 1), corner(0.25f, -0.25f, 0, 0.25f, 1, 0, 0, 1),
-                       corner(-0.25f, 0.25f, 0, 0.25f, 1, 0, 0, 1), corner(0.25f, 0.25f, 0, 0.25f, 1, 0, 0, 1)}),
-              {0, 1, 2, 3}, 3);
-    deep.render();
-    CHECK(std::bit_cast<float>(deep.memory().word(depth + 4 * (20 * 96 + 30))) == 2.5f);
-    // What lies nearer by the one is farther by the other
-    for (const bool by_w : {false, true}) {
-        Scene s;
-        s.front = 0x0040'0000;  // nearer passes, and the depth changes
-        s.cull = by_w ? 0x4000 : 0;
-        s.draw(corners({corner(-2, -2, 1, 2, 1, 0, 0, 1), corner(2, -2, 1, 2, 1, 0, 0, 1),
-                        corner(-2, 2, 1, 2, 1, 0, 0, 1), corner(2, 2, 1, 2, 1, 0, 0, 1)}),
-               {0, 1, 2, 3}, 3);
-        s.draw(corners({corner(-1, -1, 0, 1, 0, 1, 0, 1), corner(1, -1, 0, 1, 0, 1, 0, 1),
-                        corner(-1, 1, 0, 1, 0, 1, 0, 1), corner(1, 1, 0, 1, 0, 1, 0, 1)}),
-               {0, 1, 2, 3}, 3);
-        s.render();
-        CHECK(s.at(30, 20) == (by_w ? 0xFF00'00FF : 0xFF00'FF00));
+        // It is not held from 0 to 1, in memory neither
+        Scene deep;
+        const std::uint32_t depth = deep.put(Words(96 * 64, 0), 4096);
+        deep.detail_words = {{27, 0x10'0000 | 2u << 3 | 2u << 17 | 4}, {29, depth}};
+        deep.front = 0x01C0'0000;
+        deep.cull = 0x4000;
+        deep.draw(corners({corner(-0.25f, -0.25f, 0, 0.25f, 1, 0, 0, 1), corner(0.25f, -0.25f, 0, 0.25f, 1, 0, 0, 1),
+                           corner(-0.25f, 0.25f, 0, 0.25f, 1, 0, 0, 1), corner(0.25f, 0.25f, 0, 0.25f, 1, 0, 0, 1)}),
+                  {0, 1, 2, 3}, 3);
+        deep.render();
+        CHECK(std::bit_cast<float>(deep.memory().word(depth + 4 * (20 * 96 + 30))) == 2.5f);
+        // What lies nearer by the one is farther by the other
+        for (const bool by_w : {false, true}) {
+            Scene s;
+            s.front = 0x0040'0000;  // nearer passes, and the depth changes
+            s.cull = by_w ? 0x4000 : 0;
+            s.draw(corners({corner(-2, -2, 1, 2, 1, 0, 0, 1), corner(2, -2, 1, 2, 1, 0, 0, 1),
+                            corner(-2, 2, 1, 2, 1, 0, 0, 1), corner(2, 2, 1, 2, 1, 0, 0, 1)}),
+                   {0, 1, 2, 3}, 3);
+            s.draw(corners({corner(-1, -1, 0, 1, 0, 1, 0, 1), corner(1, -1, 0, 1, 0, 1, 0, 1),
+                            corner(-1, 1, 0, 1, 0, 1, 0, 1), corner(1, 1, 0, 1, 0, 1, 0, 1)}),
+                   {0, 1, 2, 3}, 3);
+            s.render();
+            CHECK(s.at(30, 20) == (by_w ? 0xFF00'00FF : 0xFF00'FF00));
+        }
     }
 }
 
@@ -2672,6 +2673,8 @@ TEST(gpu_picture_hidden_pixels) {
             s.mean = 0x40'0000;
         }
         s.cull = 0x1'0000;
+        const std::uint32_t counts = s.put(Words(32, 0), 16);  // of visible samples: four tables of eight
+        s.detail_words = {{0, counts}, {1, counts + 32}, {2, counts + 64}, {3, counts + 96}};
         const auto usual = s.pixels;  // laid over what is there
         auto late = usual;            // the same, 0.75 deep
         late.insert(late.begin() + 1, {{0xFCA0'F1A0, 0}, {0xFB30'0000, 0xF000'0000}});
@@ -2687,7 +2690,12 @@ TEST(gpu_picture_hidden_pixels) {
             const std::uint32_t compare = random() % 3 ? 3 : 7;  // nearer or as near, or always
             const std::uint32_t stays = random() % 2 ? 0x10'0000 : 0;
             const std::uint32_t passes[]{1, 0, 0, 5};
-            s.front = compare << 22 | stays | passes[kind] << 25;
+            s.front = compare << 22 | stays | passes[kind] << 25 | 0x4000;  // counted
+            s.state_words = {{1, n % 8}};
+            if (seed % 4 == 3 && random() % 4 == 0) {  // none: it sets the mask there, or clears it
+                s.front = 0x00D0'0000 | 3u << 25;
+                s.state_words = {{2, random() % 2 << 25}};
+            }
             const float x = any(-10, 70);
             const float y = any(-10, 40);
             Words three;
@@ -2700,6 +2708,7 @@ TEST(gpu_picture_hidden_pixels) {
         }
         if (all_run) {
             s.front = 0;  // never passes
+            s.state_words = {};
             s.pixels = usual;
             s.pixels.insert(s.pixels.begin() + 1, writes.begin(), writes.end());
             s.constants = {kGpu + 0x30'0000, 0x11};
@@ -2708,6 +2717,8 @@ TEST(gpu_picture_hidden_pixels) {
         s.render();
         Words out(std::size_t{Scene::kWidth} * Scene::kHeight);
         s.memory().read(s.picture, out.data(), out.size() * 4);
+        for (std::uint32_t n = 0; n < 32; n++)
+            out.push_back(s.memory().word(counts + 4 * n));
         return out;
     };
     for (unsigned seed = 0; seed < 60; seed++)

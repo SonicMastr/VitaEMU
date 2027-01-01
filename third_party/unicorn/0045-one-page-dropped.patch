@@ -1,5 +1,5 @@
 diff --git a/include/uc_priv.h b/include/uc_priv.h
-index 2912d69..fcba0d6 100644
+index 3d4ebece..95eb187d 100644
 --- a/include/uc_priv.h
 +++ b/include/uc_priv.h
 @@ -289,6 +289,7 @@ struct uc_struct {
@@ -11,7 +11,7 @@ index 2912d69..fcba0d6 100644
      uc_vita_compare_t vita_compare;
      void *vita_compare_user;
 diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
-index b7a5976..e7813c7 100644
+index 74f2d4a2..f0452ab0 100644
 --- a/include/unicorn/unicorn.h
 +++ b/include/unicorn/unicorn.h
 @@ -1152,6 +1152,7 @@ typedef enum uc_vita_drop_what {
@@ -42,7 +42,7 @@ index b7a5976..e7813c7 100644
      /* A floating-point instruction has left flags that uc_vita_watch_float()
         asked about. a: those of them, as the FPSCR has them. */
 diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
-index ce82c6f..b760383 100644
+index ce82c6fe..b7603834 100644
 --- a/qemu/accel/tcg/cputlb.c
 +++ b/qemu/accel/tcg/cputlb.c
 @@ -222,6 +222,8 @@ static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
@@ -156,7 +156,7 @@ index ce82c6f..b760383 100644
          return;
      }
 diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
-index 9de4412..9c7a682 100644
+index 9de44120..9c7a6820 100644
 --- a/qemu/accel/tcg/translate-all.c
 +++ b/qemu/accel/tcg/translate-all.c
 @@ -84,6 +84,7 @@ typedef struct PageDesc {
@@ -200,10 +200,10 @@ index 9de4412..9c7a682 100644
      }
  }
 diff --git a/qemu/arm.h b/qemu/arm.h
-index 83eab4c..83d8561 100644
+index fab4fba9..6ac0421f 100644
 --- a/qemu/arm.h
 +++ b/qemu/arm.h
-@@ -1764,6 +1764,7 @@
+@@ -1765,6 +1765,7 @@
  #define vita_pc_of vita_pc_of_arm
  #define vita_protect_code vita_protect_code_arm
  #define vita_page_has_code vita_page_has_code_arm
@@ -212,7 +212,7 @@ index 83eab4c..83d8561 100644
  #define helper_exception_internal helper_exception_internal_arm
  #define helper_exception_with_syndrome helper_exception_with_syndrome_arm
 diff --git a/qemu/include/exec/cpu-defs.h b/qemu/include/exec/cpu-defs.h
-index 55bb07a..7edd2d6 100644
+index 55bb07a8..7edd2d62 100644
 --- a/qemu/include/exec/cpu-defs.h
 +++ b/qemu/include/exec/cpu-defs.h
 @@ -157,6 +157,9 @@ typedef struct CPUTLBDesc {
@@ -226,7 +226,7 @@ index 55bb07a..7edd2d6 100644
      int64_t window_begin_ns;
      /* maximum number of entries observed in the window */
 diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
-index f9df9ea..a333282 100644
+index f9df9ea4..a333282a 100644
 --- a/qemu/include/exec/exec-all.h
 +++ b/qemu/include/exec/exec-all.h
 @@ -499,6 +499,8 @@ void tlb_set_dirty(CPUState *cpu, target_ulong vaddr);
@@ -239,7 +239,7 @@ index f9df9ea..a333282 100644
  /* exec.c */
  void tb_flush_jmp_cache(CPUState *cpu, target_ulong addr);
 diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
-index 0c1598f..8a7656a 100644
+index 0c1598fd..8a7656ad 100644
 --- a/qemu/include/hw/core/cpu.h
 +++ b/qemu/include/hw/core/cpu.h
 @@ -268,6 +268,7 @@ typedef struct VitaShortJump {
@@ -261,10 +261,10 @@ index 0c1598f..8a7656a 100644
      struct {
          bool secure; /* the world last reported through uc->vita_trace */
 diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
-index e267dfd..1cf8f3b 100644
+index e267dfde..111a3703 100644
 --- a/qemu/target/arm/helper.c
 +++ b/qemu/target/arm/helper.c
-@@ -318,18 +318,18 @@ static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -318,24 +318,27 @@ static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
   * VitaEMU: each core is an instance of its own, so "all CPUs" in the four
   * functions below is this one. The host passes it on to the others.
   */
@@ -286,7 +286,17 @@ index e267dfd..1cf8f3b 100644
  {
      CPUState *cs = env_cpu(env);
      int i;
-@@ -348,7 +348,7 @@ static void tlbiall_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ 
+     for (i = 0; i < VITA_SECTIONS; i++) {
+-        if (!address || (cs->vita.sections[i].which & 0xfff) == ((uint32_t)*address >> 20)) {
++        /* a supersection is sixteen megabytes, which go together */
++        const uint32_t megabytes = cs->vita.sections[i].descriptor & (1 << 18) ? 0xff0 : 0xfff;
++
++        if (!address || !((cs->vita.sections[i].which ^ (uint32_t)*address >> 20) & megabytes)) {
+             cs->vita.sections[i].which = 0;
+         }
+     }
+@@ -348,7 +351,7 @@ static void tlbiall_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
      CPUState *cs = env_cpu(env);
  
      tlb_flush_all_cpus_synced(cs);
@@ -295,7 +305,7 @@ index e267dfd..1cf8f3b 100644
      vita_forget_sections(env, NULL);
      vita_preload_forget(env, 0x100, true);
  }
-@@ -359,7 +359,7 @@ static void tlbiasid_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -359,7 +362,7 @@ static void tlbiasid_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
      CPUState *cs = env_cpu(env);
  
      tlb_flush_all_cpus_synced(cs);
@@ -304,7 +314,7 @@ index e267dfd..1cf8f3b 100644
      vita_preload_forget(env, value & 0xff, true);
  }
  
-@@ -370,7 +370,7 @@ static void tlbimva_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -370,7 +373,7 @@ static void tlbimva_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
      CPUState *cs = env_cpu(env);
  
      tlb_flush_page_all_cpus_synced(cs, value & TARGET_PAGE_MASK);
@@ -313,7 +323,7 @@ index e267dfd..1cf8f3b 100644
      vita_forget_sections(env, &value);
      vita_preload_forget(env, value & 0xff, true);
  }
-@@ -382,7 +382,7 @@ static void tlbimvaa_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -382,7 +385,7 @@ static void tlbimvaa_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
      CPUState *cs = env_cpu(env);
  
      tlb_flush_page_all_cpus_synced(cs, value & TARGET_PAGE_MASK);
@@ -323,10 +333,10 @@ index e267dfd..1cf8f3b 100644
      vita_preload_forget(env, 0x100, true);
  }
 diff --git a/qemu/target/arm/unicorn_arm.c b/qemu/target/arm/unicorn_arm.c
-index f7e1696..c2f35d9 100644
+index 7b653bcf..4e56a064 100644
 --- a/qemu/target/arm/unicorn_arm.c
 +++ b/qemu/target/arm/unicorn_arm.c
-@@ -1265,6 +1265,16 @@ static void arm_vita_drop_line(struct uc_struct *uc, uint32_t line)
+@@ -1281,6 +1281,16 @@ static void arm_vita_drop_line(struct uc_struct *uc, uint32_t line)
      tb_invalidate_phys_range(uc, start, start + 32);
  }
  
@@ -343,7 +353,7 @@ index f7e1696..c2f35d9 100644
  /* VitaEMU: line 0 is IRQ, anything else FIQ; level-sensitive. */
  static void arm_vita_set_line(struct uc_struct *uc, int line, int level)
  {
-@@ -1287,6 +1297,7 @@ void uc_init(struct uc_struct *uc)
+@@ -1303,6 +1313,7 @@ void uc_init(struct uc_struct *uc)
      uc->vita_set_line = arm_vita_set_line;
      uc->vita_sysreg_read = arm_vita_sysreg_read;
      uc->vita_drop_line = arm_vita_drop_line;
@@ -352,10 +362,10 @@ index f7e1696..c2f35d9 100644
      uc->reg_write = reg_write;
      uc->reg_reset = reg_reset;
 diff --git a/uc.c b/uc.c
-index 846fb89..3aac2bd 100644
+index b77a5edd..8b6495dc 100644
 --- a/uc.c
 +++ b/uc.c
-@@ -3190,6 +3190,9 @@ uc_err uc_vita_drop(uc_engine *uc, uc_vita_drop_what what, uint32_t line)
+@@ -3191,6 +3191,9 @@ uc_err uc_vita_drop(uc_engine *uc, uc_vita_drop_what what, uint32_t line)
      case UC_VITA_DROP_CHANGED:
          uc->vita_drop_changed(uc);
          break;

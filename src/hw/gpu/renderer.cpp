@@ -11,6 +11,7 @@
 #include <iterator>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <thread>
 #include <tuple>
@@ -3136,13 +3137,12 @@ void Renderer::Tile::shade_waiting(unsigned tile_x, unsigned tile_y) {
     // From the last to the first: what those after it cover is not seen of it.
     seen_lines = waiting_lines;
     std::array<Covered, kSamples> over{};
-    for (std::size_t n = waiting.size(); n-- && waiting.size() > 1;) {
-        const Waiting& w = waiting[n];
-        const Shading& shading = *w.triangle->shading;
+    for (const Waiting& one : std::views::reverse(waiting)) {
+        const Shading& shading = *one.triangle->shading;
         const bool all = covers(shading);
-        std::size_t at = w.at;
+        std::size_t at = one.at;
         for (unsigned k = 0; k < samples; k++) {
-            for (unsigned line = w.first; line <= w.last; line++, at++) {
+            for (unsigned line = one.first; line <= one.last; line++, at++) {
                 seen_lines[at] &= ~over[k][line];
                 if (all)
                     over[k][line] |= waiting_lines[at];
@@ -3152,18 +3152,18 @@ void Renderer::Tile::shade_waiting(unsigned tile_x, unsigned tile_y) {
         if (shading.needs_there && shading.pieces)
             over = {};
     }
-    for (const Waiting& w : waiting) {
-        Shading& shading = *w.triangle->shading;
-        const std::size_t lines = w.last + 1 - w.first;
-        const auto from = seen_lines.begin() + static_cast<std::ptrdiff_t>(w.at);
-        if (std::all_of(from, from + static_cast<std::ptrdiff_t>(lines * samples), [](std::uint32_t c) { return !c; }))
+    for (const Waiting& one : waiting) {
+        Shading& shading = *one.triangle->shading;
+        const std::size_t lines = one.last + 1 - one.first;
+        const auto seen = std::span(seen_lines).subspan(one.at, lines * samples);
+        if (std::ranges::all_of(seen, [](std::uint32_t line) { return line == 0; }))
             continue;
         for (unsigned k = 0; k < samples; k++) {
-            std::copy_n(&seen_lines[w.at + k * lines], lines, covered[k].begin() + w.first);
+            std::ranges::copy(seen.subspan(k * lines, lines), covered[k].begin() + one.first);
             if (shading.inside)
-                std::copy_n(&waiting_lines[w.at + k * lines], lines, shape[k].begin() + w.first);
+                std::copy_n(&waiting_lines[one.at + k * lines], lines, shape[k].begin() + one.first);
         }
-        shade(shading, w.triangle, tile_x, tile_y, w.first, w.last, [](unsigned) {});
+        shade(shading, one.triangle, tile_x, tile_y, one.first, one.last, [](unsigned) {});
     }
     waiting.clear();
     waiting_lines.clear();
@@ -3229,11 +3229,14 @@ void Renderer::Tile::shade(Shading& shading, const Triangle* t, unsigned tile_x,
         repeats = false;
         for (std::size_t n = 0; n < planes.size(); n++) {
             const float* const values = t->values + 3 * n;
-            std::size_t first = 0;
-            while (first < n && std::memcmp(values, t->values + 3 * first, 3 * sizeof *values) != 0)
-                first++;
-            first_like[n] = static_cast<std::uint8_t>(first);
-            if (first == n) {
+            const auto same_bits = [](float a, float b) {
+                return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
+            };
+            std::size_t like = 0;
+            while (like < n && !std::equal(values, values + 3, t->values + 3 * like, same_bits))
+                like++;
+            first_like[n] = static_cast<std::uint8_t>(like);
+            if (like == n) {
                 planes[n] = t->between.value(values, left, top);
             } else {
                 repeats = true;

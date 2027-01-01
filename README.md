@@ -286,7 +286,8 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
   clock on, for a game that keeps the PC busy. With `--window`, `Y` goes over to two threads and back at any time, and `--two-threads key`
   leaves it all to that key. **No two such runs are the same**: use it to play and to try things out, not to measure or to compare. While GDB
   is there (`--gdb`) it is one thread again. Not from the first second: the firmware starts on one thread, whatever is asked for. It does not
-  go with `--arm-caches`, `--arm-watch` and `--arm-fresh`, and not on Windows ([STANDINS.md](docs/STANDINS.md), 422).
+  go with `--arm-caches`, `--arm-watch`, `--arm-fresh` and `--accurate`, and a build made with MSVC, as the usual one on Windows is, cannot
+  do it ([STANDINS.md](docs/STANDINS.md), 422).
 - `--arm-fresh` makes the cores forget translated code and address translations before
   every turn. It is a check, and slow: a run that goes differently with it depends on
   something the guest did not invalidate.

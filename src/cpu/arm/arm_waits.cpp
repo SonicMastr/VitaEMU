@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <fstream>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+#include "common/io.h"
 
 namespace vitaemu {
 
@@ -22,7 +25,7 @@ std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
 
 // Without what depends on where the program and what it calls are
 std::uint32_t bare_arm(std::uint32_t code) {
-    if ((code & 0x0FB0'0000) == 0x0300'0000)  // movw, movt
+    if (code >> 28 != 0xF && (code & 0x0FB0'0000) == 0x0300'0000)  // movw, movt
         return code & 0xFFF0'F000;
     if ((code & 0x0F00'0000) == 0x0B00'0000 || (code & 0xFE00'0000) == 0xFA00'0000)  // bl, blx
         return code & 0xFF00'0000;
@@ -39,8 +42,10 @@ std::uint32_t bare_thumb(std::uint32_t code) {
 std::uint32_t half(const std::uint8_t* at) { return at[0] | std::uint32_t{at[1]} << 8; }
 
 template <typename T>
-void put(std::ostream& out, const T& value) {
-    out.write(reinterpret_cast<const char*>(&value), sizeof value);
+void put(Bytes& out, const T& value) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    const auto* const from = reinterpret_cast<const std::uint8_t*>(&value);
+    out.insert(out.end(), from, from + sizeof value);
 }
 template <typename T>
 T get(std::istream& in) {
@@ -76,43 +81,39 @@ std::uint64_t ArmWaits::key(const ArmInstruction& at) {
     return h;
 }
 
-std::uint64_t* ArmWaits::begin(const ArmInstruction& first) {
-    // The same place with the same code is the same block, however often it is translated.
-    std::uint64_t h = mix(key(first), first.address);
-    h = mix(h, reinterpret_cast<std::uintptr_t>(first.page));
-    open_ = &blocks_[h];
-    open_->privileged = first.privileged;
-    at_ = 0;
-    return &open_->runs;
+ArmWaits::Block& ArmWaits::begin() {
+    close();
+    return blocks_.emplace_back().block;
 }
 
 void ArmWaits::add(const ArmInstruction& at) {
-    if (!open_)
-        return;
-    const std::uint64_t k = key(at);
-    if (at_ < open_->keys.size())
-        open_->keys[at_] = k;
-    else
-        open_->keys.push_back(k);
-    at_++;
+    open_.privileged = at.privileged;
+    open_.keys.push_back(key(at));
 }
 
-void ArmWaits::waited(std::uint64_t* block, std::uint64_t parts) {
-    static_assert(offsetof(Block, runs) == 0);
-    if (block)
-        reinterpret_cast<Block*>(block)->waited += parts;
+// The block that was translated last has all its instructions.
+void ArmWaits::close() {
+    if (blocks_.empty() || blocks_.back().code)
+        return;
+    std::uint64_t h = open_.keys.size();
+    for (const std::uint64_t k : open_.keys)
+        h = mix(h, k);  // which has whether it is the kernel's
+    blocks_.back().code = &codes_.try_emplace(h, std::move(open_)).first->second;
+    open_ = Code();
 }
 
 void ArmWaits::learn() {
-    for (auto& [where, b] : blocks_) {
-        const std::uint64_t runs = std::exchange(b.runs, 0), parts = std::exchange(b.waited, 0);
-        const std::uint64_t count = b.keys.size();
+    close();
+    for (Translated& t : blocks_) {
+        const auto [runs, parts] = std::exchange(t.block, Block());
+        const std::uint64_t count = t.code->keys.size();
         if (!runs || !count)
             continue;
-        all_[b.privileged].ran += runs * count;
-        all_[b.privileged].waited += parts;
+        Mean& all = all_[t.code->privileged];
+        all.ran += runs * count;
+        all.waited += parts;
         for (std::uint64_t n = 0; n < count; n++) {
-            Mean& mean = known_[b.keys[n]];
+            Mean& mean = known_[t.code->keys[n]];
             mean.ran += runs;
             mean.waited += parts * (n + 1) / count - parts * n / count;
         }
@@ -126,7 +127,8 @@ unsigned ArmWaits::share(const ArmInstruction& at) const {
         return 0;
     // In 256ths of a part. What is left over is given to one instruction in so many, as they lie side by side.
     const std::uint64_t fine = mean.waited * 256 / mean.ran;
-    std::uint32_t place = at.address >> 1 & 0xFF, turned = 0;
+    std::uint32_t place = at.address >> (at.written == ArmCode::Arm ? 2 : 1) & 0xFF;
+    std::uint32_t turned = 0;
     for (unsigned n = 0; n < 8; n++, place >>= 1)
         turned = turned << 1 | (place & 1);
     return static_cast<unsigned>(std::min<std::uint64_t>((fine + turned) / 256, 2000));
@@ -151,7 +153,7 @@ void ArmWaits::load(const std::filesystem::path& file) {
     if (!in)
         throw std::runtime_error(file.string() + " is cut short");
     known_ = std::move(known);
-    std::ranges::copy(all, all_);
+    all_ = all;
 }
 
 void ArmWaits::save(const std::filesystem::path& file) const {
@@ -161,7 +163,7 @@ void ArmWaits::save(const std::filesystem::path& file) const {
             kept.emplace_back(k, mean);
     }
     std::ranges::sort(kept, {}, [](const auto& one) { return one.first; });
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    Bytes out;
     put(out, kMagic);
     for (const Mean& m : all_) {
         put(out, m.ran);
@@ -173,8 +175,7 @@ void ArmWaits::save(const std::filesystem::path& file) const {
         put(out, mean.ran);
         put(out, mean.waited);
     }
-    if (!out.flush())
-        throw std::runtime_error(file.string() + " cannot be written");
+    write_file_atomic(file, out);
 }
 
 }  // namespace vitaemu

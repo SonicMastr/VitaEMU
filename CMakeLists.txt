@@ -82,6 +82,7 @@ endif()
 
 if(MSVC)
     add_compile_options(/W4 /permissive- /utf-8)
+    add_compile_options(/wd4324)  # "structure was padded due to alignment specifier", which is what alignas is for
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
     add_compile_options(-Wall -Wextra)
@@ -748,6 +749,6 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${discovered}.cmake")
 
 # The tool itself: what it refuses before it opens anything.
 add_test(NAME vitaemu_rejects_unknown_options
-         COMMAND ${CMAKE_COMMAND} -DVITAEMU=$<TARGET_FILE:vitaemu>
+         COMMAND ${CMAKE_COMMAND} -DVITAEMU=$<TARGET_FILE:vitaemu> -DTWO_THREADS=$<NOT:$<BOOL:${MSVC}>>
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/vitaemu_options.cmake)
 set_tests_properties(vitaemu_rejects_unknown_options PROPERTIES TIMEOUT 300)

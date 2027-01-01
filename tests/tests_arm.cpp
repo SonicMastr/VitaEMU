@@ -2223,19 +2223,13 @@ TEST(arm_shifts_by_register) {
     Rig rig;
     rig.load(0, {
                     0xE128F003,  // 00: msr cpsr_f, r3
-                    0xE1B04211,
-                    0xE10F5000,
+                    0xE1B04211, 0xE10F5000,
                     0xE128F003,  // 04: lsls r4, r1, r2; mrs r5, cpsr; again
-                    0xE1B06231,
-                    0xE10F7000,
+                    0xE1B06231, 0xE10F7000,
                     0xE128F003,  // 10: lsrs r6, r1, r2
-                    0xE1B08251,
-                    0xE10F9000,
-                    0xE128F003,  // 1C: asrs r8, r1, r2
-                    0xE1B0A271,
-                    0xE10FB000,
-                    0xE6FFCF31,
-                    b(0x34, 0),  // 28: rors r10, r1, r2; rbit r12, r1
+                    0xE1B08251, 0xE10F9000,
+                    0xE128F003,                                      // 1C: asrs r8, r1, r2
+                    0xE1B0A271, 0xE10FB000, 0xE6FFCF31, b(0x34, 0),  // 28: rors r10, r1, r2; rbit r12, r1
                 });
     for (const std::uint32_t x : values) {
         for (const std::uint32_t amount : amounts) {
@@ -3331,7 +3325,8 @@ TEST(arm_flags_of_sums) {
                 const std::uint32_t result = kind.subtract ? x - y : x + y;
                 const bool carry = kind.subtract ? x >= y : result < x;
                 const bool overflow = ((x ^ result) & (kind.subtract ? x ^ y : ~(x ^ y))) >> 31;
-                const std::uint32_t flags = (result >> 31) << 3 | (result == 0) << 2 | carry << 1 | overflow;
+                const std::uint32_t flags =
+                    (result >> 31) << 3 | (result == 0 ? 4u : 0u) | (carry ? 2u : 0u) | (overflow ? 1u : 0u);
                 CHECK(rig.core.reg(2) == result && rig.core.reg(3) >> 28 == flags);
                 if (kind.immediate)
                     break;
@@ -3349,7 +3344,8 @@ TEST(arm_flags_of_sums) {
             const std::uint32_t y = 0xFFFFFFFF, result = subtract ? x - y : x + y;
             const bool carry = subtract ? x >= y : result < x;
             const bool overflow = ((x ^ result) & (subtract ? x ^ y : ~(x ^ y))) >> 31;
-            const std::uint32_t flags = (result >> 31) << 3 | (result == 0) << 2 | carry << 1 | overflow;
+            const std::uint32_t flags =
+                (result >> 31) << 3 | (result == 0 ? 4u : 0u) | (carry ? 2u : 0u) | (overflow ? 1u : 0u);
             CHECK(rig.core.reg(2) == result && rig.core.reg(3) >> 28 == flags);
         }
     }
@@ -3541,7 +3537,7 @@ TEST(arm_one_translation_dropped) {
 
             core.set_reg(15, 0x18);
             core.run(3);
-            CHECK(core.pc() == 0x20 && core.reg(4) == 0xB1 && core.reg(5) == (section ? 0xB2 : 0xA2));
+            CHECK(core.pc() == 0x20 && core.reg(4) == 0xB1 && core.reg(5) == (section ? 0xB2u : 0xA2u));
         }
     }
 }

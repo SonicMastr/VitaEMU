@@ -6,7 +6,10 @@
 // them add that to what the instruction takes. docs/hardware/cortex-a9.md, "Waits that are learnt".
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <unordered_map>
 #include <vector>
@@ -21,12 +24,14 @@ public:
     // program is loaded, so that it is the same one in another run, and mostly in a program that was built again.
     static std::uint64_t key(const ArmInstruction& at);
 
-    // To learn: `begin` as a block of code is translated, `add` for each instruction in it. The number is how often
-    // it has run, which the core counts up.
-    std::uint64_t* begin(const ArmInstruction& first);
+    // Of a block of code as it was translated. The core counts both up.
+    struct Block {
+        std::uint64_t runs = 0;
+        std::uint64_t waited = 0;  // parts of a clock
+    };
+    // To learn: `begin` as a block is translated, `add` for each instruction in it. The block stays where it is.
+    Block& begin();
     void add(const ArmInstruction& at);
-    // The core has waited in a block, which may be null, for so many parts of a clock.
-    void waited(std::uint64_t* block, std::uint64_t parts);
     // What has been learnt since the last time goes to what was known.
     void learn();
 
@@ -45,17 +50,23 @@ public:
     void save(const std::filesystem::path& file) const;
 
 private:
-    struct Block {
-        std::uint64_t runs = 0;  // the first: `begin` returns where it is
-        std::uint64_t waited = 0;
+    // The same code is translated many times, also in shorter pieces where a run ends inside it. Each time is a block
+    // of its own, and those with the same instructions share what these are.
+    struct Code {
         bool privileged = false;
         std::vector<std::uint64_t> keys;
     };
-    std::unordered_map<std::uint64_t, Block> blocks_;  // what is in it stays where it is
-    Block* open_ = nullptr;                            // the one that is being translated
-    std::size_t at_ = 0;                               // how many of its instructions have come
+    struct Translated {
+        Block block;
+        const Code* code = nullptr;  // null while it is being translated
+    };
+    void close();
+
+    std::deque<Translated> blocks_;
+    std::unordered_map<std::uint64_t, Code> codes_;
+    Code open_;  // of the last block, as far as it has come
     std::unordered_map<std::uint64_t, Mean> known_;
-    Mean all_[2];
+    std::array<Mean, 2> all_;
 };
 
 }  // namespace vitaemu

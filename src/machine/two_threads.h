@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <mutex>
@@ -24,6 +25,7 @@ namespace vitaemu {
 class VitaMachine::TwoThreads final : public ArmGate {
 public:
     static constexpr unsigned kCore = 1, kProcessor = kArm0 + kCore;
+    static constexpr std::uint64_t kCloseOn = 8;  // see kClose in vita_machine.cpp
 
     explicit TwoThreads(VitaMachine& machine) : m_(machine) {}
     ~TwoThreads() override;
@@ -48,8 +50,20 @@ public:
     bool by_core() const { return owner_.load(std::memory_order_relaxed) == kByCore; }
     bool set_line(unsigned core, unsigned line, bool level);  // false: the caller can do it
     void send_event(unsigned cores) { events_ |= cores; }
-    void stop_the_others();  // from core 1: the first thread is out of translated code, and stays out
-    void let_them_go() { wants_.store(false); }
+    // As long as there is one of these, the other side is out of translated code.
+    class Alone {
+    public:
+        explicit Alone(TwoThreads& two);
+        ~Alone() { two_.wants_.store(false); }
+        Alone(const Alone&) = delete;
+        Alone& operator=(const Alone&) = delete;
+        Alone(Alone&&) = delete;
+        Alone& operator=(Alone&&) = delete;
+
+    private:
+        TwoThreads& two_;
+    };
+    void clock_changes();  // the ARM cores' is about to: what core 1 has run so far took the old one. Alone.
 
     Picoseconds quantum = 0;
 
@@ -57,6 +71,7 @@ private:
     enum : int { kNobodys = -1, kFirst = 0, kByCore = 1 };
     void lock(int who);
     void unlock();
+    void stop_the_others();
     void work();
 
     VitaMachine& m_;
@@ -66,8 +81,9 @@ private:
     std::uint64_t clocks_ = 0;
     RunResult result_;
     std::exception_ptr thrown_;
-    Picoseconds started_at_ = 0;
-    std::uint64_t slice_start_ = 0;
+    // Core 1's turn: when it began, and since when the clock has been the same, in time and in clocks spent
+    Picoseconds began_at_ = 0, since_ = 0;
+    std::uint64_t began_ = 0, slice_start_ = 0;
     bool out_ = false;
     // As it was when core 1 took the lock
     unsigned was_running_ = 0, was_selected_ = 0;

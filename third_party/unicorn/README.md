@@ -608,7 +608,7 @@ tables 3.8 million times. Now it is that page everywhere, as in the processor, a
 - The current space drops it at once. The others do when they are entered, from a list of the last 16; a space that was away
   for longer starts empty.
 - If it can be part of a large page or section, all of that goes, and not the whole table: which megabytes have such a page is
-  noted.
+  noted. A supersection goes with all of its sixteen megabytes.
 - `UC_VITA_TRACE_TRANSLATIONS` says whether it is one page and which, and `uc_vita_drop()` takes `UC_VITA_DROP_PAGE`.
 - When a page of RAM gets its first code, all kept translations of all cores were searched for one that may write to it.
   `vita_page_written()` notes which cores have such a one, mostly none.
@@ -674,11 +674,13 @@ The generated code counts by itself. Without `ask` it is what it was.
 | `uc_err uc_vita_set_parallel(uc_engine*)` | Another instance may run in the same memory at the same time, on another thread. Before the first run. |
 
 Exclusive stores are then atomic instructions of the host's, and the guest's barriers are barriers of the host's: QEMU's own
-`CF_PARALLEL`. Two things of QEMU's had to be changed for it:
+`CF_PARALLEL`. Some things of QEMU's had to be changed for it:
 
 - With `CF_PARALLEL` it takes WFE and YIELD for nothing. Here they still end the run, as whoever runs the cores has to know.
 - STREXD needs `CONFIG_ATOMIC64`, which Unicorn's `configure` does not find. Without it the instruction is tried again for ever.
   A 64-bit host that GCC or Clang compile for has it; on any other the function answers `UC_ERR_ARCH`.
+- An exclusive store to watched memory (`uc_vita_watch_memory()`) is looked at like any other. One to a device, which nothing
+  can make atomic, ends the run with `UC_ERR_EXCEPTION`, and is not tried again for ever.
 
 What one instance is to forget (translated code, address translations) the other one has to be told by its caller. Without the
 call the generated code is what it was.

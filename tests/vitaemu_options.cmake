@@ -1,6 +1,10 @@
 # Runs the built vitaemu with options it must refuse before it opens anything: exit
 # status 2, and a message that names the option. No firmware, keys or console needed.
-#   cmake -DVITAEMU=<path> -P vitaemu_options.cmake
+#   cmake -DVITAEMU=<path> -DTWO_THREADS=<whether the build can do that> -P vitaemu_options.cmake
+set(second 5)
+if(TWO_THREADS)
+    set(second 1000001)  # further than it goes
+endif()
 foreach(case
         "--arm-frseh"
         "--retail-handheld;--kit-port;1234"
@@ -47,6 +51,9 @@ foreach(case
         "--usb;usbip:65536"
         "--usb;usbip-1"
         "--usb-hub;--network;test;--network-adapter;realtek"
+        "--two-threads;5;--accurate"
+        "--two-threads;key"
+        "--two-threads;${second}"
         "--arm-script")
     list(GET case 0 option)
     execute_process(COMMAND "${VITAEMU}" run --console no-such-console ${case}

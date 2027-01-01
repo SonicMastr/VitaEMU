@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -83,7 +84,7 @@ public:
     // For the next machine that reports here: no accesses, waits or processors from before. The
     // sink, the channels, the masks, and a stop, if there was one, stay.
     void begin_anew();
-    bool stopped() const { return stopped_; }
+    bool stopped() const { return stopped_.load(std::memory_order_relaxed); }
     // Whether event() has somebody to tell: for callers whose text takes long to make.
     bool wants(Channel channel) const { return sink_ && enabled_[static_cast<int>(channel)]; }
     const StopReport& report() const { return report_; }
@@ -160,7 +161,7 @@ private:
         std::vector<MmioRecord> list() const;  // oldest first
     };
     Recent recent_;
-    bool stopped_ = false;
+    std::atomic<bool> stopped_{false};  // a core can have a thread of its own
     StopReport report_;
 
     // One processor's wait, as far as it has been watched.

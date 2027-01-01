@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <stdexcept>
 #include <utility>
 
 #ifdef __APPLE__
@@ -13,15 +14,25 @@ namespace vitaemu {
 namespace {
 
 constexpr Picoseconds kFrameStep = 1'000'000;  // of the syscon's frame, while core 1 goes on beside it
-constexpr std::uint64_t kCloseOn = 8;          // as in vita_machine.cpp
 
-void rest() {
+// A look again in a moment. Who waits for long lets others have the PC's processor, as the one waited for may need it.
+class Pause {
+public:
+    void again() {
+        if (++looked_ % 4096 == 0) {
+            std::this_thread::yield();
+            return;
+        }
 #if defined(__aarch64__)
-    asm volatile("yield");
+        asm volatile("yield");
 #elif defined(__x86_64__)
-    asm volatile("pause");
+        asm volatile("pause");
 #endif
-}
+    }
+
+private:
+    unsigned looked_ = 0;
+};
 
 }  // namespace
 
@@ -41,9 +52,10 @@ void VitaMachine::TwoThreads::lock(int who) {
         depth_++;
         return;
     }
+    Pause pause;
     for (int none = kNobodys; !owner_.compare_exchange_weak(none, who, std::memory_order_acquire); none = kNobodys) {
         while (owner_.load(std::memory_order_relaxed) != kNobodys)
-            rest();
+            pause.again();
     }
     depth_ = 1;
 }
@@ -78,10 +90,11 @@ void VitaMachine::TwoThreads::leave(unsigned core) {
 }
 
 void VitaMachine::TwoThreads::go_in() {
+    Pause pause;
     while (wants_.load(std::memory_order_relaxed)) {
         unlock();
         while (wants_.load(std::memory_order_relaxed))
-            rest();
+            pause.again();
         lock(kFirst);
     }
     in_guest_.store(true, std::memory_order_relaxed);
@@ -94,11 +107,12 @@ void VitaMachine::TwoThreads::come_out() {
 }
 
 void VitaMachine::TwoThreads::stop_the_others() {
+    Pause pause;
     wants_.store(true);
     while (in_guest_.load()) {
         leave(kCore);
         while (in_guest_.load())
-            rest();
+            pause.again();
         enter(kCore);
     }
 }
@@ -122,8 +136,8 @@ void VitaMachine::TwoThreads::end() {
 }
 
 void VitaMachine::TwoThreads::start(std::uint64_t clocks) {
-    started_at_ = m_.time_[kProcessor];
-    slice_start_ = m_.spent(kProcessor);
+    began_at_ = since_ = m_.time_[kProcessor];
+    began_ = slice_start_ = m_.spent(kProcessor);
     clocks_ = clocks;
     out_ = true;
     go_.store(true);
@@ -145,8 +159,9 @@ void VitaMachine::TwoThreads::work() {
         // The next turn mostly comes at once. When it does not, for a console that sleeps or waits for the PC's clock,
         // the PC's processor is let go.
         const auto since = std::chrono::steady_clock::now();
+        Pause pause;
         for (unsigned n = 1; !go_.load(std::memory_order_acquire); n++) {
-            rest();
+            pause.again();
             if (n % 1024 || std::chrono::steady_clock::now() - since < std::chrono::microseconds(100))
                 continue;
             std::unique_lock hold(sleeping_);
@@ -170,9 +185,26 @@ void VitaMachine::TwoThreads::wait(bool or_news) {
     if (!out_ || over())
         return;
     unlock();
+    Pause pause;
     while (!over() && !(or_news && news_.load(std::memory_order_relaxed)))
-        rest();
+        pause.again();
     lock(kFirst);
+}
+
+VitaMachine::TwoThreads::Alone::Alone(TwoThreads& two) : two_(two) {
+    if (two.by_core()) {
+        two.stop_the_others();
+    } else {
+        two.wait(false);
+    }
+}
+
+void VitaMachine::TwoThreads::clock_changes() {
+    if (!out_)
+        return;
+    const std::uint64_t spent = m_.spent(kProcessor);
+    since_ += (spent - slice_start_) * m_.arm_clock_;
+    slice_start_ = spent;
 }
 
 RunResult VitaMachine::TwoThreads::count_turn() {
@@ -180,13 +212,12 @@ RunResult VitaMachine::TwoThreads::count_turn() {
     done_.store(false, std::memory_order_relaxed);
     if (thrown_)
         std::rethrow_exception(std::exchange(thrown_, nullptr));
-    const std::uint64_t clocks = m_.spent(kProcessor) - slice_start_;
-    const Picoseconds took = clocks * m_.arm_clock_;
-    m_.time_[kProcessor] = started_at_ + took;
+    const std::uint64_t spent = m_.spent(kProcessor);
+    m_.time_[kProcessor] = since_ + (spent - slice_start_) * m_.arm_clock_;
     m_.work_.turns[kProcessor]++;
     m_.work_.instructions[kProcessor] += result_.cycles;
-    m_.work_.clocks[kProcessor] += clocks;
-    m_.work_.busy[kProcessor] += took;
+    m_.work_.clocks[kProcessor] += spent - began_;
+    m_.work_.busy[kProcessor] += m_.time_[kProcessor] - began_at_;
     m_.set_asleep(kProcessor, result_.reason == StopReason::Sleep);
     m_.look_ = true;
     return result_;
@@ -278,14 +309,13 @@ void VitaMachine::drop_everywhere(unsigned sender, const ArmMaintenance& what) {
     const bool code = what.what == ArmMaintenance::What::Code;
     const bool two = on_two_threads();
     if (sender == TwoThreads::kCore) {
+        std::optional<TwoThreads::Alone> alone;
         if (two)
-            two_->stop_the_others();
+            alone.emplace(*two_);
         for (unsigned n = 0; n < cores_.size(); n++) {
             if (n != sender && !(code && n))
                 cores_[n]->apply(what);
         }
-        if (two)
-            two_->let_them_go();
         return;
     }
     for (unsigned n = 0; n < cores_.size() && !code; n++) {
@@ -390,7 +420,7 @@ std::optional<VitaMachine::End> VitaMachine::run_two_threads(std::uint64_t max_i
             const Picoseconds before = time_[p];
             const RunResult result =
                 run_slice(p, std::min(left, wanted),
-                          is_arm(p) && stays_close() ? std::min(wanted + each * kCloseOn, left) : left);
+                          is_arm(p) && stays_close() ? std::min(wanted + each * TwoThreads::kCloseOn, left) : left);
             if (result.reason == StopReason::Budget && result.cycles == 0 && time_[p] == before && !pause_)
                 cmep.diag.stop("cpu error", "a processor was run and did nothing");
             set_asleep(p, result.reason == StopReason::Sleep);
@@ -430,6 +460,8 @@ std::optional<VitaMachine::End> VitaMachine::run_two_threads(std::uint64_t max_i
             scheduler.advance(next);
             continue;
         } else if (!waits_for_it) {
+            if (time_[kOwn] > now)  // core 1 was the last, and nothing was due until it slept
+                scheduler.advance(time_[kOwn] - now);
             return end(End::Asleep);
         }
         two.wait(true);

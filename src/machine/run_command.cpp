@@ -943,15 +943,19 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
     }
     if (arm_waits && request.arm_caches) {
         arm_waits->learn();
-        arm_waits->save(*request.arm_waits);
         const auto mean = [&](bool privileged) {
             const ArmWaits::Mean m = arm_waits->all(privileged);
-            return std::format(
-                "{:.2f}", static_cast<double>(m.waited) / static_cast<double>(std::max<std::uint64_t>(m.ran, 1) * 8));
+            const std::uint64_t parts = std::max<std::uint64_t>(m.ran, 1) * ArmCore::kParts;
+            return std::format("{:.2f}", static_cast<double>(m.waited) / static_cast<double>(parts));
         };
-        say("what the ARM cores waited for is in " + request.arm_waits->string() + ": " +
-            std::to_string(arm_waits->size()) + " instructions, for a mean of " + mean(false) +
-            " clocks in programs and " + mean(true) + " in the kernel");
+        try {
+            arm_waits->save(*request.arm_waits);
+            say("what the ARM cores waited for is in " + request.arm_waits->string() + ": " +
+                std::to_string(arm_waits->size()) + " instructions, for a mean of " + mean(false) +
+                " clocks in programs and " + mean(true) + " in the kernel");
+        } catch (const std::runtime_error& e) {
+            say(std::string("what the ARM cores waited for was not kept: ") + e.what());
+        }
     }
     if (request.sound_file)
         say("what was played is in " + request.sound_file->string());

@@ -878,7 +878,7 @@ void UsseMachine::prepare(UsseProgram& program) {
         program.sames.clear();
         program.direct = false;
         for (UsseProgram::Result& result : program.results)
-            result = {.at = result.at, .needs_there = result.needs_there};
+            result = {.at = result.at, .untouched = result.untouched, .needs_there = result.needs_there};
     }
     program.runs = program.eights.empty() ? nullptr : std::make_shared<UsseRuns>();
 }

@@ -553,11 +553,9 @@ TEST(arm_waits_learnt) {
     const std::array<std::uint8_t, 4096> page{};
     ArmInstruction one{0xE1A0'0000, ArmCode::Arm, 0x1000, true, page.data()};
     CHECK(few.share(one) == 0);
-    std::uint64_t* const runs = few.begin(one);
+    ArmWaits::Block& block = few.begin();
     few.add(one);
-    *runs = 1000;
-    few.waited(runs, 2500);
-    few.waited(nullptr, 7);
+    block = {.runs = 1000, .waited = 2500};
     few.learn();
     unsigned here = 0, elsewhere = 0;
     for (std::uint32_t n = 0; n < 512; n += 2) {

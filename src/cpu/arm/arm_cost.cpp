@@ -223,6 +223,14 @@ public:
     ArmStep step;
 };
 
+// More for a store that a barrier comes after, in which the store has to get out.
+unsigned stored_first(const ArmInstruction& at) {
+    Following code(at);
+    const ArmKind kind = code.step.kind;
+    const bool stores = kind == ArmKind::Store || kind == ArmKind::StoreTwo || kind == ArmKind::StoreMany;
+    return stores && code.next() && code.step.kind == ArmKind::Barrier ? kStoredFirst : 0;
+}
+
 }  // namespace
 
 unsigned arm_work(const ArmInstruction& at) {
@@ -278,18 +286,12 @@ ArmHint arm_hint(const ArmInstruction& at) {
 }
 
 unsigned arm_work_hinted(const ArmInstruction& at) {
-    unsigned cost = arm_work(at);
-    Following code(at);
-    const ArmKind kind = code.step.kind;
-    if ((kind == ArmKind::Store || kind == ArmKind::StoreTwo || kind == ArmKind::StoreMany) && code.next() &&
-        code.step.kind == ArmKind::Barrier)
-        cost += kStoredFirst;
-    return ArmCore::hinted(cost, arm_hint(at));
+    return ArmCore::hinted(arm_work(at) + stored_first(at), arm_hint(at));
 }
 
 unsigned arm_cost(const ArmInstruction& at) {
     if (at.waits)
-        return arm_work(at) + at.waits->share(at);
+        return arm_work(at) + stored_first(at) + at.waits->share(at);
     return arm_work(at) + (at.privileged ? kMissesKernel : kMissesUser);
 }
 

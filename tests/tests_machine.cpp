@@ -1945,7 +1945,7 @@ struct SmallGdb {
 }  // namespace
 
 // The same from outside, over TCP. Without a kernel that it knows, the cores are the threads.
-static void check_gdb_port(const MachineOptions& options) {
+void check_gdb_port(const MachineOptions& options) {
     VitaMachine m(options);
     if (options.two_threads)
         m.set_two_threads(true);
@@ -4503,6 +4503,92 @@ TEST(vita_machine_two_threads_new_code) {
 TEST(vita_machine_two_threads_gdb_port) {
     two_threads_or_skip();
     check_gdb_port(for_two_threads());
+}
+
+// A place in the code holds whoever comes to it, also core 1 with translations of its own.
+TEST(vita_machine_gdb_holds_core_1) {
+    std::vector<MachineOptions> all{small()};
+    if (two_threads_here())
+        all.push_back(for_two_threads());
+    for (const MachineOptions& options : all) {
+        VitaMachine m(options);
+        if (options.two_threads)
+            m.set_two_threads(true);
+        arm::Prog p = per_core_prologue();
+        p.op(arm::cmp_imm(12, 1));
+        const std::uint32_t sleeps = p.here();
+        p.op(arm::kWfiNe);
+        p.bne(sleeps);
+        const std::uint32_t loop = p.here();
+        p.op(arm::add_imm(0, 0, 1));
+        p.b(loop);
+        load_arm(m, p);
+        start_releasing_cmep(m);
+        GdbPort port(0, [](const std::string&) {});
+        port.attached(m);
+        std::vector<std::string> heard;
+        std::atomic<bool> over = false;
+        std::string failed;
+        std::thread pc([&] {
+            try {
+                SmallGdb gdb(port.port());
+                for (const std::string& ask :
+                     std::vector<std::string>{"?", std::format("Z0,{:x},4", loop), "c", "Hg2", "pf", "D"})
+                    heard.push_back(gdb.ask(ask));
+            } catch (const std::exception& e) {
+                failed = e.what();
+            }
+            over = true;
+        });
+        for (int i = 0; i < 100000 && !over; i++)
+            m.run(20000);
+        pc.join();
+        port.detached();
+        CHECK(failed.empty() && heard.size() == 6);
+        CHECK(heard[1] == "OK" && heard[2].starts_with("T05thread:2;"));
+        CHECK(heard[4] == std::format("{:02x}000000", loop));
+    }
+}
+
+// A core changes the clock of all of them over and over, in the middle of core 1's turns. What core 1 has done by then
+// took the time that it takes at the old clock.
+TEST(vita_machine_two_threads_clock) {
+    two_threads_or_skip();
+    constexpr std::uint32_t kTimes = 20;
+    constexpr std::uint32_t kLoops = 2000;  // much longer than a turn, at the faster clock too
+    for (const unsigned who : {0u, 1u}) {
+        std::array<double, 2> took{};
+        for (const Threads threads : {Threads::Never, Threads::Always}) {
+            VitaMachine m(for_two_threads(1'000'000));
+            arm::Prog p = per_core_prologue();
+            p.op(arm::cmp_imm(12, 2));
+            const std::uint32_t to_sleep = p.here();
+            p.op(0);  // bhs
+            p.op(arm::cmp_imm(12, who));
+            const std::uint32_t to_work = p.here();
+            p.op(0);  // bne
+            p.li(3, 0xE3103000);
+            p.li(2, kTimes);
+            const std::uint32_t again = p.here();
+            for (const std::uint32_t clock : {14u, 1u}) {
+                p.li(4, clock);
+                p.op(arm::str(4, 3, 0));
+                compute(p, kLoops);
+            }
+            p.op(arm::subs_imm(2, 2, 1));
+            p.bne(again);
+            p.words[to_sleep / 4] = arm::branch(0x2, to_sleep, p.here());
+            p.op(arm::kWfi);
+            p.words[to_work / 4] = arm::branch(arm::kNe, to_work, p.here());
+            compute(p, who ? kLoops : 3 * kTimes * kLoops);  // core 1 is the last to be done
+            p.op(arm::kWfi);
+            load_arm(m, p);
+            start_releasing_cmep(m);
+            CHECK(run_on(m, threads, 20'000'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+            took[threads == Threads::Always] = static_cast<double>(m.scheduler.now());
+        }
+        CHECK(took[1] > took[0] * 0.98 && took[1] < took[0] * 1.02);
+    }
 }
 
 // A debugger's look at all cores: nobody is in the middle of a turn. And it can have one thread for as long as it

@@ -682,39 +682,39 @@ TEST(diag_mask_straddle) {
 }
 
 TEST(diag_stuck_wait) {
-    const auto run = [](const std::function<void(Diagnostics&, std::uint64_t)>& step) {
+    const auto run = [](const std::function<void(Diagnostics&, std::uint64_t)>& step) -> std::optional<StopReport> {
         Diagnostics d;
         d.set_stuck_window(1000);
         for (std::uint64_t i = 0; i < 5000 && !d.stopped(); i++) {
             step(d, i);
             d.note_instructions(1);
         }
-        return d;
+        if (!d.stopped())
+            return std::nullopt;
+        return d.report();
     };
     // One register polled forever.
-    Diagnostics one = run([](Diagnostics& d, std::uint64_t i) {
+    const auto one = run([](Diagnostics& d, std::uint64_t i) {
         if (i % 3 == 0)
             d.on_access(0x800200, 0xE0050024, 4, false, 1);
     });
-    CHECK(one.stopped() && one.report().kind == "stuck wait");
-    CHECK(one.report().detail.find("e0050024") != std::string::npos);
+    CHECK(one && one->kind == "stuck wait");
+    CHECK(one->detail.find("e0050024") != std::string::npos);
     // Two registers.
-    Diagnostics two = run(
+    const auto two = run(
         [](Diagnostics& d, std::uint64_t i) { d.on_access(0x800200, i % 2 ? 0xE0030028 : 0xE003002C, 4, false, 0); });
-    CHECK(two.stopped() && two.report().detail.find("e0030028") != std::string::npos &&
-          two.report().detail.find("e003002c") != std::string::npos);
+    CHECK(two && two->detail.find("e0030028") != std::string::npos &&
+          two->detail.find("e003002c") != std::string::npos);
     // Three addresses: progress.
-    CHECK(!run([](Diagnostics& d, std::uint64_t i) {
-               d.on_access(0x800200, 0xE0000000 + 4 * (i % 3), 4, false, 0);
-           }).stopped());
+    CHECK(!run([](Diagnostics& d, std::uint64_t i) { d.on_access(0x800200, 0xE0000000 + 4 * (i % 3), 4, false, 0); }));
     // A write now and then: progress.
     CHECK(!run([](Diagnostics& d, std::uint64_t i) {
-               d.on_access(0x800200, 0xE0050024, 4, false, 1);
-               if (i % 900 == 0)
-                   d.on_access(0x800204, 0xE0050024, 4, true, 0);
-           }).stopped());
+        d.on_access(0x800200, 0xE0050024, 4, false, 1);
+        if (i % 900 == 0)
+            d.on_access(0x800204, 0xE0050024, 4, true, 0);
+    }));
     // No device access at all: a computation, not a wait.
-    CHECK(!run([](Diagnostics&, std::uint64_t) {}).stopped());
+    CHECK(!run([](Diagnostics&, std::uint64_t) {}));
     // A long wait that ends in time is not reported.
     Diagnostics ends;
     ends.set_stuck_window(1000);
@@ -768,14 +768,12 @@ TEST(diag_accesses_name_processor) {
 // Another processor at work excuses a wait, but not for ever: it may be at work on
 // something else altogether.
 TEST(diag_stuck_wait_bounded) {
-    const auto rig = [] {
-        Diagnostics d;
+    const auto set_up = [](Diagnostics& d) {
         d.set_stuck_window(1000);
         d.name_processor(1, "core 0");
         d.name_processor(2, "core 1");
         d.set_processor_running(1, true);
         d.set_processor_running(2, true);
-        return d;
     };
     // Processor 1 polls, one instruction at a time; processor 2 computes in between.
     const auto poll = [](Diagnostics& d, std::uint64_t instructions) {
@@ -789,7 +787,8 @@ TEST(diag_stuck_wait_bounded) {
         }
     };
     static_assert(Diagnostics::kPatience == 4);
-    Diagnostics d = rig();
+    Diagnostics d;
+    set_up(d);
     poll(d, 3999);
     CHECK(!d.stopped());
     poll(d, 257);
@@ -799,7 +798,8 @@ TEST(diag_stuck_wait_bounded) {
     CHECK(detail.ends_with("; core 1 was busy all along"));
 
     // Something else done in between: a new wait.
-    Diagnostics e = rig();
+    Diagnostics e;
+    set_up(e);
     poll(e, 3900);
     e.select_processor(1);
     e.on_access(0x40000200, 0xE3100034, 4, true, 1);

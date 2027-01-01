@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -110,8 +111,9 @@ struct ArmCore::Impl {
         ArmCost cost = nullptr, cost_in_code = nullptr;  // set_cost, and what is translated has it
         ArmCaches* caches = nullptr;
         std::unique_ptr<Workers> comparers;         // see on_compare
-        ArmWaits *waits = nullptr, *learnt = nullptr;  // set_waits, and what is translated goes by it,
-        bool learns = false;                           // or tells it how often it runs
+        ArmWaits* waits = nullptr;                  // set_waits
+        ArmWaits* learnt = nullptr;                 // what is translated goes by it,
+        bool learns = false;                        // or tells it how often it runs
         bool watch = false, watch_in_code = false;  // set_watch
         Shared() = default;
         ~Shared() {
@@ -123,6 +125,16 @@ struct ArmCore::Impl {
         Shared(Shared&&) = delete;
         Shared& operator=(Shared&&) = delete;
         Impl& asked() const { return **std::ranges::find(all, selected); }  // the selected one, to change
+        // Null where the PC has no threads to give. For a callback: nothing may be thrown there.
+        Workers* workers() noexcept {
+            try {
+                if (!comparers)
+                    comparers = std::make_unique<Workers>(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u));
+            } catch (const std::exception&) {
+                return nullptr;
+            }
+            return comparers.get();
+        }
     };
     // Unicorn calls back in the middle of a run: whoever was asked about meanwhile, it goes on with
     // the core that runs.
@@ -528,13 +540,18 @@ struct ArmCore::Impl {
             s.learn(waited, true);  // it is told as the next block begins
         return waited;
     }
+    // The core has waited in the block that it is in, or in the one before it.
     void learn(unsigned waited, bool before) const {
-        std::uint64_t *in = nullptr, *last = nullptr;
+        std::uint64_t* in = nullptr;
+        std::uint64_t* last = nullptr;
         must(uc_vita_blocks(get(), &in, &last), "blocks");
-        shared->learnt->waited(before ? last : in, waited);
+        if (std::uint64_t* const runs = before ? last : in) {
+            static_assert(std::is_standard_layout_v<ArmWaits::Block>);  // where its first member is, it is
+            reinterpret_cast<ArmWaits::Block*>(runs)->waited += waited;
+        }
     }
-    static std::uint64_t* on_block(const uc_vita_instruction_t* first, void* user) {
-        return static_cast<const Shared*>(user)->learnt->begin(instruction(first, nullptr));
+    static std::uint64_t* on_block(const uc_vita_instruction_t* /*first*/, void* user) {
+        return &static_cast<const Shared*>(user)->learnt->begin().runs;
     }
     static ArmInstruction instruction(const uc_vita_instruction_t* it, const ArmWaits* waits) {
         return {it->instruction, written_as(it->code), it->address, it->privileged != 0, it->page, waits};
@@ -888,12 +905,12 @@ struct ArmCore::Impl {
             for (std::uint32_t i = from; i < std::min(count, from + kSome); i++)
                 differs[i] = std::memcmp(held[i], there[i], kPage) != 0;
         };
-        if (count <= kSome)
-            return some(0, 0);
-        std::unique_ptr<Workers>& comparers = static_cast<Shared*>(user)->comparers;
-        if (!comparers)
-            comparers = std::make_unique<Workers>(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u));
-        comparers->run((count + kSome - 1) / kSome, some);
+        const std::size_t parts = (count + kSome - 1) / kSome;
+        Workers* const workers = parts > 1 ? static_cast<Shared*>(user)->workers() : nullptr;
+        if (workers)
+            return workers->run(parts, some);
+        for (std::size_t n = 0; n < parts; n++)
+            some(0, n);
     }
 
     // These three are called from Unicorn's C and generated code: no exception may
@@ -1102,6 +1119,13 @@ void ArmCore::map_ram(Addr base, std::uint8_t* host, std::size_t size) {
 }
 
 bool ArmCore::set_parallel() { return uc_vita_set_parallel(impl_->shared->uc) == UC_ERR_OK; }
+bool ArmCore::can_be_parallel() {
+#if defined(__GNUC__) && (defined(__aarch64__) || defined(__x86_64__))
+    return true;
+#else
+    return false;  // no atomic access of 64 bits for Unicorn: patch 0052
+#endif
+}
 void ArmCore::set_gate(ArmGate* gate, bool apart) {
     impl_->gate = gate;
     impl_->apart = gate && apart;

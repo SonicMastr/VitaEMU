@@ -128,7 +128,7 @@ constexpr unsigned kMailboxInterrupt = 200;  // the Cmep's mailbox word is not 0
 // one gets ahead: kClose, and up to kCloseOn more to end at a branch. The next meeting is about
 // 30 on. A turn cut inside a block costs a translation of its own. (kLook 4 passes
 // vita_machine_meeting too, 0 does not.)
-constexpr std::uint64_t kClose = 8, kLook = 16, kCloseOn = 8;
+constexpr std::uint64_t kClose = 8, kLook = 16;
 // An ARM instruction takes a clock until the guest has chosen the clock, and what arm_cost says from
 // then on: about kArmClocks, which only the length of the turns goes by, and half a clock at least. A
 // read of a device takes kDeviceRead besides. Measured on a dev kit (docs/hardware/cortex-a9.md, "How
@@ -263,7 +263,7 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         const bool own_code = n == 0 || (two_ && n == TwoThreads::kCore);
         cores_[n] = std::make_unique<ArmCore>(n, arm_bus, cmep.diag, own_code ? nullptr : cores_[0].get());
         if (two_ && own_code && !cores_[n]->set_parallel())
-            throw std::invalid_argument("VitaMachine: two threads are not possible on this PC");
+            throw std::invalid_argument("VitaMachine: two threads are not possible in this build");
         cores_[n]->map_ram(armmap::scratch, scratch->bytes().data(), scratch->bytes().size());
         cores_[n]->map_ram(armmap::scratch_alias, scratch->bytes().data(), scratch->bytes().size());
         cores_[n]->map_ram(armmap::dram, dram->bytes().data(), dram->bytes().size());
@@ -292,6 +292,7 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         if (apart_ones_ && two_->set_line(core, line == ArmLine::Irq ? 0 : 1, level))
             return;
         cores_[core]->set_irq(line == ArmLine::Irq ? 0 : 1, level);
+        look_ = true;
         if (level && running_ != kArm0 + core)
             wake_ends_slice();
     };
@@ -522,11 +523,16 @@ void VitaMachine::map_vip() {
         time_[kVip] = now();
     };
     p.on_arm_clock = [this](unsigned hz) {
+        std::optional<TwoThreads::Alone> alone;
+        if (on_two_threads())
+            alone.emplace(*two_);
         if (is_arm(running_)) {  // what it has run so far took the old time
             time_[running_] = now();
             slice_start_ = spent(running_);
             wake_ends_slice();
         }
+        if (alone)
+            two_->clock_changes();
         arm_clock_ = kSecond / hz;
         arm_instruction_ = kArmClocks * arm_clock_;
         price_arm();
@@ -974,6 +980,7 @@ void VitaMachine::attach_sd_adapter(std::shared_ptr<BlockDevice> storage, const 
 
 // The driver is there by the time it gives the slot its supply, and the card is not ready yet.
 void VitaMachine::let_sd_card_in() {
+    stand_still();
     const std::span<std::uint8_t> dram = cmep.dram()->bytes();
     const auto stands = [&](std::size_t at) {
         const std::size_t end = std::min(at + 0x200, dram.size());
@@ -994,6 +1001,7 @@ void VitaMachine::let_sd_card_in() {
 }
 
 void VitaMachine::put_driver_in() {
+    stand_still();
     const bool in = !put_adapter_driver(cmep.dram()->bytes()).empty();
     if (in) {
         for (const auto& core : cores_)
@@ -1008,6 +1016,7 @@ void VitaMachine::put_driver_in() {
 }
 
 void VitaMachine::let_network_in() {
+    stand_still();
     if (let_network_drivers_stay(cmep.dram()->bytes()).empty())
         return;
     for (const auto& core : cores_)
@@ -1940,7 +1949,7 @@ VitaMachine::End VitaMachine::run_loop(std::uint64_t max_instructions) {
             const Picoseconds before = time_[p];
             const RunResult result =
                 run_slice(p, std::min(left, wanted),
-                          is_arm(p) && stays_close() ? std::min(wanted + each * kCloseOn, left) : left);
+                          is_arm(p) && stays_close() ? std::min(wanted + each * TwoThreads::kCloseOn, left) : left);
             if (result.reason == StopReason::Sleep && result.cycles == 0) {
                 set_asleep(p, true);  // still asleep: nothing woke it
                 asleep_still |= 1u << p;

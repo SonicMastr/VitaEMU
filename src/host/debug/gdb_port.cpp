@@ -384,9 +384,10 @@ void GdbPort::place_stops() {
     std::vector<std::uint32_t> all(places_.begin(), places_.end());
     if (once_)
         all.push_back(once_->at);
-    machine_->core(0).set_stops(std::move(all));
-    for (unsigned n = 0; n < 4; n++)
+    for (unsigned n = 0; n < 4; n++) {  // one can have translated code of its own
+        machine_->core(n).set_stops(all);
         machine_->core(n).watch_memory(watched_);
+    }
 }
 
 bool GdbPort::stop_at(std::uint32_t address, bool on) {

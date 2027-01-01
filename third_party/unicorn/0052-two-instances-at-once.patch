@@ -1,5 +1,5 @@
 diff --git a/include/uc_priv.h b/include/uc_priv.h
-index 2d05a98..e4f008f 100644
+index 2d05a985..e4f008fa 100644
 --- a/include/uc_priv.h
 +++ b/include/uc_priv.h
 @@ -283,6 +283,7 @@ struct uc_struct {
@@ -11,7 +11,7 @@ index 2d05a98..e4f008f 100644
      void (*vita_set_line)(struct uc_struct *uc, int line, int level);
      uc_err (*vita_sysreg_read)(struct uc_struct *uc, int cp, int opc1, int crn,
 diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
-index a18f773..b9c087f 100644
+index a18f7733..b9c087f2 100644
 --- a/include/unicorn/unicorn.h
 +++ b/include/unicorn/unicorn.h
 @@ -1223,6 +1223,13 @@ typedef struct uc_vita_progress_t {
@@ -28,8 +28,54 @@ index a18f773..b9c087f 100644
  /*
   VitaEMU: for a device access, or an unmodelled register: give up the instruction
   in progress. The run ends with the program counter on it. What it already did is
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index a47aa1c8..9ae644e3 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -1716,7 +1716,7 @@ static void *atomic_mmu_lookup(CPUArchState *env, target_ulong addr,
+     }
+ 
+     /* Let the guest notice RMW on a write-only page.  */
+-    if (unlikely(tlbe->addr_read != (tlb_addr & ~TLB_NOTDIRTY))) {
++    if (unlikely((tlbe->addr_read & ~TLB_WATCHPOINT) != (tlb_addr & ~(TLB_NOTDIRTY | TLB_WATCHPOINT)))) {
+         tlb_fill(env_cpu(env), addr, 1 << s_bits, MMU_DATA_LOAD,
+                  mmu_idx, retaddr);
+         /* Since we don't support reads and writes to different addresses,
+@@ -1725,6 +1725,12 @@ static void *atomic_mmu_lookup(CPUArchState *env, target_ulong addr,
+         goto stop_the_world;
+     }
+ 
++    /* VitaEMU: uc_vita_watch_memory(); on a hit this does not come back */
++    if (unlikely(tlb_addr & TLB_WATCHPOINT)) {
++        cpu_check_watchpoint(env_cpu(env), addr, 1 << s_bits,
++                             env_tlb(env)->d[mmu_idx].iotlb[index].attrs, BP_MEM_WRITE, retaddr);
++    }
++
+     hostaddr = (void *)((uintptr_t)addr + tlbe->addend);
+ 
+     if (unlikely(tlb_addr & TLB_NOTDIRTY)) {
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index 490342da..c5dc21ae 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -1273,13 +1273,14 @@ static void vita_drop_changed(struct uc_struct *uc)
+         if (!next || same) {
+             continue;
+         }
++        /* First this: what another instance writes from now on differs from it the next time. */
++        memcpy(v->held, v->host, TARGET_PAGE_SIZE);
+         while (next) {
+             TranslationBlock *tb = (TranslationBlock *)(next & ~(uintptr_t)1);
+ 
+             next = tb->page_next[next & 1];
+             vita_drop_if_changed(NULL, tb, uc);
+         }
+-        memcpy(v->held, v->host, TARGET_PAGE_SIZE);
+         v->mixed = false;
+     }
+     g_free(held);
 diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
-index a333282..f119667 100644
+index a333282a..f1196674 100644
 --- a/qemu/include/exec/exec-all.h
 +++ b/qemu/include/exec/exec-all.h
 @@ -384,7 +384,7 @@ static inline uint32_t tb_cflags(const TranslationBlock *tb)
@@ -42,7 +88,7 @@ index a333282..f119667 100644
  
  /* VitaEMU: instructions that reach a device are the only ones of their block */
 diff --git a/qemu/include/qemu/osdep.h b/qemu/include/qemu/osdep.h
-index 57f9221..8c57d99 100644
+index 57f92217..8c57d994 100644
 --- a/qemu/include/qemu/osdep.h
 +++ b/qemu/include/qemu/osdep.h
 @@ -28,6 +28,10 @@
@@ -56,8 +102,22 @@ index 57f9221..8c57d99 100644
  #ifdef NEED_CPU_H
  #include "config-target.h"
  #else
+diff --git a/qemu/softmmu/cpus.c b/qemu/softmmu/cpus.c
+index ca5c7565..814608e1 100644
+--- a/qemu/softmmu/cpus.c
++++ b/qemu/softmmu/cpus.c
+@@ -257,6 +257,9 @@ void vita_run(struct uc_struct *uc, uint64_t count, uint64_t most)
+         uc->quit_request = false;
+         uc->size_recur_mem = 0;
+         r = cpu_exec(uc, cpu);
++        if (r == EXCP_ATOMIC) { /* an exclusive store to a device, which would be tried for ever */
++            uc->invalid_error = UC_ERR_EXCEPTION;
++        }
+     } while (!uc->stop_request && !uc->invalid_error && r != EXCP_HLT &&
+              vita_left(uc) > 0 && !uc->vita_enough);
+     uc->exit_request = 0;
 diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
-index 2b06416..5f3c86f 100644
+index a2085c69..b23ecc1f 100644
 --- a/qemu/target/arm/translate.c
 +++ b/qemu/target/arm/translate.c
 @@ -9017,7 +9017,7 @@ static bool trans_YIELD(DisasContext *s, arg_YIELD *a)
@@ -79,7 +139,7 @@ index 2b06416..5f3c86f 100644
          s->base.is_jmp = DISAS_WFE;
      }
 diff --git a/uc.c b/uc.c
-index 17a8ae0..d266b94 100644
+index 17a8ae0e..d266b94e 100644
 --- a/uc.c
 +++ b/uc.c
 @@ -3249,6 +3249,20 @@ uc_err uc_vita_progress(uc_engine *uc, uc_vita_progress_t *now)
