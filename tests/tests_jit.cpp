@@ -263,6 +263,7 @@ TEST(jit_vectors) {
     }
 }
 
+#if !defined(__aarch64__) && !defined(_M_ARM64)
 // The instructions for 512 bits, as an assembler writes them: not every processor runs them.
 TEST(jit_widest) {
     using Wide = Emitter::Wide;
@@ -294,6 +295,8 @@ TEST(jit_widest) {
     CHECK(writes({0x62, 0xA2, 0x7D, 0x41, 0x90, 0x1C, 0xA0}, [](Emitter& e) { e.gather_widest(19, rax, 28, 1); }));
     CHECK(writes({0x62, 0xB2, 0x7D, 0x49, 0x90, 0x14, 0x98}, [](Emitter& e) { e.gather_widest(2, rax, 11, 1); }));
 }
+
+#endif
 
 // Translated code calls functions of the program, and an exception from one goes through it.
 struct Thrown {};
