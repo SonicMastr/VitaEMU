@@ -464,6 +464,24 @@ TEST(gpu_time_of_pictures) {
     const Time slow = time(sheet(1, -1), 0, {}, true);
     CHECK(slow.picture > all.picture && slow.picture == time(sheet(0, -1), 0, {}, true).picture &&
           slow.geometry == all.geometry);
+    // From the picture's upper edge on, down or up, until it is behind the eye: only what is in the picture counts.
+    const auto through = [](float right, bool down) {
+        Words out;
+        for (const auto& [x, y, w] :
+             {std::array{-1.0f, 1.0f, 1.0f}, {right, 1.0f, 1.0f}, {-1.0f, 3.0f, -1.0f}, {right, 3.0f, -1.0f}}) {
+            for (const float v : {x * w, down || w > 0 ? y * w : 3.0f, 0.0f, w, 1.0f, 0.0f, 0.0f, 1.0f})
+                out.push_back(bits(v));
+        }
+        return out;
+    };
+    const auto near = [](std::uint64_t a, std::uint64_t b) { return std::max(a, b) - std::min(a, b) <= b / 50; };
+    CHECK(near(time(through(1, true)).picture, all.picture) && near(time(through(0, true)).picture, half.picture));
+    CHECK(near(time(through(-0.8f, true)).picture, time(sheet(-0.8f, -1)).picture));
+    CHECK(time(through(1, false)).picture == away.picture && time(through(1, false)).geometry == away.geometry);
+    for (const std::uint32_t cull : {1u, 2u}) {
+        const std::uint64_t whole = time(sheet(1, -1), cull).picture;
+        CHECK(near(time(through(1, true), cull).picture, whole));
+    }
     // The rectangle of tiles, here the first column, 32 of 80 pixels: what is in it counts, or what is not.
     const auto held = [&](std::uint32_t mode, float right) {
         return static_cast<double>(time(sheet(right, -1), 0, {mode << 30, 1}).picture);

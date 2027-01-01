@@ -1363,8 +1363,75 @@ void Renderer::place(Draw& draw, std::size_t first, std::size_t count) {
     }
 }
 
-// Without cutting anything: a triangle has as much of its area in the picture as the box round it,
-// and one that is partly behind the eye covers half of the picture.
+namespace {
+
+// Of a triangle that is partly behind the eye, what is before it and in the picture
+struct Seen {
+    double area = 0;  // twice, and below 0 the other way round
+    float left = 0, top = 0, right = 0, bottom = 0;
+};
+
+Seen seen_part(const std::array<const float*, 3>& corners, const std::array<float, 6>& viewport, float least_w, float w,
+               float h) {
+    struct At {
+        double x, y, z, w;  // x and y in pixels, times w
+    };
+    std::array<At, 12> of{};
+    std::array<At, 12> left{};
+    std::size_t count = 3;
+    for (std::size_t n = 0; n < 3; n++) {
+        const float* const c = corners[n];
+        const std::array<double, 4> v{c[0], c[1], c[2], c[3]};
+        of[n] = {v[0] * viewport[1] + v[3] * viewport[0], v[1] * viewport[3] + v[3] * viewport[2], v[2], v[3]};
+    }
+    const auto cut = [&](auto&& inside) {
+        std::size_t kept = 0;
+        for (std::size_t n = 0; n < count; n++) {
+            const At& a = of[n];
+            const At& b = of[(n + 1) % count];
+            const double da = inside(a);
+            const double db = inside(b);
+            if (da >= 0)
+                left[kept++] = a;
+            if ((da >= 0) != (db >= 0)) {
+                const double t = da / (da - db);
+                left[kept++] = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t,
+                                a.w + (b.w - a.w) * t};
+            }
+        }
+        std::swap(of, left);
+        count = kept;
+    };
+    cut([&](const At& a) { return a.w - least_w; });
+    cut([](const At& a) { return a.w - a.z; });
+    cut([](const At& a) { return a.w + a.z; });
+    cut([](const At& a) { return a.x; });
+    cut([](const At& a) { return a.y; });
+    cut([&](const At& a) { return w * a.w - a.x; });
+    cut([&](const At& a) { return h * a.w - a.y; });
+    Seen out;
+    if (count < 3)
+        return out;
+    out.left = w;
+    out.top = h;
+    for (std::size_t n = 0; n < count; n++) {
+        const At& a = of[n];
+        const At& b = of[(n + 1) % count];
+        const double x = a.x / a.w;
+        const double y = a.y / a.w;
+        out.area += x * (b.y / b.w) - y * (b.x / b.w);
+        out.left = std::min(out.left, static_cast<float>(x));
+        out.top = std::min(out.top, static_cast<float>(y));
+        out.right = std::max(out.right, static_cast<float>(x));
+        out.bottom = std::max(out.bottom, static_cast<float>(y));
+    }
+    return out;
+}
+
+}  // namespace
+
+// A triangle has as much of its area in the picture as the box round it. Only one that is partly behind the eye is
+// cut: its corners say nothing about how much of the picture it covers.
 void Renderer::take_memory(Target& target, std::size_t number, const std::vector<InPicture>& shapes,
                            std::vector<Page>& pages) {
     const Draw& draw = target.draws[number];
@@ -1447,7 +1514,38 @@ void Renderer::measure(const Target& target, Draw& draw, std::vector<InPicture>*
         __m128 from = _mm_min_ps(_mm_min_ps(a, b), c);
         __m128 to = _mm_max_ps(_mm_max_ps(a, b), c);
         if (_mm_comieq_ss(from, behind)) {  // nothing else is as small
-            if (!_mm_comieq_ss(to, behind)) {
+            if (!_mm_comieq_ss(to, behind) && draw.ends == 3 && !placed) {
+                std::array<const float*, 3> corners{};
+                bool finite = true;
+                for (unsigned k = 0; k < 3; k++) {
+                    corners[k] = &draw.vertices[std::size_t{draw.corners[n + k]} * draw.stride];
+                    finite =
+                        finite && std::all_of(corners[k], corners[k] + 4, [](float v) { return std::isfinite(v); });
+                }
+                const Seen part =
+                    finite ? seen_part(corners, state.viewport,
+                                       state.cull & kLeastW && state.least_w > 0 ? state.least_w : 1e-6f, w, h)
+                           : Seen{};
+                if (!(part.right > part.left && part.bottom > part.top))
+                    continue;
+                const auto across = tiles(part.left, part.right);
+                const auto down = tiles(part.top, part.bottom);
+                if (shapes) {
+                    keep(n, static_cast<int>(part.left) >> across_by, static_cast<int>(part.top) >> down_by,
+                         std::min(static_cast<int>(part.right), static_cast<int>(width - 1)) >> across_by,
+                         std::min(static_cast<int>(part.bottom), static_cast<int>(height - 1)) >> down_by);
+                }
+                if ((culled == 1 && part.area > 0) || (culled == 2 && part.area < 0))
+                    continue;
+                const __m128 low = pair({part.left, part.top});
+                const __m128 high = pair({part.right, part.bottom});
+                const double box = area_of(extent(low, high));
+                draw.seen++;
+                draw.pixels += std::abs(part.area) / 2 * (box > 0 ? drawn(low, high) / box : 1);
+                draw.tiles += across == 1 || down == 1 ? across * down : (across * down + across + down) / 2;
+                least = _mm_min_ps(least, low);
+                most = _mm_max_ps(most, high);
+            } else if (!_mm_comieq_ss(to, behind)) {
                 draw.seen++;
                 draw.pixels += 0.5 * drawn(none, size);
                 draw.tiles += 0.5 * tiles(0, w) * tiles(0, h);
