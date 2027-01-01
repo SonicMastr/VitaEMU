@@ -2333,7 +2333,7 @@ GpuWork Renderer::scene(Addr directory, std::uint32_t of, const Background& back
             throw GpuUnknown("details with " + hex_number(details[word.at]) + " in word " + std::to_string(word.at));
     }
     // The tiler's samples are the picture's.
-    if (details[36] != target.places || details[8] != (target.samples ? 2u : 0u))
+    if (details[36] != target.places || details[8] != samples_of(target.samples) / 2u)
         throw GpuUnknown("details with samples " + hex_number(details[36]) + " and " + hex_number(details[8]));
     auto job = std::make_unique<Job>();
     job->later.picture = handed_ + 1;
