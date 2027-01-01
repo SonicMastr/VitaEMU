@@ -168,6 +168,8 @@ TEST(folder_card_takes_what_is_written) {
         driver.change(driver.find("data/log"), [](Bytes& set) {
             wr64(set, 40, 5);
             wr64(set, 56, 5);
+            wr32(set, 0x0C, kWhen);
+            set[0x17] = 0x88;  // two hours before Greenwich
         });
         CHECK(card.settle() && text_of(root / "data/log") == "BEGIN");
         // One that is taken away: not at once, for it may come back under another name
@@ -176,6 +178,12 @@ TEST(folder_card_takes_what_is_written) {
         CHECK(card.settle() && !fs::exists(root / "data/old") && fs::exists(root / "data/log"));
     }
     CHECK(text_of(root / "data/log") == "BEGIN");
+    {  // with the time that the console gave it
+        FolderCard card(root, false, kQuiet, false);
+        Driver driver(card);
+        CHECK(rd32(card.read_bytes(driver.find("saves/slot/1.bin").entries, 32), 0x0C) == kWhen);
+        CHECK(rd32(card.read_bytes(driver.find("data/log").entries, 32), 0x0C) == 0x5D9C'B000);
+    }
     for (const auto& it : fs::recursive_directory_iterator(root))
         CHECK(it.path().extension() != ".vitaemu-part");
 }
