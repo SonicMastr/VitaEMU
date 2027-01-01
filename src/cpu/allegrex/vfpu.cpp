@@ -865,7 +865,6 @@ struct VfpuOps {
     // ------------------------------------------------------------ matrices
     struct Matrix {
         std::array<Values, 4> at;  // [column][row]
-        Values row(unsigned i) const { return {at[0][i], at[1][i], at[2][i], at[3][i]}; }
     };
     static Matrix matrix_of(Allegrex& c, unsigned name, unsigned n) {
         Matrix m{};
@@ -887,6 +886,8 @@ struct VfpuOps {
     static bool matrix_operation(Allegrex& c, std::uint32_t op) {
         return usable(c) && sized(c, op, 1 << 2 | 1 << 3 | 1 << 4) && plain(c);
     }
+    // Of the first matrix the columns that its field names are multiplied, not the rows: an assembler that
+    // writes the product of two matrices turns the bit for its transpose round.
     static void vmmul(Allegrex& c, std::uint32_t op) {
         const unsigned n = vsize(op);
         if (!matrix_operation(c, op))
@@ -896,7 +897,7 @@ struct VfpuOps {
         Matrix out{};
         for (unsigned j = 0; j < n; j++) {
             for (unsigned i = 0; i < n; i++)
-                out.at[j][i] = products(c, s.row(i), t.at[j], n);
+                out.at[j][i] = products(c, s.at[i], t.at[j], n);
         }
         set_matrix(c, vd(op), n, [&](unsigned j, unsigned i) { return out.at[j][i]; });
     }
@@ -927,7 +928,7 @@ struct VfpuOps {
         if (matrix_operation(c, op))
             set_matrix(c, vd(op), vsize(op), [](unsigned, unsigned) { return kOne; });
     }
-    // The matrix times a vector. With a vector one element short (vhtfm) its last is 1.
+    // The dot products of the matrix's columns with a vector. With a vector one element short (vhtfm) its last is 1.
     static void vtfm(Allegrex& c, std::uint32_t op) {
         const unsigned n = vsize(op);
         const unsigned rows = op >> 23 & 3;  // rows: the matrix's side less one
@@ -944,7 +945,7 @@ struct VfpuOps {
         if (n == rows)
             t[n] = kOne;
         for (unsigned i = 0; i < side; i++)
-            out[i] = products(c, m.row(i), t, side);
+            out[i] = products(c, m.at[i], t, side);
         write(c, vd(op), side, out);
     }
     // A column or row of a rotation: the sine and cosine of an angle in quarter turns, put

@@ -408,7 +408,7 @@ inline Bytes cube(bool by_vector_unit) {
         a.v1(vmidt, 4, Asm::M(2));  // about its own x
         turn(Asm::C(2, 1), pitch, 1, 2, false);
         turn(Asm::C(2, 2), pitch, 2, 1, true);
-        a.v3(vmmul, 4, Asm::M(3), Asm::M(1), Asm::M(2));
+        a.v3(vmmul, 4, Asm::M(3), Asm::E(1), Asm::M(2));
         // The fourth column: away from the eye.
         a.li(t0, bits(-kDistance));
         a.mtv(t0, Asm::S(3, 3, 2));
@@ -421,7 +421,7 @@ inline Bytes cube(bool by_vector_unit) {
         a.label("vertex");
         for (int i = 0; i < 3; i++)
             a.lv_s(Asm::S(4, 0, i), 12 + 4 * i, t2);
-        a.v3(vtfm4, 4, Asm::C(4, 1), Asm::M(3), Asm::C(4, 0));
+        a.v3(vtfm4, 4, Asm::C(4, 1), Asm::E(3), Asm::C(4, 0));
         for (int i = 0; i < 3; i++)
             a.sv_s(Asm::S(4, 1, i), 12 + 4 * i, t3);
         a.addiu(t2, t2, kVertexWords * 4);

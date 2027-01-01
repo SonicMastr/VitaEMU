@@ -309,10 +309,14 @@ void AllegrexWriter::dot(unsigned to, unsigned s, unsigned t, unsigned n, bool h
     e_.vector(0xF3, movss_store, xmm0, single(to));
 }
 
+// The matrix that vmmul and vtfm multiply by: its columns are the rows of the one that the instruction names.
 void AllegrexWriter::wide_matrix(unsigned name, unsigned n) {
-    const auto regs = vfpu_matrix(name, n);
+    const auto columns = vfpu_matrix(name, n);
     for (unsigned k = 0; k < n; k++) {
-        collect(xmm0, regs[k], n);
+        VfpuSingles row{};
+        for (unsigned i = 0; i < n; i++)
+            row[i] = columns[i][k];
+        collect(xmm0, row, n);
         e_.vector(0, singles_to_doubles, wide_column(k, false), xmm0);
         if (n > 2) {
             e_.vector(0, high_to_low, xmm0, xmm0);

@@ -183,6 +183,8 @@ Both ways: textures larger than 512 (what is past it is not there), a palette fo
 
 `vfpu_exact` has the arithmetic, `vfpu_tables.inc` the tables; the instructions are where they were. Rules, tables and measured values are from PPSSPP's issues [16946](https://github.com/hrydgard/ppsspp/issues/16946) and [21070](https://github.com/hrydgard/ppsspp/issues/21070) and its `Core/MIPS/MIPSVFPUUtils.cpp`; danzel, fp64 and unknownbrackets measured and worked them out. Tests: `vfpu_exact_*` with 164 results of a PSP, and `allegrex_translated_exact`. The translator leaves these instructions to the interpreter's functions.
 
+`vtfm` and `vmmul` take the columns of the first matrix as its field names it: element i of `vtfm` is column i times the vector, element (column j, row i) of `vmmul` is column i of the first times column j of the second. So `vtfm4.q C110, E000, C100` is the matrix `M000` times a vector, and an assembler that writes the product as `vmmul.q M200, M000, M100` sets the transpose's bit in the field (`0xF004A088`; with `E000` it is clear). A game that turns its camera's matrix round with `vtfm3.t C130, E100, C200` (`0xF108A407`) has its world in the picture only so.
+
 | | With `--psp-exact` | Without |
 |---|---|---|
 | `vmul`, `vdiv` | to the nearest; denormals are nothing on both sides | to the nearest, denormals as in the PC |
