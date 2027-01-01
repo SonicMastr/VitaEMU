@@ -16,6 +16,9 @@
 #include <simde/x86/f16c.h>
 #define VITAEMU_SIMD 1
 #define VITAEMU_AVX2
+#ifndef _MM_FROUND_NO_EXC  // SIMDe has no alias of it
+#define _MM_FROUND_NO_EXC SIMDE_MM_FROUND_NO_EXC
+#endif
 // 16-bit floats: SIMDe goes number by number, and leaves what is not a number as it is.
 inline simde__m256 vitaemu_cvtph_ps(simde__m128i halves) {
     const float16x8_t from = vreinterpretq_f16_s64(simde__m128i_to_neon_i64(halves));

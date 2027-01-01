@@ -849,9 +849,12 @@ not built one by one, for nothing in the machine can tell:
   written; `Renderer` has its own. What can be noticed is there: how many pages are taken, that they run out, which
   registers say how far it has got, and the time.
 - **What is hidden.** The chip finds the nearest opaque shape of each pixel first and runs a program only for that one.
-  Here the shapes of a tile are drawn in their order, each over the last. The colours, the depth and the counts of
-  visible samples are the same; that hidden pixels cost nothing is in the formula for the time. One thing differs: a hidden
-  pixel's program does run here, and if it reads memory that is not there, that is a fault, on the chip not.
+  Here the tests of a tile's shapes are done in their order, and then the programs run, only for the pixels that nothing
+  covers later (`Tile::shade_waiting`). A program that takes pixels away or says how deep they are has to run before the
+  tests, with all that lies below it. The colours, the depth and the counts of visible samples are the same; that hidden
+  pixels cost nothing is in the formula for the time. One thing differs: in a picture with a program that reads memory or
+  writes to it, or asks for its samples, each shape is drawn over the last and a hidden pixel's program does run. If it
+  reads memory that is not there, that is a fault, on the chip not.
 - **Caches** of memory, tables, code, textures and constants. The microkernel and the driver have them emptied by registers, which
   answer as if it had been done. What is in memory counts at once, as if they were always empty. Only a program
   that changes something and forgets to say so would see old data on a console.

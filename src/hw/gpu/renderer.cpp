@@ -509,6 +509,10 @@ struct Renderer::Tile {
     std::vector<const Triangle*> triangles;  // of this tile, in order
     TilePlane w{};                           // of the triangle at hand in this tile, and all of its values
     std::vector<TilePlane> planes;
+    // Of each of these the first one with the same values at the corners, which is the same everywhere: only that one
+    // is there. repeats: some have one before them.
+    std::vector<std::uint8_t> first_like;
+    bool repeats = false;
     const ColourSurface* surface = nullptr;
     unsigned wide = kTile, high = kTile;        // pixels of the chip's tiles, of which up to four are in this one
     std::array<unsigned, 4> cores{};            // that draw these
@@ -552,6 +556,18 @@ struct Renderer::Tile {
         unsigned samples);   // what the program gave the group's pixels, as far as they are covered at these samples
     void hide(bool opaque);  // the covered pixels lie over what is held: that is gone, or done before them
     void leave_held(std::size_t from);
+    // Triangles whose tests are done, in order, and that wait for their colours: where a later one gives all of a
+    // pixel's colour whatever is there, the programs of those below it need not run for it.
+    struct Waiting {
+        const Triangle* triangle;
+        unsigned first, last;  // lines
+        std::size_t at;        // in `waiting_lines`: those of each sample, one after the other
+    };
+    std::vector<Waiting> waiting;
+    std::vector<std::uint32_t> waiting_lines, seen_lines;  // what is covered, and what of that stays in sight
+    void wait(const Triangle& triangle, unsigned first, unsigned last);
+    bool covers(const Shading& shading) const;  // it leaves nothing of what is there
+    void shade_waiting(unsigned x, unsigned y);
     bool same_in_all(unsigned line) const;  // this line and the next
 
     // All that the colours of a tile follow from, once its background is there. False if it is
@@ -3100,6 +3116,59 @@ void Renderer::Tile::leave_held(std::size_t from) {
     held.resize(std::min(from, held.size()));
 }
 
+void Renderer::Tile::wait(const Triangle& triangle, unsigned first, unsigned last) {
+    waiting.push_back({&triangle, first, last, waiting_lines.size()});
+    for (unsigned k = 0; k < samples; k++)
+        waiting_lines.insert(waiting_lines.end(), covered[k].begin() + first, covered[k].begin() + last + 1);
+}
+
+bool Renderer::Tile::covers(const Shading& shading) const {
+    if (shading.needs_there || !shading.pipes.empty() || shading.each_tile)
+        return false;
+    for (unsigned o = 0; o < words; o++) {
+        if (shading.program->results[o].untouched)
+            return false;
+    }
+    return true;
+}
+
+void Renderer::Tile::shade_waiting(unsigned tile_x, unsigned tile_y) {
+    // From the last to the first: what those after it cover is not seen of it.
+    seen_lines = waiting_lines;
+    std::array<Covered, kSamples> over{};
+    for (std::size_t n = waiting.size(); n-- && waiting.size() > 1;) {
+        const Waiting& w = waiting[n];
+        const Shading& shading = *w.triangle->shading;
+        const bool all = covers(shading);
+        std::size_t at = w.at;
+        for (unsigned k = 0; k < samples; k++) {
+            for (unsigned line = w.first; line <= w.last; line++, at++) {
+                seen_lines[at] &= ~over[k][line];
+                if (all)
+                    over[k][line] |= waiting_lines[at];
+            }
+        }
+        // Its program can look at the colours beside a pixel, so those have to be there as well.
+        if (shading.needs_there && shading.pieces)
+            over = {};
+    }
+    for (const Waiting& w : waiting) {
+        Shading& shading = *w.triangle->shading;
+        const std::size_t lines = w.last + 1 - w.first;
+        const auto from = seen_lines.begin() + static_cast<std::ptrdiff_t>(w.at);
+        if (std::all_of(from, from + static_cast<std::ptrdiff_t>(lines * samples), [](std::uint32_t c) { return !c; }))
+            continue;
+        for (unsigned k = 0; k < samples; k++) {
+            std::copy_n(&seen_lines[w.at + k * lines], lines, covered[k].begin() + w.first);
+            if (shading.inside)
+                std::copy_n(&waiting_lines[w.at + k * lines], lines, shape[k].begin() + w.first);
+        }
+        shade(shading, w.triangle, tile_x, tile_y, w.first, w.last, [](unsigned) {});
+    }
+    waiting.clear();
+    waiting_lines.clear();
+}
+
 // What the program gave the group's pixels goes to one of their samples.
 template <typename After>
 void Renderer::Tile::place(unsigned k, const After& after) {
@@ -3156,8 +3225,20 @@ void Renderer::Tile::shade(Shading& shading, const Triangle* t, unsigned tile_x,
         if (!t->flat)
             w = t->between.value(t->w, left, top);
         planes.resize(t->held / 3);
-        for (std::size_t n = 0; n < planes.size(); n++)
-            planes[n] = t->between.value(t->values + 3 * n, left, top);
+        first_like.resize(planes.size());
+        repeats = false;
+        for (std::size_t n = 0; n < planes.size(); n++) {
+            const float* const values = t->values + 3 * n;
+            std::size_t first = 0;
+            while (first < n && std::memcmp(values, t->values + 3 * first, 3 * sizeof *values) != 0)
+                first++;
+            first_like[n] = static_cast<std::uint8_t>(first);
+            if (first == n) {
+                planes[n] = t->between.value(values, left, top);
+            } else {
+                repeats = true;
+            }
+        }
     }
     program = shading.program.get();
     uniforms = &shading.uniforms;
@@ -3334,8 +3415,9 @@ void Renderer::Tile::run(const Shading& s, const Triangle* t, unsigned tile_x, u
         }
         find_w(insides);
     }
-    // Several textures often have the same coordinates. The first ones are kept for whatever asks again.
-    constexpr unsigned kKept = 8;
+    // Several textures often have the same coordinates, and a mesh values that are all 0 or 1. The first ones are kept
+    // for whatever asks again.
+    constexpr unsigned kKept = 16;
     alignas(32) float kept[kKept][kLanes];
     std::array<int, kKept> kept_of{};
     unsigned keeps = 0;
@@ -3344,18 +3426,18 @@ void Renderer::Tile::run(const Shading& s, const Triangle* t, unsigned tile_x, u
         const Places& at = inside ? insides : middles_of;
         if (from >= 4 && from < kInPicture) {
             const bool in_point = from >= kInPoint;
-            const int name = from * 2 + inside;
+            const std::size_t plane = first_like[static_cast<std::size_t>(in_point ? from - kInPoint : from - 4) +
+                                                 (in_point ? planes.size() - 2 : 0)];
+            const int name = static_cast<int>(plane) * 4 + in_point * 2 + inside;
             if (const auto known = std::find(kept_of.begin(), kept_of.begin() + keeps, name) - kept_of.begin();
                 known < std::ptrdiff_t{keeps}) {
                 std::copy_n(kept[known], lanes, to);
                 return;
             }
-            vitaemu::interpolate(planes[static_cast<std::size_t>(in_point ? from - kInPoint : from - 4) +
-                                        (in_point ? planes.size() - 2 : 0)],
-                                 at.x, at.y, to, lanes);
+            vitaemu::interpolate(planes[plane], at.x, at.y, to, lanes);
             if (!t->flat && !in_point)
                 divide(to, at.over_w, lanes);
-            if (s.asks_again && keeps < kKept) {
+            if ((s.asks_again || repeats) && keeps < kKept) {
                 std::copy_n(to, lanes, kept[keeps]);
                 kept_of[keeps++] = name;
             }
@@ -3684,6 +3766,10 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
             touched |= unsigned{in} << p;
         }
     };
+    // Programs that do nothing but give colours need not run for a pixel that something else covers later.
+    const bool waits = !picture.reads_memory && !picture.writes_memory && !picture.asks_samples;
+    tile.waiting.clear();  // there are some if the last tile failed
+    tile.waiting_lines.clear();
     for (const Triangle* const triangle : tile.triangles) {
         const Triangle& t = *triangle;
         // Each side: its value at the samples of the tile's first pixel, and per pixel across and down.
@@ -3737,6 +3823,8 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
             touch(t, at_corner, across, down);
         if (outside)
             continue;
+        if (t.shading->late)  // its program has to have the colours that are there
+            tile.shade_waiting(tile_x, tile_y);
         const std::uint32_t front = t.front;
         const std::uint32_t compare = front >> 22 & 7;
         const std::uint32_t pass = front >> 25 & 7;
@@ -3894,6 +3982,10 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
         }
         if (!any || !t.shading->shades)
             continue;
+        if (waits && !t.shading->late) {
+            tile.wait(t, upper, lower);
+            continue;
+        }
         const bool opaque = pass == 0;
         if (!tile.held.empty()) {
             for (unsigned k = 0; k < picture.samples; k++) {  // the lines that it is not in
@@ -3921,6 +4013,7 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
         if (!opaque)
             tile.leave_held(held);
     }
+    tile.shade_waiting(tile_x, tile_y);
     tile.leave_held(0);
 
     if (picture.surface.stores() && touched) {

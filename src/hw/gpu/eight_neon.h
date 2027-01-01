@@ -167,6 +167,11 @@ public:
                     three(0x6EA0B800, kOwn, kOwn, 0);  // neg
                 three(op == Op::RightSignedEach ? 0x4EA04400 : 0x6EA04400, t, x, kOwn);
             });
+        case Op::MoveEach: return both(0x6EA04400);  // ushl
+        case Op::MostUnsigned32: return both(0x6EA06400);
+        case Op::AboveUnsigned32: return both(0x6EA03400);
+        case Op::ChooseBits:
+            return halves([&](unsigned t, unsigned x, unsigned y, unsigned which) { choose(t, x, y, which); });
         case Op::Shuffle8:
             if (plain)
                 return both(0x4E000000);  // tbl
@@ -225,17 +230,10 @@ public:
             });
         case Op::Columns:
             return halves([&](unsigned t, unsigned x, unsigned y, unsigned back) {
-                constexpr unsigned kHigh = kLent;
-                constexpr unsigned kLow = kLent + 1;
+                constexpr unsigned kLow = kLent;
+                constexpr unsigned kHigh = kLent + 1;
                 constexpr unsigned kSum = kOwn;
                 constexpr unsigned kMeet = kOwn + 1;
-                three(0x2EA0C000, kHigh, x, y);
-                three(0x0F2E8400, kHigh, kHigh, 0);  // umull, shrn #18
-                three(0x6EA0C000, kLow, x, y);
-                three(0x4F2E8400, kHigh, kLow, 0);
-                three(0x4EA09C00, kLow, x, y);
-                three(0x4F2E5400, kLow, kLow, 0);
-                three(0x6F320400, kLow, kLow, 0);  // the low 18 bits
                 three(0x4E201C00, kSum, x, back);
                 three(0x4E205800, kSum, kSum, 0);  // and, cnt
                 for (unsigned n = 1; n < 4; n++) {
@@ -248,10 +246,19 @@ public:
                 }
                 three(0x4E202800, kSum, kSum, 0);
                 three(0x4E602800, kSum, kSum, 0);  // saddlp twice
-                three(0x4F2E5400, kSum, kSum, 0);  // shl #14
-                three(0x6EA08400, kLow, kLow, kSum);
-                three(0x4F2E1400, kHigh, kLow, 0);  // ssra #18
-                move(t, kHigh);
+                code(0x4F022400 | kMeet);          // movi .4s, #1, lsl #14
+                three(0x2EA0C000, kLow, x, y);
+                three(0x6EA0C000, kHigh, x, y);  // umull
+                three(0x0EA0A000, kLow, kSum, kMeet);
+                three(0x4EA0A000, kHigh, kSum, kMeet);  // smlsl
+                if (number == 5) {
+                    three(0x0F298C00, t, kLow, 0);  // rshrn #23, which adds 16 times 2^18 on the way
+                    return three(0x4F298C00, t, kHigh, 0);
+                }
+                three(0x0F2D8400, t, kLow, 0);
+                three(0x4F2D8400, t, kHigh, 0);  // shrn #19
+                code(0x4F000500 | kMeet);        // movi .4s, #8
+                three(0x4EA08400, t, t, kMeet);
             });
         case Op::TurnLow:
             return halves([&](unsigned t, unsigned, unsigned y, unsigned) {

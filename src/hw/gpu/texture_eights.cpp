@@ -187,7 +187,6 @@ VITAEMU_AVX2 VITAEMU_ALWAYS Channels channels_of(const Texture& t, __m256i pixel
              _mm256_div_ps(channel<3>(pixels), _mm256_permutevar8x32_ps(most, _mm256_set1_epi32(3)))}};
 }
 
-#ifndef __aarch64__
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256 size_of(__m256 v) { return _mm256_andnot_ps(_mm256_set1_ps(-0.0f), v); }
 
 // The four channels of the pixels at two places, both mixed with those at two others: 16-bit floats, by the same steps
@@ -262,7 +261,6 @@ VITAEMU_AVX2 void mix_halves(const Texture& t, const Picks& picks, float (*out)[
     _mm256_storeu_ps(out[2], _mm256_shuffle_ps(high_a, high_b, kFirstHalves));
     _mm256_storeu_ps(out[3], _mm256_shuffle_ps(high_a, high_b, kSecondHalves));
 }
-constexpr bool kMixesHalves = true;
 
 // The next three: what Texture::level_between does (texture.cpp), eight times
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256 cut(__m256 value, __m256 larger, int bits) {
@@ -286,10 +284,6 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m256 length(__m256 across, __m256 down) {
     const __m256 longer = _mm256_max_ps(b, a);
     return _mm256_add_ps(longer, cut(_mm256_mul_ps(_mm256_min_ps(b, a), _mm256_set1_ps(0.5f)), longer, 10));
 }
-#else
-void mix_halves(const Texture&, const Picks&, float (*)[8]) {}
-constexpr bool kMixesHalves = false;  // one after another, as long as nobody has tried it there
-#endif
 
 VITAEMU_AVX2 void sample_floats(const Texture& t, const Picks& picks, float (*out)[8]) {
     for (unsigned c = 0; c < 4; c++) {
@@ -448,8 +442,13 @@ public:
           high_(static_cast<float>(t.height)),
           width_(t.width),
           as_(as),
-          words_((share.count + 1u) / 2) {
-        good_ = as != Texture::As::Float && turns(t.width, t.u, across_) && turns(t.height, t.v, down_);
+          words_(as == Texture::As::Float ? share.count : (share.count + 1u) / 2) {
+        good_ = turns(t.width, t.u, across_) && turns(t.height, t.v, down_);
+        for (unsigned c = 0; c < words_ && as == Texture::As::Float; c++) {
+            for (unsigned n = 0; n < 16; n++)  // a byte of four pixels each, as whole numbers
+                bytes_[c][n] = n % 4 ? 255 : static_cast<std::uint8_t>(share.of[c] + n);
+            whole_[c] = t.most[share.of[c]];
+        }
         // Which bytes of eight pixels a register has, two for each, and what stands for 1
         for (unsigned w = 0; w < words_ && as == Texture::As::Half; w++) {
             for (unsigned n = 0; n < 16; n++) {
@@ -479,6 +478,18 @@ public:
         }
         if (as_ == Texture::As::Stored) {
             vst1q_u8_x2(reinterpret_cast<std::uint8_t*>(out[0] + lane), eight);
+            return true;
+        }
+        if (as_ == Texture::As::Float) {
+            for (unsigned c = 0; c < words_; c++) {
+                const uint8x16_t bytes = vld1q_u8(bytes_[c]);
+                const float32x4_t whole = vdupq_n_f32(whole_[c]);
+                const auto four = [&](uint8x16_t pixels) {
+                    return vdivq_f32(vcvtq_f32_u32(vreinterpretq_u32_u8(vqtbl1q_u8(pixels, bytes))), whole);
+                };
+                const float32x4x2_t values{four(eight.val[0]), four(eight.val[1])};
+                vst1q_f32_x2(reinterpret_cast<float*>(out[c] + lane), values);
+            }
             return true;
         }
         for (unsigned w = 0; w < words_; w++) {
@@ -573,8 +584,9 @@ private:
     Texture::As as_;
     unsigned words_;
     bool good_;
-    alignas(16) std::uint8_t bytes_[2][16];
+    alignas(16) std::uint8_t bytes_[4][16];
     alignas(16) float16_t most_[2][8];
+    float whole_[4];
 };
 #endif
 }  // namespace
@@ -584,13 +596,12 @@ bool Texture::eight_alike(const float* levels, bool& smooth) const {
         return false;
     const unsigned small = levels ? from_level_on(levels, shown_small()) : 0;
     smooth = (small ? smooth_small : smooth_large) && kind != Kind::Words;
-    if ((small && small != 255) || (smooth && !floats.empty() && !(kMixesHalves && kind == Kind::Halves)))
+    if ((small && small != 255) || (smooth && !floats.empty() && kind != Kind::Halves))
         return false;
     // The first copy comes in a step of 1/64 above 0, or half way to it.
     return !small || smaller.empty() || !from_level_on(levels, mixes_levels() ? 1.0f / 64 : 0.5f);
 }
 
-#ifndef __aarch64__
 VITAEMU_AVX2 bool Texture::levels_of_piece(const float* at_u, const float* at_v, float* levels) const {
     if (!eights())
         return false;
@@ -619,9 +630,6 @@ VITAEMU_AVX2 bool Texture::levels_of_piece(const float* at_u, const float* at_v,
     _mm256_zeroupper();
     return true;
 }
-#else
-bool Texture::levels_of_piece(const float*, const float*, float*) const { return false; }
-#endif
 
 VITAEMU_AVX2 void Texture::sample_eight(const float* at_u, const float* at_v, bool smooth, float (*out)[8]) const {
     const Picks picks = picks_of(*this, at_u, at_v, smooth);

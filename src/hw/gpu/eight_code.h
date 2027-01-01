@@ -48,6 +48,9 @@ enum class EightOp : std::uint8_t {
     RightEach,
     LeftEach,
     RightSignedEach,
+    MoveEach,  // to the left, or to the right by as much as it is below 0: up to 32; for ARM64 only, like these two
+    MostUnsigned32,
+    AboveUnsigned32,
     Shuffle8,
     MultiplyAddBytes,
     Pack32,
@@ -69,7 +72,10 @@ enum class EightOp : std::uint8_t {
     // One or the other, as the highest bit of each byte or word of the third says
     ChooseBytes,
     ChooseWords,
-    // Of two values and TurnLow of the second one: a product as the chip has it (chip_eights.inc). For ARM64 only
+    // For ARM64 only: the second one's bits where the third has ones, else the first one's
+    ChooseBits,
+    // For ARM64 only, of two values and TurnLow of the second one: a product as the chip has it (chip_eights.inc) with
+    // 16 more, over 2 to the number, which is 1 or 5
     Columns,
     // Of one value
     Abs32,

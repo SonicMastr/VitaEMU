@@ -1,6 +1,7 @@
 #include "hw/gpu/lanes.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <utility>
@@ -471,6 +472,131 @@ VITAEMU_AVX2 void bytes_eights(const float* const from[4], std::uint32_t* out, u
     _mm256_zeroupper();
 }
 
+#ifdef __aarch64__
+// With ARM's own instructions, which say what a line has in a few steps: that is most of what these do.
+constexpr std::array<std::uint32_t, 8> kEach{1, 2, 4, 8, 16, 32, 64, 128};
+struct EightLanes {  // all ones for the lanes of eight whose bits are set
+    uint32x4_t low, high;
+};
+inline EightLanes lanes_of(unsigned bits) {
+    const uint32x4x2_t each = vld1q_u32_x2(kEach.data());
+    const uint32x4_t all = vdupq_n_u32(bits);
+    return {vtstq_u32(all, each.val[0]), vtstq_u32(all, each.val[1])};
+}
+
+std::uint32_t depth_eights(const DepthRow& row, std::uint32_t bits, float* kept) {
+    static constexpr std::array<double, 8> kPlaces{0, 1, 2, 3, 4, 5, 6, 7};
+    const float64x2_t start = vdupq_n_f64(row.plane.start + row.plane.down * row.y);
+    const uint64x2_t kept_bits = vdupq_n_u64(~((1ull << 29) - 1));
+    const float64x2x4_t places = vld1q_f64_x4(kPlaces.data());
+    const uint32x4x2_t each = vld1q_u32_x2(kEach.data());
+    std::uint32_t out = 0;
+    for (unsigned n = 0; n < 32; n += 8) {
+        const unsigned here = bits >> n & 255;
+        if (!here)
+            continue;
+        const float64x2_t from = vdupq_n_f64(n + static_cast<double>(row.x));
+        const auto two = [&](float64x2_t at) {
+            const float64x2_t v = vaddq_f64(start, vmulq_n_f64(vaddq_f64(at, from), row.plane.across));
+            return vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(v), kept_bits));
+        };
+        const uint32x4_t wanted = vdupq_n_u32(here);
+        const auto four = [&](float64x2_t first, float64x2_t second, float* at, uint32x4_t each_of) {
+            const uint32x4_t v = vreinterpretq_u32_f32(vcvt_high_f32_f64(vcvt_f32_f64(two(first)), two(second)));
+            // 0 for what is below; not a number stays what it is
+            const float32x4_t z = vreinterpretq_f32_u32(vbicq_u32(v, vcltzq_f32(vreinterpretq_f32_u32(v))));
+            const float32x4_t there = vld1q_f32(at);
+            uint32x4_t passes = vdupq_n_u32(0);
+            if (row.compare & 1)
+                passes = vcltq_f32(z, there);
+            if (row.compare & 2)
+                passes = vorrq_u32(passes, vceqq_f32(z, there));
+            if (row.compare & 4)
+                passes = vorrq_u32(passes, vcgtq_f32(z, there));
+            passes = vandq_u32(passes, vtstq_u32(wanted, each_of));
+            if (!row.stays)
+                vst1q_f32(at, vbslq_f32(passes, z, there));
+            return vandq_u32(passes, each_of);
+        };
+        const uint32x4_t low = four(places.val[0], places.val[1], kept + n, each.val[0]);
+        const uint32x4_t high = four(places.val[2], places.val[3], kept + n + 4, each.val[1]);
+        out |= vaddvq_u32(vorrq_u32(low, high)) << n;
+    }
+    return out;
+}
+
+// Column by column of eight, of which few triangles have more than one, and four lines at a time.
+void inside_lines_eights(const Sides& sides, unsigned first, unsigned last, std::uint32_t columns,
+                         std::uint32_t* lines) {
+    static constexpr std::array<std::int32_t, 8> kPlaces{0, 1, 2, 3, 4, 5, 6, 7};
+    static constexpr std::array<std::uint8_t, 16> kBits{1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const int32x4x2_t places = vld1q_s32_x2(kPlaces.data());
+    const uint8x16_t bits = vld1q_u8(kBits.data());
+    const int32x4_t down[3] = {vdupq_n_s32(static_cast<std::int32_t>(sides.down[0])),
+                               vdupq_n_s32(static_cast<std::int32_t>(sides.down[1])),
+                               vdupq_n_s32(static_cast<std::int32_t>(sides.down[2]))};
+    for (unsigned y = first; y <= last; y++)
+        lines[y] = 0;
+    for (unsigned x = 0; x < 32; x += 8) {
+        if (!(columns >> x & 255))
+            continue;
+        int32x4_t low[3];
+        int32x4_t high[3];
+        for (unsigned n = 0; n < 3; n++) {
+            const int32x4_t start =
+                vdupq_n_s32(static_cast<std::int32_t>(sides.start[n] + sides.down[n] * first + sides.across[n] * x));
+            const auto across = static_cast<std::int32_t>(sides.across[n]);
+            low[n] = vmlaq_n_s32(start, places.val[0], across);
+            high[n] = vmlaq_n_s32(start, places.val[1], across);
+        }
+        // The upper halves of what has its highest bit set where one of the three is below 0
+        const auto line = [&] {
+            const uint16x8_t any = vuzp2q_u16(vreinterpretq_u16_s32(vorrq_s32(vorrq_s32(low[0], low[1]), low[2])),
+                                              vreinterpretq_u16_s32(vorrq_s32(vorrq_s32(high[0], high[1]), high[2])));
+            for (unsigned n = 0; n < 3; n++) {
+                low[n] = vaddq_s32(low[n], down[n]);
+                high[n] = vaddq_s32(high[n], down[n]);
+            }
+            return vreinterpretq_u8_u16(any);
+        };
+        const auto inside = [&](uint8x16_t one, uint8x16_t other) {
+            return vandq_u8(vcgezq_s8(vreinterpretq_s8_u8(vuzp2q_u8(one, other))), bits);
+        };
+        for (unsigned y = first; y <= last; y += 4) {
+            const uint8x16_t one = line();
+            const uint8x16_t two = line();
+            uint8x16_t upper = inside(one, two);
+            uint8x16_t lower = upper;
+            if (y + 2 <= last) {
+                const uint8x16_t three = line();
+                lower = inside(three, line());
+            }
+            upper = vpaddq_u8(upper, lower);
+            upper = vpaddq_u8(upper, upper);
+            const std::uint32_t four = vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(upper, upper)), 0);
+            for (unsigned n = 0; n < 4 && y + n <= last; n++)
+                lines[y + n] |= (four >> 8 * n & 255) << x;
+        }
+    }
+}
+
+void colour_eights(std::uint32_t* to, std::uint32_t colour, std::uint32_t bits) {
+    const uint32x4_t now = vdupq_n_u32(colour);
+    for (unsigned x = 0; x < 32; x += 8) {
+        if (const unsigned here = bits >> x & 255) {
+            const EightLanes which = lanes_of(here);
+            vst1q_u32(to + x, vbslq_u32(which.low, now, vld1q_u32(to + x)));
+            vst1q_u32(to + x + 4, vbslq_u32(which.high, now, vld1q_u32(to + x + 4)));
+        }
+    }
+}
+
+void place_eights(std::uint32_t* to, const std::uint32_t* from, unsigned bits) {
+    const EightLanes which = lanes_of(bits);
+    vst1q_u32(to, vbslq_u32(which.low, vld1q_u32(from), vld1q_u32(to)));
+    vst1q_u32(to + 4, vbslq_u32(which.high, vld1q_u32(from + 4), vld1q_u32(to + 4)));
+}
+#else
 VITAEMU_AVX2 inline __m256i lanes_of(unsigned bits) {
     const __m256i each = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
     return _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(static_cast<int>(bits)), each), each);
@@ -544,6 +670,14 @@ VITAEMU_AVX2 void colour_eights(std::uint32_t* to, std::uint32_t colour, std::ui
     _mm256_zeroupper();
 }
 
+VITAEMU_AVX2 void place_eights(std::uint32_t* to, const std::uint32_t* from, unsigned bits) {
+    const __m256i now = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from));
+    const __m256i there = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(to));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(to), _mm256_blendv_epi8(there, now, lanes_of(bits)));
+    _mm256_zeroupper();
+}
+#endif
+
 VITAEMU_AVX2 std::uint32_t unlike_eights(const std::uint32_t* a, const std::uint32_t* b) {
     std::uint32_t same = 0;
     for (unsigned x = 0; x < 32; x += 8) {
@@ -572,12 +706,6 @@ VITAEMU_AVX2 void mean_eights(std::uint32_t* a, const std::uint32_t* b, const st
     _mm256_zeroupper();
 }
 
-VITAEMU_AVX2 void place_eights(std::uint32_t* to, const std::uint32_t* from, unsigned bits) {
-    const __m256i now = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from));
-    const __m256i there = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(to));
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(to), _mm256_blendv_epi8(there, now, lanes_of(bits)));
-    _mm256_zeroupper();
-}
 }  // namespace
 #endif
 

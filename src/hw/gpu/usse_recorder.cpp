@@ -143,6 +143,7 @@ To with_number(From a, int number) {
     return {make(op, a.v, EightCode::kNone, EightCode::kNone, static_cast<std::uint32_t>(number))};
 }
 
+// Those that may be unused are not needed for ARM64.
 constexpr auto _mm256_add_epi32 = two<Op::Add32, __m256i>;
 constexpr auto _mm256_sub_epi32 = two<Op::Sub32, __m256i>;
 constexpr auto _mm256_and_si256 = two<Op::And, __m256i>;
@@ -158,11 +159,11 @@ constexpr auto _mm256_cmpgt_epi32 = two<Op::Greater32, __m256i>;
 constexpr auto _mm256_min_epi32 = two<Op::Min32, __m256i>;
 constexpr auto _mm256_max_epi32 = two<Op::Max32, __m256i>;
 constexpr auto _mm256_mullo_epi32 = two<Op::Multiply32, __m256i>;
-constexpr auto _mm256_mul_epu32 = two<Op::MultiplyWide, __m256i>;
-constexpr auto _mm256_add_epi8 = two<Op::Add8, __m256i>;
+[[maybe_unused]] constexpr auto _mm256_mul_epu32 = two<Op::MultiplyWide, __m256i>;
+[[maybe_unused]] constexpr auto _mm256_add_epi8 = two<Op::Add8, __m256i>;
 constexpr auto _mm256_sub_epi16 = two<Op::Sub16, __m256i>;
 constexpr auto _mm256_madd_epi16 = two<Op::MultiplyAdd16, __m256i>;
-constexpr auto _mm256_maddubs_epi16 = two<Op::MultiplyAddBytes, __m256i>;
+[[maybe_unused]] constexpr auto _mm256_maddubs_epi16 = two<Op::MultiplyAddBytes, __m256i>;
 constexpr auto _mm256_min_epu8 = two<Op::MinBytes, __m256i>;
 constexpr auto _mm256_max_epu8 = two<Op::MaxBytes, __m256i>;
 constexpr auto _mm256_shuffle_epi8 = two<Op::Shuffle8, __m256i>;
@@ -200,15 +201,15 @@ constexpr auto _mm256_cvtepu16_epi32 = one<Op::Widen16, __m256i, __m128i>;
 constexpr auto _mm256_srli_epi32 = with_number<Op::Right32, __m256i, __m256i>;
 constexpr auto _mm256_slli_epi32 = with_number<Op::Left32, __m256i, __m256i>;
 constexpr auto _mm256_srai_epi32 = with_number<Op::RightSigned32, __m256i, __m256i>;
-constexpr auto _mm256_srli_epi64 = with_number<Op::Right64, __m256i, __m256i>;
-constexpr auto _mm256_slli_epi64 = with_number<Op::Left64, __m256i, __m256i>;
+[[maybe_unused]] constexpr auto _mm256_srli_epi64 = with_number<Op::Right64, __m256i, __m256i>;
+[[maybe_unused]] constexpr auto _mm256_slli_epi64 = with_number<Op::Left64, __m256i, __m256i>;
 constexpr auto _mm_srli_epi16 = with_number<Op::Right16, __m128i, __m128i>;
 constexpr auto _mm256_permute4x64_epi64 = with_number<Op::Permute64, __m256i, __m256i>;
 constexpr auto _mm256_cvtps_ph = with_number<Op::ToHalves, __m128i, __m256>;
 constexpr auto _mm256_extracti128_si256 = with_number<Op::Extract, __m128i, __m256i>;
 
 __m256 _mm256_floor_ps(__m256 a) { return {make(Op::Round, a.v, EightCode::kNone, EightCode::kNone, 1)}; }
-__m256i _mm256_blend_epi32(__m256i a, __m256i b, int number) {
+[[maybe_unused]] __m256i _mm256_blend_epi32(__m256i a, __m256i b, int number) {
     return {make(Op::Blend32, a.v, b.v, EightCode::kNone, static_cast<std::uint32_t>(number))};
 }
 __m256i _mm256_blend_epi16(__m256i a, __m256i b, int number) {
@@ -258,7 +259,7 @@ __m128i _mm_setr_epi8(Byte... each) {
     return {code->constant(bytes_of(each...))};
 }
 // Of 128 bits: the upper ones are 0.
-__m128i _mm_setzero_si128() { return {code->same(0)}; }
+[[maybe_unused]] __m128i _mm_setzero_si128() { return {code->same(0)}; }
 __m128i _mm_set1_epi16(short v) {
     const std::uint32_t both = static_cast<std::uint16_t>(v) * 0x10001u;
     return {code->constant({{both, both, both, both}})};
@@ -275,9 +276,9 @@ __m128i each_byte(__m128i a, __m128i b, bool less) {
     }
     return {code->constant(out)};
 }
-__m128i _mm_add_epi8(__m128i a, __m128i b) { return each_byte(a, b, false); }  // of constants only
-__m128i _mm_sub_epi8(__m128i a, __m128i b) { return each_byte(a, b, true); }
-__m256i _mm256_broadcastsi128_si256(__m128i a) {
+[[maybe_unused]] __m128i _mm_add_epi8(__m128i a, __m128i b) { return each_byte(a, b, false); }  // of constants only
+[[maybe_unused]] __m128i _mm_sub_epi8(__m128i a, __m128i b) { return each_byte(a, b, true); }
+[[maybe_unused]] __m256i _mm256_broadcastsi128_si256(__m128i a) {
     EightCode::Words out = *code->constant_of(a.v);
     std::copy_n(out.w.begin(), 4, out.w.begin() + 4);
     return {code->constant(out)};
@@ -305,11 +306,15 @@ void better_order(__m256i& a, __m256i& b) {  // more can be worked out of the se
         std::swap(a, b);
 }
 #ifdef __aarch64__
-#define VITAEMU_COLUMNS                                               \
-    __m256i columns(__m256i a, __m256i b) {                           \
-        better_order(a, b);                                           \
-        return {make(Op::Columns, a.v, b.v, make(Op::TurnLow, b.v))}; \
-    }
+#define VITAEMU_NOTED  // each of these is one instruction, or is noted down as one
+__m256i columns_over(__m256i a, __m256i b, int by) {
+    better_order(a, b);
+    return {make(Op::Columns, a.v, b.v, make(Op::TurnLow, b.v), static_cast<std::uint32_t>(by))};
+}
+__m256i choose_bits(__m256i a, __m256i b, __m256i which) { return {make(Op::ChooseBits, a.v, b.v, which.v)}; }
+constexpr auto move_each = two<Op::MoveEach, __m256i>;
+constexpr auto most_unsigned = two<Op::MostUnsigned32, __m256i>;
+constexpr auto above_unsigned = two<Op::AboveUnsigned32, __m256i>;
 #endif
 #include "hw/gpu/chip_eights.inc"
 }  // namespace eights

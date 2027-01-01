@@ -284,7 +284,11 @@ VITAEMU_AVX2 Words EightCode::work_out(EightOp op, const Words& first, const Wor
     case Op::ToHalves: part(_mm256_cvtps_ph(floats(a), 0)); break;
     case Op::Extract: part(_mm256_extracti128_si256(a, 1)); break;
 #ifdef __aarch64__
-    case Op::Columns: whole(chip::eights::columns(a, b)); break;
+    case Op::Columns: whole(chip::eights::columns_over(a, b, static_cast<int>(number))); break;
+    case Op::ChooseBits: whole(chip::eights::choose_bits(a, b, c)); break;
+    case Op::MoveEach: whole(chip::eights::move_each(a, b)); break;
+    case Op::MostUnsigned32: whole(chip::eights::most_unsigned(a, b)); break;
+    case Op::AboveUnsigned32: whole(chip::eights::above_unsigned(a, b)); break;
     case Op::TurnLow:
         for (unsigned n = 0; n < 8; n++)
             out.w[n] = __builtin_arm_rbit(first.w[n]) >> 14;
@@ -761,6 +765,7 @@ bool EightWriter::is_mask(Value v, unsigned deep) const {
                            [](std::uint32_t w) { return w == 0 || w == ~0u; });
     case Op::Equal32:
     case Op::Greater32:
+    case Op::AboveUnsigned32:
     case Op::CompareFloats: return true;
     case Op::And:
     case Op::Or:

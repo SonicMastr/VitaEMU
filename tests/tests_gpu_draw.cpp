@@ -2656,6 +2656,114 @@ TEST(gpu_picture_pixels_write) {
     }
 }
 
+// Shapes that lie over each other in any order show the same whether or not the programs of the hidden pixels run.
+// They all do in a picture where some program writes to memory, even if none of its pixels passes its test.
+TEST(gpu_picture_hidden_pixels) {
+    const std::vector<std::array<std::uint32_t, 2>> writes{
+        op(0x08, {{34, 1}, {38, 3}, {41, 5}, {30, kPrimary}}), op(0x0C, {{48, 1}, {28, kImmediate}, {0, 2}}),
+        op(0x1E, {{55, 1}, {53, 1}, {50, 1}, {34, 1}, {28, kSecondary}, {14, 16}, {0, 17}})};
+    const auto drawn = [&](unsigned seed, bool all_run) {
+        Scene s;
+        std::mt19937 random(seed);
+        const unsigned samples = seed % 3;
+        if (samples) {
+            s.samples = samples == 2 ? 0xC000'0000 : 0x4000'0000;
+            s.places = samples == 2 ? 0xEAA2'6E26 : 0xCC44;
+            s.mean = 0x40'0000;
+        }
+        s.cull = 0x1'0000;
+        const auto usual = s.pixels;  // laid over what is there
+        auto late = usual;            // the same, 0.75 deep
+        late.insert(late.begin() + 1, {{0xFCA0'F1A0, 0}, {0xFB30'0000, 0xF000'0000}});
+        const std::vector<std::array<std::uint32_t, 2>> programs[]{
+            usual, {kStart, show(0, 0)}, {kStart, {0xFCA0'0001, 0}}, late};
+        const auto any = [&](float from, float to) {
+            return from + (to - from) * static_cast<float>(random() % 4096) / 4096;
+        };
+        for (unsigned n = 0; n < 24; n++) {
+            unsigned kind = random() % 8;
+            kind = kind == 7 && seed % 2 ? 3 : kind % 3;
+            s.pixels = programs[kind];
+            const std::uint32_t compare = random() % 3 ? 3 : 7;  // nearer or as near, or always
+            const std::uint32_t stays = random() % 2 ? 0x10'0000 : 0;
+            const std::uint32_t passes[]{1, 0, 0, 5};
+            s.front = compare << 22 | stays | passes[kind] << 25;
+            const float x = any(-10, 70);
+            const float y = any(-10, 40);
+            Words three;
+            for (unsigned k = 0; k < 3; k++) {
+                const Words one = corner(x + any(-40, 60), y + any(-30, 40), any(0, 1), 1, any(0, 1), any(0, 1),
+                                         any(0, 1), any(0, 1));
+                three.insert(three.end(), one.begin(), one.end());
+            }
+            s.draw(three, {0, 1, 2});
+        }
+        if (all_run) {
+            s.front = 0;  // never passes
+            s.pixels = usual;
+            s.pixels.insert(s.pixels.begin() + 1, writes.begin(), writes.end());
+            s.constants = {kGpu + 0x30'0000, 0x11};
+            s.draw(sheet(0, 48, 80, 0, 0, 1, 1, 1, 1), {0, 1, 2, 3}, 3);
+        }
+        s.render();
+        Words out(std::size_t{Scene::kWidth} * Scene::kHeight);
+        s.memory().read(s.picture, out.data(), out.size() * 4);
+        return out;
+    };
+    for (unsigned seed = 0; seed < 60; seed++)
+        CHECK(drawn(seed, false) == drawn(seed, true));
+}
+
+// Values that are the same at all three corners are worked out once: what each of them is does not depend on the
+// others.
+TEST(gpu_picture_values_alike) {
+    std::mt19937 random(11);
+    unsigned drawn_pixels = 0;
+    const auto any = [&](float from, float to) {
+        return from + (to - from) * static_cast<float>(random() % 4096) / 4096;
+    };
+    for (unsigned round = 0; round < 40; round++) {
+        float place[3][3];
+        float value[3][2];
+        for (unsigned k = 0; k < 3; k++) {
+            place[k][0] = any(-30, 110);
+            place[k][1] = any(-30, 80);
+            place[k][2] = round % 4 ? any(0.5f, 3) : 1;  // w
+            value[k][0] = any(-2, 2);
+            value[k][1] = round % 5 ? any(0, 1) : 0;
+        }
+        const auto drawn = [&](unsigned one_of, unsigned other) {  // two of them as 16-bit floats
+            Scene s;
+            s.cull = 0x1'0000;
+            s.front = 0x01C0'0000;
+            s.pixels = {kStart, show(0, 0)};
+            Words three;
+            for (unsigned k = 0; k < 3; k++) {
+                const float w = place[k][2];
+                const Words one = corner(place[k][0] * w, place[k][1] * w, 0, w, value[k][one_of], value[k][other],
+                                         value[k][other], value[k][one_of]);
+                three.insert(three.end(), one.begin(), one.end());
+            }
+            s.plain_values();
+            s.draw(three, {0, 1, 2});
+            s.render();
+            Words out(std::size_t{Scene::kWidth} * Scene::kHeight);
+            s.memory().read(s.picture, out.data(), out.size() * 4);
+            return out;
+        };
+        const Words aa = drawn(0, 0);
+        const Words ab = drawn(0, 1);
+        const Words ba = drawn(1, 0);
+        const Words bb = drawn(1, 1);
+        for (std::size_t n = 0; n < aa.size(); n++) {
+            CHECK((aa[n] & 0xFFFF) == (ab[n] & 0xFFFF) && aa[n] >> 16 == ba[n] >> 16);
+            CHECK((bb[n] & 0xFFFF) == (ba[n] & 0xFFFF) && bb[n] >> 16 == ab[n] >> 16);
+            drawn_pixels += aa[n] != 0xFF00'0000;
+        }
+    }
+    CHECK(drawn_pixels > 10000);
+}
+
 // Two samples, one lower and further right than the other: an edge between their places either way
 TEST(gpu_picture_two_samples) {
     const auto drawn = [](float left, float top, unsigned x, unsigned y) {

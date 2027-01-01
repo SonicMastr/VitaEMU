@@ -147,6 +147,8 @@ TEST(gpu_eight_code_each) {
             return 1;
         if (op == Op::ToHalves)
             return 0;
+        if (op == Op::Columns)
+            return shaders.below(2) ? 5 : 1;
         if (op >= Op::Right32 && op <= Op::Right16)
             return 1 + shaders.below(op == Op::Right16 ? 15 : 31);
         return shaders.below(256);
@@ -154,7 +156,8 @@ TEST(gpu_eight_code_each) {
     for (unsigned round = 0; round < 40; round++) {
         for (auto op = Op::Add32; op < Op::kCount; op = static_cast<Op>(static_cast<unsigned>(op) + 1)) {
 #ifndef __aarch64__
-            if (op == Op::Columns || op == Op::TurnLow)
+            if (op == Op::Columns || op == Op::TurnLow || op == Op::ChooseBits ||
+                (op >= Op::MoveEach && op <= Op::AboveUnsigned32))
                 continue;
 #endif
             const bool each = op >= Op::RightEach && op <= Op::RightSignedEach;
@@ -166,6 +169,8 @@ TEST(gpu_eight_code_each) {
                         w = number(each && k == 1);
                         if (op == Op::Columns)
                             w = (w & 0x7F'FFFF) | 0x80'0000;
+                        if (op == Op::MoveEach && k == 1)
+                            w = shaders.below(65) - 32;
                     }
                 }
             }

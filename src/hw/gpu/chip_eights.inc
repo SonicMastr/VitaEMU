@@ -40,8 +40,7 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m256i cut(__m256i size) {
 // row is rounded to a multiple of 2^18 by itself. That is the whole product without its low part,
 // less what the rows' low parts would have carried over; and how much that is follows from how
 // many bits meet in the four columns below.
-#if defined(VITAEMU_COLUMNS)  // it is noted down as one instruction
-VITAEMU_COLUMNS
+#if defined(VITAEMU_NOTED)
 #elif defined(__aarch64__)
 VITAEMU_ALWAYS uint32x4_t columns(uint32x4_t a, uint32x4_t b) {  // ARM counts and turns bits by itself
     const uint32x4_t high =
@@ -66,6 +65,27 @@ VITAEMU_ALWAYS __m256i columns(__m256i a, __m256i b) {
     };
     return _mm256_set_m128i(half(_mm256_extracti128_si256(a, 1), _mm256_extracti128_si256(b, 1)),
                             half(_mm256_castsi256_si128(a), _mm256_castsi256_si128(b)));
+}
+// What there is for this besides, each of which is one of its instructions
+template <class Work>
+VITAEMU_ALWAYS __m256i by_fours(__m256i a, __m256i b, const Work& work) {
+    const auto half = [&](__m128i x, __m128i y) {
+        return simde__m128i_from_neon_u32(work(simde__m128i_to_neon_u32(x), simde__m128i_to_neon_u32(y)));
+    };
+    return _mm256_set_m128i(half(_mm256_extracti128_si256(a, 1), _mm256_extracti128_si256(b, 1)),
+                            half(_mm256_castsi256_si128(a), _mm256_castsi256_si128(b)));
+}
+VITAEMU_ALWAYS __m256i move_each(__m256i v, __m256i by) {  // to the left, or to the right where that is below 0
+    return by_fours(v, by, [](uint32x4_t x, uint32x4_t y) { return vshlq_u32(x, vreinterpretq_s32_u32(y)); });
+}
+VITAEMU_ALWAYS __m256i most_unsigned(__m256i a, __m256i b) {
+    return by_fours(a, b, [](uint32x4_t x, uint32x4_t y) { return vmaxq_u32(x, y); });
+}
+VITAEMU_ALWAYS __m256i above_unsigned(__m256i a, __m256i b) {
+    return by_fours(a, b, [](uint32x4_t x, uint32x4_t y) { return vcgtq_u32(x, y); });
+}
+VITAEMU_ALWAYS __m256i choose_bits(__m256i a, __m256i b, __m256i which) {
+    return _mm256_or_si256(_mm256_andnot_si256(which, a), _mm256_and_si256(b, which));
 }
 #else
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256i columns(__m256i a, __m256i b) {
@@ -103,11 +123,67 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m256i columns(__m256i a, __m256i b) {
     return _mm256_sub_epi32(high, carried);
 }
 #endif
+#ifndef VITAEMU_NOTED
+VITAEMU_AVX2 VITAEMU_ALWAYS __m256i columns_over(__m256i a, __m256i b, int by) {  // with 16 more, over 2^by
+    return _mm256_srl_epi32(_mm256_add_epi32(columns(a, b), all(16)), _mm_cvtsi32_si128(by));
+}
+#endif
 
+#ifdef __aarch64__
+// The same as below in the order that suits ARM's instructions. An exponent is good if it is 1 to 254: one less, as a
+// number without a sign, is not above 253, and so one comparison does for all of them.
+VITAEMU_ALWAYS __m256i one_less(__m256i exponent) { return _mm256_add_epi32(exponent, all(-1)); }
+VITAEMU_ALWAYS __m256i unusual(const Parts& x, const Parts& y, __m256i exponent_less) {
+    return above_unsigned(most_unsigned(most_unsigned(one_less(x.exponent), one_less(y.exponent)), exponent_less),
+                          all(253));
+}
+
+VITAEMU_ALWAYS __m256 product(__m256 a, __m256 b) {
+    const Parts x = parts_of(a);
+    const Parts y = parts_of(b);
+    const __m256i whole = columns_over(x.mantissa, y.mantissa, 5);
+    const __m256i up = _mm256_cmpgt_epi32(whole, all(0xFF'FFFF));  // -1 where it has a bit more
+    const __m256i less = _mm256_sub_epi32(_mm256_add_epi32(_mm256_add_epi32(x.exponent, y.exponent), all(-128)), up);
+    const __m256i sign = _mm256_xor_si256(x.bits, y.bits);
+    // The mantissa's first bit is the one that the exponent lacks
+    const __m256i out =
+        choose_bits(_mm256_add_epi32(_mm256_slli_epi32(less, 23), move_each(whole, up)), sign, all(INT32_MIN));
+    return _mm256_castsi256_ps(rarely(unusual(x, y, less), out, [&]() {
+        return pick(held(out, _mm256_add_epi32(less, all(1)), sign), _mm256_castps_si256(settled(_mm256_mul_ps(a, b))),
+                    special(x, y));
+    }));
+}
+
+VITAEMU_ALWAYS __m256 sum(__m256 a, __m256 b) {
+    const Parts x = parts_of(a);
+    const Parts y = parts_of(b);
+    const __m256i most = _mm256_max_epi32(x.exponent, y.exponent);
+    const __m256i less = one_less(most);
+    // With one bit more, and cut off where the larger one ends
+    const auto placed = [&](const Parts& p) {
+        return move_each(p.mantissa, _mm256_max_epi32(_mm256_sub_epi32(p.exponent, less), all(-32)));
+    };
+    // The second one counts as less than nothing if its sign is the other one, and the first one's sign is for both
+    const __m256i minus = _mm256_srai_epi32(_mm256_xor_si256(x.bits, y.bits), 31);
+    const __m256i total = _mm256_add_epi32(placed(x), _mm256_sub_epi32(_mm256_xor_si256(placed(y), minus), minus));
+    const __m256i sign = _mm256_xor_si256(x.bits, total);
+    __m256i size = _mm256_abs_epi32(total);
+    size = _mm256_andnot_si256(_mm256_or_si256(_mm256_srli_epi32(size, 24), _mm256_srli_epi32(size, 25)), size);
+    const __m256i as_float = _mm256_castps_si256(_mm256_cvtepi32_ps(size));
+    const __m256i by = _mm256_add_epi32(most, all(-151));
+    const __m256i exponent = _mm256_add_epi32(_mm256_srli_epi32(as_float, 23), by);
+    const __m256i out = choose_bits(_mm256_add_epi32(as_float, _mm256_slli_epi32(by, 23)), sign, all(INT32_MIN));
+    const __m256i none = _mm256_cmpeq_epi32(total, _mm256_setzero_si256());
+    return _mm256_castsi256_ps(rarely(_mm256_or_si256(unusual(x, y, one_less(exponent)), none), out, [&]() {
+        return pick(_mm256_andnot_si256(none, held(out, exponent, sign)),
+                    _mm256_castps_si256(settled(_mm256_add_ps(a, b))), special(x, y));
+    }));
+}
+#else
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256 product(__m256 a, __m256 b) {
     const Parts x = parts_of(a);
     const Parts y = parts_of(b);
-    const __m256i whole = _mm256_srli_epi32(_mm256_add_epi32(columns(x.mantissa, y.mantissa), all(16)), 5);
+    const __m256i whole = columns_over(x.mantissa, y.mantissa, 5);
     const __m256i up = _mm256_srli_epi32(whole, 24);
     const __m256i sign = _mm256_xor_si256(x.bits, y.bits);
     const __m256i exponent = _mm256_add_epi32(_mm256_add_epi32(x.exponent, y.exponent), _mm256_sub_epi32(up, all(127)));
@@ -152,6 +228,7 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m256 sum(__m256 a, __m256 b) {
                         _mm256_castps_si256(settled(_mm256_add_ps(a, b))), odd);
         }));
 }
+#endif
 
 VITAEMU_AVX2 VITAEMU_ALWAYS __m256 sum_of_products(const __m256* a, const __m256* b, unsigned count) {
     const __m256i zero = _mm256_setzero_si256();
@@ -166,8 +243,7 @@ VITAEMU_AVX2 VITAEMU_ALWAYS __m256 sum_of_products(const __m256* a, const __m256
         const Parts y = parts_of(b[n]);
         const __m256i none = _mm256_cmpeq_epi32(_mm256_min_epi32(x.exponent, y.exponent), zero);
         // Four bits more than a product has
-        sizes[n] =
-            _mm256_andnot_si256(none, _mm256_srli_epi32(_mm256_add_epi32(columns(x.mantissa, y.mantissa), all(16)), 1));
+        sizes[n] = _mm256_andnot_si256(none, columns_over(x.mantissa, y.mantissa, 1));
         exponents[n] = pick(_mm256_add_epi32(x.exponent, y.exponent), all(-1000), none);
         signs[n] = _mm256_srai_epi32(_mm256_xor_si256(x.bits, y.bits), 31);
         most = _mm256_max_epi32(most, exponents[n]);
