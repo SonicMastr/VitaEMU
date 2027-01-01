@@ -515,7 +515,7 @@ void Ge::assemble(const Format& f, const std::vector<Source>& source, const std:
     const bool culled = (patched ? on(cmd::pce) : on(cmd::bce)) && !f.through && !on(cmd::cmode);
     unsigned cull = 0;
     if (culled)
-        cull = arg(cmd::cull) & 1 ? 2 : 1;
+        cull = arg(cmd::cull) & 1 ? 1 : 2;  // 1: those that go clockwise on the screen are seen
     if (cull && patched && on(cmd::pface))
         cull = 3 - cull;
 

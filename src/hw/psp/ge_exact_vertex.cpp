@@ -596,7 +596,7 @@ void Ge::exact_assemble(const Format& f, const std::vector<Source>& source, cons
     // In through mode too, only not when clearing.
     unsigned cull = 0;
     if ((patched ? on(cmd::pce) : on(cmd::bce)) && !on(cmd::cmode))
-        cull = arg(cmd::cull) & 1 ? 2 : 1;
+        cull = arg(cmd::cull) & 1 ? 1 : 2;
     if (cull && patched && !on(cmd::pface))  // a curve's triangles go round the other way
         cull = 3 - cull;
 

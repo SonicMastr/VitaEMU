@@ -177,6 +177,8 @@ Code: `ge_exact` (numbers), `ge_exact_vertex`, `ge_exact_draw`; the rest is wher
 
 Both ways: textures larger than 512 (what is past it is not there), a palette for each level, and colours and fog that go straight across a triangle, not in perspective. Until 2026-12-27 they went in perspective.
 
+What a game showed (Metal Gear Solid: Peace Walker, 2026-12-31): with `CULL` 1 the triangles that go clockwise on the screen are seen, with 0 the others; and `MINZ` and `MAXZ` are not looked at in through mode, where games draw rain, glow and fades with a depth of 0 or -1.
+
 **Ours, as nobody has published it:** the reciprocal of 0 (2^127); the fog along a line, and lines cut at the near plane (floats); where a sprite with two kinds of fog changes (its middle); which way the corners go of a sprite with a texture matrix; whether a vertex that is only read for the bounding box changes what the next ones leave out; smooth edges on anything but lines (drawn as others); lights of a kind that has no name (a stop); the points and lines of a curve's third kind.
 
 ### The vector unit

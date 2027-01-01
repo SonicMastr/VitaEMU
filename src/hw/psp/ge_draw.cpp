@@ -180,7 +180,7 @@ int byte_of(float v) {
 
 void pixel(const State& s, std::uint8_t* video, int x, int y, const Fragment& f) {
     const unsigned z = static_cast<unsigned>(std::clamp(f.z, 0.0f, 65535.0f));
-    if (!s.clear && (z < s.minz || z > s.maxz))
+    if (!s.clear && !s.through && (z < s.minz || z > s.maxz))
         return;
     int c[4];
     for (int i = 0; i < 4; i++)
