@@ -657,3 +657,12 @@ unaligned all the same takes the slow way and is done right there.
 Tried without gain: the same for every word (too many are unaligned: 2 % slower), also with a block made again when it meets
 one; dropping at once what is left of a page's code when other code is being copied over it; and fetching the code a core
 goes on with at the end of its turn.
+
+### 0051-blocks-that-run.patch
+
+| Function | What it does |
+|---|---|
+| `uc_err uc_vita_set_blocks(uc_engine*, uc_vita_block_t ask, void *user_data)` | As a block is translated, `ask` is told its first instruction and answers with where a number is, which goes up by 1 each time the block runs. |
+| `uc_err uc_vita_blocks(uc_engine*, uint64_t **now, uint64_t **before)` | The numbers of the block that the current core is in, and of the one before it. |
+
+The generated code counts by itself. Without `ask` it is what it was.

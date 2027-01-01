@@ -362,6 +362,12 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         return out;
     }();
 
+    std::shared_ptr<ArmWaits> arm_waits;
+    if (request.arm_waits) {
+        arm_waits = std::make_shared<ArmWaits>();
+        if (!request.arm_caches || std::filesystem::exists(*request.arm_waits))
+            arm_waits->load(*request.arm_waits);
+    }
     // The console can switch itself off and on. Each time the SoC gets its power there is a new
     // machine; what goes on is the storage, the syscon and the time.
     std::unique_ptr<VitaMachine> on;
@@ -553,6 +559,8 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
             on->model_mixers();
         if (request.arm_caches)
             on->time_arm_caches();
+        if (arm_waits)
+            on->have_arm_waits(arm_waits);
         if (request.arm_watch)
             on->watch_arm();
         if (request.bus_errors)
@@ -915,6 +923,18 @@ int run_second_loader(BlockDevice& storage, const Console& console, const Machin
         how = beyond ? "then it stopped, beyond what this build models" : "the run stopped";
         break;
     }
+    }
+    if (arm_waits && request.arm_caches) {
+        arm_waits->learn();
+        arm_waits->save(*request.arm_waits);
+        const auto mean = [&](bool privileged) {
+            const ArmWaits::Mean m = arm_waits->all(privileged);
+            return std::format(
+                "{:.2f}", static_cast<double>(m.waited) / static_cast<double>(std::max<std::uint64_t>(m.ran, 1) * 8));
+        };
+        say("what the ARM cores waited for is in " + request.arm_waits->string() + ": " +
+            std::to_string(arm_waits->size()) + " instructions, for a mean of " + mean(false) +
+            " clocks in programs and " + mean(true) + " in the kernel");
     }
     if (request.sound_file)
         say("what was played is in " + request.sound_file->string());

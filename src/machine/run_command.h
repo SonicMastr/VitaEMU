@@ -141,6 +141,8 @@ struct RunRequest {  // NOLINT(bugprone-exception-escape): MSVC's std::map alloc
     bool mixer_model = false;
     // The ARM cores wait for their caches and their memory (VitaMachine::time_arm_caches).
     bool arm_caches = false;
+    // What they wait for is learnt then, and goes into this file as the run ends; without that, it is taken from there.
+    std::optional<std::filesystem::path> arm_waits;
     // They remember their last branches, and tell of floating-point exceptions (VitaMachine::watch_arm).
     bool arm_watch = false;
     // What nothing answers is told to the firmware (VitaMachine::report_bus_errors).

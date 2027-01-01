@@ -300,7 +300,8 @@ add_library(vitaemu_arm STATIC
     src/cpu/arm/arm_cost.cpp
     src/cpu/arm/arm_monitor.cpp
     src/cpu/arm/arm_preload.cpp
-    src/cpu/arm/arm_step.cpp)
+    src/cpu/arm/arm_step.cpp
+    src/cpu/arm/arm_waits.cpp)
 target_link_libraries(vitaemu_arm PUBLIC vitaemu_core PRIVATE unicorn)
 
 add_library(vitaemu_hw STATIC

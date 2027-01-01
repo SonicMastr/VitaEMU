@@ -5,6 +5,7 @@
 #include <bit>
 
 #include "cpu/arm/arm_step.h"
+#include "cpu/arm/arm_waits.h"
 
 namespace vitaemu {
 namespace {
@@ -286,6 +287,10 @@ unsigned arm_work_hinted(const ArmInstruction& at) {
     return ArmCore::hinted(cost, arm_hint(at));
 }
 
-unsigned arm_cost(const ArmInstruction& at) { return arm_work(at) + (at.privileged ? kMissesKernel : kMissesUser); }
+unsigned arm_cost(const ArmInstruction& at) {
+    if (at.waits)
+        return arm_work(at) + at.waits->share(at);
+    return arm_work(at) + (at.privileged ? kMissesKernel : kMissesUser);
+}
 
 }  // namespace vitaemu

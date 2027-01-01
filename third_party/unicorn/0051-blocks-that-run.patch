@@ -1,0 +1,127 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -314,6 +314,8 @@
+     uc_vita_stop_t vita_stop;
+     void *vita_stop_user;
+     bool (*vita_watch)(struct uc_struct *uc, const uc_vita_watched *all, uint32_t count);
++    uc_vita_block_t vita_block; /* uc_vita_set_blocks() */
++    void *vita_block_user;
+     bool vita_touches; /* blocks are translated to tell what they touch: uc_vita_set_memory() */
+     const uint8_t *vita_code_page; /* of the block that is being translated, or NULL */
+     uc_vita_monitor_t vita_monitor;
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1557,6 +1557,21 @@
+ uc_err uc_vita_watch_memory(uc_engine *uc, const uc_vita_watched *all, uint32_t count);
+ 
+ /*
++ VitaEMU: asked as a block of code is translated, with its first instruction; the uc_vita_cost_t is
++ then asked for each instruction in it. The answer is a number that goes up by 1 each time the block runs.
++ It has to stay where it is until the next call of uc_vita_set_blocks() or uc_close().
++*/
++typedef uint64_t *(*uc_vita_block_t)(const uc_vita_instruction_t *first, void *user_data);
++
++/* VitaEMU: for all cores; NULL: no longer. Drops all translated code. Not from inside a run. */
++UNICORN_EXPORT
++uc_err uc_vita_set_blocks(uc_engine *uc, uc_vita_block_t ask, void *user_data);
++
++/* VitaEMU: the numbers of the block that the current core is in and of the one before it, or NULL. */
++UNICORN_EXPORT
++uc_err uc_vita_blocks(uc_engine *uc, uint64_t **now, uint64_t **before);
++
++/*
+  VitaEMU: translate code so that it counts, or no longer. A change drops all
+  translated code. Not from inside a run.
+ */
+--- a/qemu/include/hw/core/cpu.h
++++ b/qemu/include/hw/core/cpu.h
+@@ -354,6 +354,7 @@
+         uint32_t way_at, way_step, way_mask, way_to;
+         uint32_t way_last;
+         uc_vita_way ways[UC_VITA_WAYS + 1];
++        uint64_t *block, *block_before; /* uc_vita_blocks() */
+         uint32_t float_flags; /* of softfloat's, those to tell of; 0x100: QC */
+         uint32_t float_bits;  /* the same as the FPSCR has them */
+     } vita;
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -339,6 +339,27 @@
+     }
+ }
+ 
++/* VitaEMU: how often each block runs, and in which one a core is: uc_vita_set_blocks() */
++static void vita_block(DisasContext *s, const uc_vita_instruction_t *first)
++{
++#define VITA_BLOCK(WHAT) (offsetof(ARMCPU, parent_obj.vita.WHAT) - offsetof(ARMCPU, env))
++    TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    uint64_t *number = s->uc->vita_block(first, s->uc->vita_block_user);
++    TCGv_ptr block = tcg_const_ptr(tcg_ctx, number);
++    TCGv_ptr before = tcg_temp_new_ptr(tcg_ctx);
++    TCGv_i64 n = tcg_temp_new_i64(tcg_ctx);
++
++    tcg_gen_ld_ptr(tcg_ctx, before, tcg_ctx->cpu_env, VITA_BLOCK(block));
++    tcg_gen_st_ptr(tcg_ctx, before, tcg_ctx->cpu_env, VITA_BLOCK(block_before));
++    tcg_gen_st_ptr(tcg_ctx, block, tcg_ctx->cpu_env, VITA_BLOCK(block));
++    tcg_gen_ld_i64(tcg_ctx, n, block, 0);
++    tcg_gen_addi_i64(tcg_ctx, n, n, 1);
++    tcg_gen_st_i64(tcg_ctx, n, block, 0);
++    tcg_temp_free_i64(tcg_ctx, n);
++    tcg_temp_free_ptr(tcg_ctx, before);
++    tcg_temp_free_ptr(tcg_ctx, block);
++}
++
+ /* What the instruction takes off the count of the run. */
+ static void vita_cost(DisasContext *s, uint32_t insn, uc_vita_code code)
+ {
+@@ -348,7 +369,12 @@
+         /* no block has an instruction that begins on a second page */
+         const uc_vita_instruction_t it = {insn, code, s->pc_curr, !IS_USER(s), uc->vita_code_page};
+ 
+-        const uint32_t answer = uc->vita_cost(&it, uc->vita_cost_user);
++        uint32_t answer;
++
++        if (uc->vita_block && s->base.num_insns == 1) {
++            vita_block(s, &it);
++        }
++        answer = uc->vita_cost(&it, uc->vita_cost_user);
+ 
+         s->base.vita_insn_cost = answer & 0xfff;
+         s->base.vita_insn_hint = (answer >> UC_VITA_COST_HINT_SHIFT) & 0x3ff;
+--- a/uc.c
++++ b/uc.c
+@@ -3348,6 +3348,35 @@
+ }
+ 
+ UNICORN_EXPORT
++uc_err uc_vita_set_blocks(uc_engine *uc, uc_vita_block_t ask, void *user_data)
++{
++    uint32_t core;
++
++    UC_INIT(uc);
++    if (uc->nested_level) {
++        restore_jit_state(uc);
++        return UC_ERR_ARG;
++    }
++    uc->vita_block = ask;
++    uc->vita_block_user = user_data;
++    uc->cpu->vita.block = uc->cpu->vita.block_before = NULL;
++    for (core = 0; core < uc->vita_cpu_count; ++core) {
++        uc->vita_cpus[core]->vita.block = uc->vita_cpus[core]->vita.block_before = NULL;
++    }
++    uc->tb_flush(uc);
++    restore_jit_state(uc);
++    return UC_ERR_OK;
++}
++
++UNICORN_EXPORT
++uc_err uc_vita_blocks(uc_engine *uc, uint64_t **now, uint64_t **before)
++{
++    *now = uc->cpu->vita.block;
++    *before = uc->cpu->vita.block_before;
++    return UC_ERR_OK;
++}
++
++UNICORN_EXPORT
+ uc_err uc_vita_set_ways(uc_engine *uc, uc_vita_way_t ask, void *user_data)
+ {
+     UC_INIT(uc);

@@ -739,7 +739,8 @@ TEST(arm_costs_as_measured) {
 
 TEST(arm_costs) {
     const ArmCost cost = [](const ArmInstruction& at) -> unsigned {
-        const auto [code, written, address, privileged, page] = at;
+        const auto [code, written, address, privileged, page, waits] = at;
+        CHECK(!waits);
         // The page is the one that the instruction is in.
         const std::uint8_t* here = page + address % 0x1000;
         CHECK((written == ArmCode::Arm ? here[0] | here[1] << 8 | here[2] << 16 | std::uint32_t{here[3]} << 24

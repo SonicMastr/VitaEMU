@@ -29,12 +29,15 @@ struct ArmMaintenance {
 // How the code of an instruction is written. Of a Thumb instruction in two halves the first one is on top.
 enum class ArmCode { Arm, Thumb16, Thumb32 };
 
+class ArmWaits;
+
 struct ArmInstruction {
     std::uint32_t code = 0;
     ArmCode written = ArmCode::Arm;
     std::uint32_t address = 0;
     bool privileged = false;
     const std::uint8_t* page = nullptr;  // the 4 KiB of code it is in; null if a device answers there
+    const ArmWaits* waits = nullptr;     // set_waits
 };
 
 // What an instruction takes whenever the core comes to it, also when its condition fails, in parts of a
@@ -168,6 +171,9 @@ public:
     // an answer of the cost may have the hint of `hinted` with it. Data are never late, only the time is.
     // They stay the caller's. A run may end with a wait and no instruction: with a result of 0 cycles.
     void set_caches(ArmCaches* caches);
+    // What it waits is learnt while it has caches, and is there for the ArmCost otherwise. Of all cores that share
+    // their code, from the next run on; null for none.
+    void set_waits(ArmWaits* waits);
     // From the next run on, all cores with this one's code can remember their last branches and tell of
     // floating-point flags. It costs a little at every branch and every such instruction.
     void set_watch(bool on);

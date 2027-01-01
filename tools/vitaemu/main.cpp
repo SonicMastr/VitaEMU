@@ -77,7 +77,8 @@ void usage(std::FILE* to) {
         "               --sd-adapter <file> [--sd-driver] [--sd-wiring <wires>]]\n"
         "              [--scene room] [--keep-writes] [--resume <file>]\n"
         "              [--cp-time <seconds>] [--kit-port <n>] [--gdb <port>] [--battery <percent>]\n"
-        "              [--gpu-model] [--mixer-model] [--arm-caches] [--arm-watch] [--bus-errors] [--device-times] "
+        "              [--gpu-model] [--mixer-model] [--arm-caches] [--arm-waits <file>] [--arm-watch] [--bus-errors] "
+        "[--device-times] "
         "[--media-times] [--psp-times] [--psp-exact] [--accurate]\n"
         "              [--retail-memory | --retail-handheld | --retail-tv] [--interpreter <processors>] [--measure]\n"
         "\n"
@@ -215,6 +216,10 @@ void usage(std::FILE* to) {
         "--arm-caches has the ARM cores wait for their caches, their memory and wrongly guessed\n"
         "       branches as the console's do, instead of a flat share for each instruction. Programs\n"
         "       then take the time they take there; the run takes the PC longer.\n"
+        "--arm-waits notes in a file what each piece of code waited for on the average, if it is given with\n"
+        "       --arm-caches, and adds to what is in the file already. Without --arm-caches it takes the\n"
+        "       waits from there: a program then takes nearly the time it takes with --arm-caches, and\n"
+        "       the run no longer than any other.\n"
         "--arm-watch has the ARM cores remember their last 32 branches, which the report of a crash\n"
         "       shows, and tell of floating-point exceptions, which a program can ask for. That is\n"
         "       a little slower.\n"
@@ -296,6 +301,7 @@ const std::map<std::string, bool> kOptions = {{"console", true},
                                               {"measure", false},
                                               {"mixer-model", false},
                                               {"arm-caches", false},
+                                              {"arm-waits", true},
                                               {"arm-watch", false},
                                               {"bus-errors", false},
                                               {"device-times", false},
@@ -734,6 +740,8 @@ int run(const Options& options) {
     if (options.contains("retail-memory"))
         request.machine.have_retail_memory();
     request.arm_caches = accurate || options.contains("arm-caches");
+    if (const auto it = options.find("arm-waits"); it != options.end())
+        request.arm_waits = it->second;
     request.arm_watch = accurate || options.contains("arm-watch");
     request.bus_errors = options.contains("bus-errors");
     request.device_times = accurate || options.contains("device-times");

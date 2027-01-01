@@ -248,7 +248,7 @@ vitaemu run --console <dir> (--image <file> | --pup <PUP> --overlay <file>)
             [--syscon firmware|model] [--window] [--picture <file>] [--sound <file>]
             [--microphone <file>]
             [--seconds <n>] [--input <file>] [--keep-writes [--resume <file>]] [--measure] [--cp-time <seconds>]
-            [--gpu-model] [--mixer-model] [--arm-caches] [--arm-watch] [--bus-errors] [--device-times] [--media-times]
+            [--gpu-model] [--mixer-model] [--arm-caches] [--arm-waits <file>] [--arm-watch] [--bus-errors] [--device-times] [--media-times]
             [--psp-times] [--psp-exact] [--accurate] [--retail-memory | --retail-handheld | --retail-tv]
             [--interpreter <processors>]
             [--kit-port <n>] [--gdb <port>] [--usb usbip[:<port>]|qcma|<folder>]
@@ -295,6 +295,9 @@ does not come back can also be the PC's own: Windows notes hardware errors in it
 - `--arm-caches` has the ARM cores wait for their caches, their memory and wrongly guessed branches as a dev kit's were measured to,
   instead of a flat share for each instruction. Programs then take the time they take there, to about a tenth
   ([cortex-a9.md](docs/hardware/cortex-a9.md#the-caches)); the run takes the PC up to two and a half times as long.
+- `--arm-waits <file>` with `--arm-caches` notes in that file what each piece of code waited for on the average. Without `--arm-caches` it takes the waits
+  from there: programs then take nearly the time that they take with `--arm-caches`, at the speed of any other run.
+  [cortex-a9.md](docs/hardware/cortex-a9.md#waits-that-are-learnt).
 - `--arm-watch` has each ARM core keep the record of its last 32 branches that the kernel shows in the report of a crash, and raise the interrupt
   for floating-point exceptions that a program can ask for ([cortex-a9.md](docs/hardware/cortex-a9.md#vfp-interrupt-registers-0xe3320000-a-page-for-each-core)).
   A run is a twelfth slower.
