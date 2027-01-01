@@ -1,5 +1,6 @@
 build/
 build-fast/
+build-avx512*/
 build-mac-*/
 out/
 .vs/

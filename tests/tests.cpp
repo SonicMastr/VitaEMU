@@ -23,6 +23,7 @@
 
 #include "common/crash_report.h"
 #include "common/io.h"
+#include "common/processor.h"
 #include "crypto/crypto.h"
 #include "firmware/installer.h"
 #include "firmware/keys.h"
@@ -801,6 +802,7 @@ int run_test(const std::string& name) {
 }  // namespace vitaemu
 
 int main(int argc, char** argv) {
+    vitaemu::check_processor();
     vitaemu::no_dialog_boxes();
     vitaemu::report_crashes();
     const std::string asked = argc == 2 ? argv[1] : "";

@@ -17,6 +17,7 @@
 #include "common/io.h"
 #include "common/numbers.h"
 #include "common/png.h"
+#include "common/processor.h"
 #include "hw/psp/psp_bench.h"
 #include "window.h"
 
@@ -172,6 +173,7 @@ int program(int argc, char** argv) {
 }  // namespace vitaemu
 
 int main(int argc, char** argv) {
+    vitaemu::check_processor();
     const bool window = std::any_of(argv + 1, argv + argc, [](std::string_view a) { return a == "--window"; });
     return beside_the_window(window, [&] { return vitaemu::program(argc, argv); });
 }

@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/simd.h"
 #include "hw/gpu/gpu_memory.h"
 #include "hw/gpu/texture.h"
 
@@ -342,8 +343,8 @@ public:
     using Register = std::array<std::uint32_t, kLanes>;
     using Uniforms = std::array<std::uint32_t, kRegisters + 8>;
 
-    alignas(32) std::array<Register, kUsseTemporaries> temporary{};
-    alignas(32) std::array<Register, kRegisters> primary{}, output{};
+    alignas(64) std::array<Register, kUsseTemporaries> temporary{};
+    alignas(64) std::array<Register, kRegisters> primary{}, output{};
 
     // Whether programs that run often are translated, or all are interpreted. The outcome is the same.
     static inline bool translated_by_default = true;
@@ -429,11 +430,12 @@ private:
 
     // Room for all uniforms, and as many constants as a long program has
     static constexpr unsigned kSames = 256;
-    alignas(32) std::array<std::array<std::uint32_t, 8>, kSames> same_{};
-    alignas(32) std::array<std::array<std::uint32_t, 8>, 64> spare_{};  // for what translated code has no register for
-    alignas(32) std::array<std::array<Values, 4>, 4> internal_{};
-    alignas(32) Results result_{}, held_{};
-    alignas(32) Register active_{};  // all ones for the lanes that take part, when not all do
+    using Lanes = std::array<std::uint32_t, kLanesAtOnce>;
+    alignas(64) std::array<Lanes, kSames> same_{};
+    alignas(64) std::array<Lanes, 64> spare_{};  // for what translated code has no register for
+    alignas(64) std::array<std::array<Values, 4>, 4> internal_{};
+    alignas(64) Results result_{}, held_{};
+    alignas(64) Register active_{};  // all ones for the lanes that take part, when not all do
     std::array<Register, 4> predicate_{};
     Register killed_{}, deep_{}, depth_{};
     bool all_ = true, neighbours_ = true, marked_ = false;  // marked_: some of killed_ or deep_ are not 0

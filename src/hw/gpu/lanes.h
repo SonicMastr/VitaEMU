@@ -69,16 +69,16 @@ void interpolate(const TilePlane& value, const float* x, const float* y, float* 
 // Such values over others, which is how they get there where w is not the same everywhere: times
 // the reciprocal of those, both with their 16 bits (planes.h).
 struct Divisors {
-    alignas(32) std::uint32_t by[64];  // the reciprocal's bits
-    alignas(32) std::int32_t up[64];   // what it adds to the exponent
-    alignas(32) float plain[64];       // the reciprocal as floats have it, for what is no ordinary number
+    alignas(64) std::uint32_t by[64];  // the reciprocal's bits
+    alignas(64) std::int32_t up[64];   // what it adds to the exponent
+    alignas(64) float plain[64];       // the reciprocal as floats have it, for what is no ordinary number
     // Of eight at a time only
 #ifdef __aarch64__
     alignas(16) std::uint16_t short_by[64], short_up[64],
         sign[64];                                // the first two with 16 bits, the sign in the last one's first
     alignas(16) std::uint8_t low[64], high[64];  // the reciprocal's two bytes
 #else
-    alignas(32) std::uint16_t parts[11][64];
+    alignas(64) std::uint16_t parts[11][64];
 #endif
 };
 void find_divisors(const float* w, Divisors& out, unsigned lanes);

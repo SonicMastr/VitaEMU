@@ -21,7 +21,7 @@ public:
     EightCode::Value word(const UsseEights::From& from) const {
         if (from.step)
             return code_.there(from.at);
-        const UsseProgram::Same& same = sames_[(from.at - at_) / 32];
+        const UsseProgram::Same& same = sames_[(from.at - at_) / (4 * EightCode::kLanes)];
         return same.is_register ? code_.load(from.at, false) : code_.same(same.value);
     }
 

@@ -213,6 +213,8 @@ void divide_eights(float* v, const Divisors& by, unsigned lanes) {
         }
     }
 }
+#elif defined(VITAEMU_AVX512)
+#include "hw/gpu/lane_sixteens.inc"
 #else
 VITAEMU_AVX2 void interpolate_eights(const TilePlane& value, const float* x, const float* y, float* out,
                                      unsigned lanes) {
@@ -596,7 +598,7 @@ void place_eights(std::uint32_t* to, const std::uint32_t* from, unsigned bits) {
     vst1q_u32(to, vbslq_u32(which.low, vld1q_u32(from), vld1q_u32(to)));
     vst1q_u32(to + 4, vbslq_u32(which.high, vld1q_u32(from + 4), vld1q_u32(to + 4)));
 }
-#else
+#elif !defined(VITAEMU_AVX512)
 VITAEMU_AVX2 inline __m256i lanes_of(unsigned bits) {
     const __m256i each = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
     return _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(static_cast<int>(bits)), each), each);
@@ -664,8 +666,10 @@ VITAEMU_AVX2 void inside_lines_eights(const Sides& sides, unsigned first, unsign
 VITAEMU_AVX2 void colour_eights(std::uint32_t* to, std::uint32_t colour, std::uint32_t bits) {
     const __m256i now = _mm256_set1_epi32(static_cast<int>(colour));
     for (unsigned x = 0; x < 32; x += 8) {
-        if (const unsigned here = bits >> x & 255)
-            _mm256_maskstore_epi32(reinterpret_cast<int*>(to + x), lanes_of(here), now);
+        if (const unsigned here = bits >> x & 255) {
+            auto* const at = reinterpret_cast<__m256i*>(to + x);
+            _mm256_storeu_si256(at, _mm256_blendv_epi8(_mm256_loadu_si256(at), now, lanes_of(here)));
+        }
     }
     _mm256_zeroupper();
 }

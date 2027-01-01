@@ -341,6 +341,22 @@ public:
         byte((to & 7) << 3 | 4);
         byte(2 << 6 | (index & 7) << 3 | (base & 7));
     }
+    // ---- the same for registers of 512 bits, of which there are 32 (EVEX). Of the eight for masks 0 stands for none.
+    // clears: what a mask leaves out becomes 0, and does not stay what it was.
+    void widest(Wide i, unsigned to, unsigned first, unsigned second, unsigned mask = 0, bool clears = false) {
+        evex(i, to, first, second >> 1, second, mask, clears);
+        byte(0xC0 | (to & 7) << 3 | (second & 7));
+    }
+    void widest(Wide i, unsigned to, unsigned first, Mem second, unsigned mask = 0, bool clears = false) {
+        evex(i, to, first, second.index == none ? 0 : second.index, second.base, mask, clears);
+        operand(to, second, 64);  // which is all of 64 bytes
+    }
+    // Sixteen words from base + 4 * index, of those that mask has ones for; it is 0 then. Two different registers.
+    void gather_widest(unsigned to, Reg base, unsigned index, unsigned mask) {
+        evex({0x66, 0x0F'3890}, to, index & 16, index, base, mask, false);
+        byte((to & 7) << 3 | 4);
+        byte(2 << 6 | (index & 7) << 3 | (base & 7));
+    }
     void end_wide() {
         byte(0xC5);
         byte(0xF8);
@@ -445,6 +461,15 @@ private:
         }
         byte(i.op & 0xFF);
     }
+    // Bit 3 of index counts, and bit 4 of reg and first as well.
+    void evex(Wide i, unsigned reg, unsigned first, unsigned index, unsigned base, unsigned mask, bool clears) {
+        byte(0x62);
+        byte((reg & 8 ? 0 : 0x80) | (index & 8 ? 0 : 0x40) | (base & 8 ? 0 : 0x20) | (reg & 16 ? 0 : 0x10) |
+             vex_map(i.op));
+        byte((i.w ? 0x80 : 0) | (~first & 15) << 3 | 4 | vex_prefix(i.prefix));
+        byte((clears ? 0x80 : 0) | 2 << 5 | (first & 16 ? 0 : 8) | mask);
+        byte(i.op & 0xFF);
+    }
     void rr(bool wide, std::uint32_t op, Reg reg, Reg rm, bool byte_register = false) {
         rex(wide, reg, 0, rm, byte_register);
         opcode(op);
@@ -459,20 +484,20 @@ private:
             byte(b);
         operand(reg, m);
     }
-    // How a displacement is written: not at all, as a byte or as a word.
-    static unsigned displacement_mode(Mem m) {
+    // How a displacement is written: not at all, as a byte, which counts in units, or as a word.
+    static unsigned displacement_mode(Mem m, std::int32_t unit) {
         if (m.disp == 0 && (m.base & 7) != rbp)
             return 0;
-        return m.disp == static_cast<std::int8_t>(m.disp) ? 1 : 2;
+        return m.disp == unit * static_cast<std::int8_t>(m.disp / unit) ? 1 : 2;
     }
-    void operand(unsigned reg, Mem m) {
+    void operand(unsigned reg, Mem m, std::int32_t unit = 1) {
         const bool indexed = m.index != none || (m.base & 7) == rsp;
-        const unsigned mod = displacement_mode(m);
+        const unsigned mod = displacement_mode(m, unit);
         byte(mod << 6 | (reg & 7) << 3 | (indexed ? 4 : m.base & 7));
         if (indexed)
             byte(static_cast<unsigned>(m.scale) << 6 | (m.index == none ? 4 : m.index & 7) << 3 | (m.base & 7));
         if (mod == 1) {
-            byte(static_cast<std::uint8_t>(m.disp));
+            byte(static_cast<std::uint8_t>(m.disp / unit));
         } else if (mod == 2) {
             word(static_cast<std::uint32_t>(m.disp));
         }

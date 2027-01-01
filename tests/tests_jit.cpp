@@ -263,6 +263,38 @@ TEST(jit_vectors) {
     }
 }
 
+// The instructions for 512 bits, as an assembler writes them: not every processor runs them.
+TEST(jit_widest) {
+    using Wide = Emitter::Wide;
+    constexpr Wide kAdd{0x66, 0x0FFE};              // vpaddd
+    constexpr Wide kShift{0x66, 0x0F72};            // vpsrld with digit 2
+    constexpr Wide kPermute{0x66, 0x0F3A00, true};  // vpermq
+    const auto writes = [](const std::vector<std::uint8_t>& want, auto&& body) {
+        std::vector<std::uint8_t> room(16);
+        Emitter e(room.data(), room.data() + room.size());
+        body(e);
+        room.resize(static_cast<std::size_t>(e.here() - room.data()));
+        return room == want;
+    };
+    CHECK(writes({0x62, 0x41, 0x75, 0x40, 0xFE, 0xF1}, [&](Emitter& e) { e.widest(kAdd, 30, 17, 9); }));
+    CHECK(writes({0x62, 0xB2, 0x5D, 0x4A, 0x64, 0xDD}, [](Emitter& e) { e.widest({0x66, 0x0F3864}, 3, 4, 21, 2); }));
+    CHECK(writes({0x62, 0xD1, 0x4D, 0x40, 0x72, 0xD5}, [&](Emitter& e) { e.widest(kShift, 2, 22, 13); }));
+    CHECK(writes({0x62, 0x23, 0xFD, 0x48, 0x00, 0xFC}, [&](Emitter& e) { e.widest(kPermute, 31, 0, 20); }));
+    // A short displacement counts in 64 bytes, and there is none for what is between.
+    CHECK(writes({0x62, 0xF1, 0x6D, 0x48, 0xFE, 0x4C, 0x33, 0x01},
+                 [&](Emitter& e) { e.widest(kAdd, 1, 2, Mem{rbx, 64, rsi}); }));
+    CHECK(writes({0x62, 0xF1, 0x6D, 0x48, 0xFE, 0x8C, 0x33, 0x41, 0, 0, 0},
+                 [&](Emitter& e) { e.widest(kAdd, 1, 2, Mem{rbx, 65, rsi}); }));
+    CHECK(
+        writes({0x62, 0x51, 0x3D, 0x40, 0xFE, 0x46, 0x7F}, [&](Emitter& e) { e.widest(kAdd, 8, 24, Mem{r14, 8128}); }));
+    CHECK(writes({0x62, 0x51, 0x3D, 0x40, 0xFE, 0x86, 0, 0x20, 0, 0},
+                 [&](Emitter& e) { e.widest(kAdd, 8, 24, Mem{r14, 8192}); }));
+    CHECK(writes({0x62, 0x51, 0x3D, 0x40, 0xFE, 0x46, 0x80},
+                 [&](Emitter& e) { e.widest(kAdd, 8, 24, Mem{r14, -8192}); }));
+    CHECK(writes({0x62, 0xA2, 0x7D, 0x41, 0x90, 0x1C, 0xA0}, [](Emitter& e) { e.gather_widest(19, rax, 28, 1); }));
+    CHECK(writes({0x62, 0xB2, 0x7D, 0x49, 0x90, 0x14, 0x98}, [](Emitter& e) { e.gather_widest(2, rax, 11, 1); }));
+}
+
 // Translated code calls functions of the program, and an exception from one goes through it.
 struct Thrown {};
 std::uint32_t sums(std::uint32_t* p, std::uint32_t a, std::uint32_t b, std::uint32_t c) {

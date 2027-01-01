@@ -10,6 +10,8 @@
 #include "hw/gpu/lanes.h"
 #ifdef __aarch64__
 #include "hw/gpu/eight_neon.h"
+#else
+#include "hw/gpu/eight_x64.h"
 #endif
 
 namespace vitaemu {
@@ -21,151 +23,11 @@ using Words = EightCode::Words;
 using Op = EightOp;
 constexpr Value kNone = EightCode::kNone;
 
-#ifndef __aarch64__
-// How an instruction is written: where its operands and its number go.
-enum class Shape : std::uint8_t { None, Two, TwoNumber, Choice, One, OneNumber, Shift, Out };
-struct Form {
-    Shape shape = Shape::None;
-    std::uint8_t prefix = 0;
-    std::uint32_t op = 0;
-    std::uint8_t digit = 0;  // of a shift
-};
-constexpr Form form_of(Op op) {
-    switch (op) {
-    case Op::Add32: return {Shape::Two, 0x66, 0x0FFE};
-    case Op::And: return {Shape::Two, 0x66, 0x0FDB};
-    case Op::Or: return {Shape::Two, 0x66, 0x0FEB};
-    case Op::Xor: return {Shape::Two, 0x66, 0x0FEF};
-    case Op::Equal32: return {Shape::Two, 0x66, 0x0F76};
-    case Op::Min32: return {Shape::Two, 0x66, 0x0F3839};
-    case Op::Max32: return {Shape::Two, 0x66, 0x0F383D};
-    case Op::Multiply32: return {Shape::Two, 0x66, 0x0F3840};
-    case Op::MultiplyWide: return {Shape::Two, 0x66, 0x0FF4};
-    case Op::Add16: return {Shape::Two, 0x66, 0x0FFD};
-    case Op::Add8: return {Shape::Two, 0x66, 0x0FFC};
-    case Op::Equal16: return {Shape::Two, 0x66, 0x0F75};
-    case Op::MultiplyAdd16: return {Shape::Two, 0x66, 0x0FF5};
-    case Op::MinBytes: return {Shape::Two, 0x66, 0x0FDA};
-    case Op::MaxBytes: return {Shape::Two, 0x66, 0x0FDE};
-    case Op::AddFloats: return {Shape::Two, 0, 0x0F58};
-    case Op::MultiplyFloats: return {Shape::Two, 0, 0x0F59};
-    case Op::Sub32: return {Shape::Two, 0x66, 0x0FFA};
-    case Op::Sub16: return {Shape::Two, 0x66, 0x0FF9};
-    case Op::AndNot: return {Shape::Two, 0x66, 0x0FDF};
-    case Op::Greater32: return {Shape::Two, 0x66, 0x0F66};
-    case Op::RightEach: return {Shape::Two, 0x66, 0x0F3845};
-    case Op::LeftEach: return {Shape::Two, 0x66, 0x0F3847};
-    case Op::RightSignedEach: return {Shape::Two, 0x66, 0x0F3846};
-    case Op::Shuffle8: return {Shape::Two, 0x66, 0x0F3800};
-    case Op::MultiplyAddBytes: return {Shape::Two, 0x66, 0x0F3804};
-    case Op::Pack32: return {Shape::Two, 0x66, 0x0F382B};
-    case Op::Pack32Signed: return {Shape::Two, 0x66, 0x0F6B};
-    case Op::Pack16: return {Shape::Two, 0x66, 0x0F67};
-    case Op::LowBytes: return {Shape::Two, 0x66, 0x0F60};
-    case Op::HighBytes: return {Shape::Two, 0x66, 0x0F68};
-    case Op::LowHalves: return {Shape::Two, 0x66, 0x0F61};
-    case Op::HighHalves: return {Shape::Two, 0x66, 0x0F69};
-    case Op::SubFloats: return {Shape::Two, 0, 0x0F5C};
-    case Op::DivideFloats: return {Shape::Two, 0, 0x0F5E};
-    case Op::MinFloats: return {Shape::Two, 0, 0x0F5D};
-    case Op::MaxFloats: return {Shape::Two, 0, 0x0F5F};
-    case Op::Blend32: return {Shape::TwoNumber, 0x66, 0x0F3A02};
-    case Op::Blend16: return {Shape::TwoNumber, 0x66, 0x0F3A0E};
-    case Op::Insert: return {Shape::TwoNumber, 0x66, 0x0F3A38};
-    case Op::CompareFloats: return {Shape::TwoNumber, 0, 0x0FC2};
-    case Op::ChooseBytes: return {Shape::Choice, 0x66, 0x0F3A4C};
-    case Op::ChooseWords: return {Shape::Choice, 0x66, 0x0F3A4A};
-    case Op::Abs32: return {Shape::One, 0x66, 0x0F381E};
-    case Op::ToFloats: return {Shape::One, 0, 0x0F5B};
-    case Op::ToWhole: return {Shape::One, 0x66, 0x0F5B};
-    case Op::CutToWhole: return {Shape::One, 0xF3, 0x0F5B};
-    case Op::Root: return {Shape::One, 0, 0x0F51};
-    case Op::FromHalves: return {Shape::One, 0x66, 0x0F3813};
-    case Op::Widen16: return {Shape::One, 0x66, 0x0F3833};
-    case Op::Round: return {Shape::OneNumber, 0x66, 0x0F3A08};
-    case Op::Permute64: return {Shape::OneNumber, 0x66, 0x0F3A00};
-    case Op::Right32: return {Shape::Shift, 0x66, 0x0F72, 2};
-    case Op::Left32: return {Shape::Shift, 0x66, 0x0F72, 6};
-    case Op::RightSigned32: return {Shape::Shift, 0x66, 0x0F72, 4};
-    case Op::Right64: return {Shape::Shift, 0x66, 0x0F73, 2};
-    case Op::Left64: return {Shape::Shift, 0x66, 0x0F73, 6};
-    case Op::Right16: return {Shape::Shift, 0x66, 0x0F71, 2};
-    case Op::ToHalves: return {Shape::Out, 0x66, 0x0F3A1D};
-    case Op::Extract: return {Shape::Out, 0x66, 0x0F3A39};
-    default: return {};
-    }
-}
-
-// Writes them as AVX2's instructions, each of which takes one.
-class EightPen {
-public:
-    static constexpr unsigned kRegisters = 16;
-    using Pair = unsigned;  // which register it is
-    static constexpr Pair pair(unsigned reg) { return reg; }
-
-    explicit EightPen(x64::Emitter& to) : e_(to) {}
-
-    void load(unsigned reg, x64::Mem from) { e_.wide({0, 0x0F10}, reg, 0, from); }
-    void save(x64::Mem to, unsigned reg) { e_.wide({0, 0x0F11}, reg, 0, to); }
-    void copy(unsigned to, unsigned from) { e_.wide({0, 0x0F28}, to, 0, static_cast<x64::Xmm>(from)); }
-    void zero(unsigned reg) { e_.wide({0x66, 0x0FEF}, reg, reg, static_cast<x64::Xmm>(reg)); }
-    // An operand that no register is kept for: the next instruction reads it itself.
-    Pair borrow(x64::Mem from, bool /*same_halves*/) {
-        lent_ = from;
-        return kLent;
-    }
-    static bool may_borrow(Op op) {
-        const Shape shape = form_of(op).shape;
-        return shape != Shape::Shift && shape != Shape::Out;
-    }
-
-    void begin(const void* pool) {
-        e_.address(x64::r14, pool);
-        e_.mov(x64::rsi, 0u);
-    }
-    void again(x64::Emitter::Label& top) {
-        e_.alu64(x64::Alu::Add, x64::rsi, 32);
-        e_.alu64(x64::Alu::Cmp, x64::rsi, x64::r15);
-        e_.jump(x64::If::Below, top);
-    }
-    void end() { e_.end_wide(); }
-    void jump_if_any(unsigned mask, bool half, x64::Emitter::Label& to) {
-        e_.wide({0x66, 0x0F3817}, mask, 0, static_cast<x64::Xmm>(mask), half);
-        e_.jump(x64::If::NotEqual, to);
-    }
-    void gather(unsigned to, const void* table, unsigned index, unsigned mask) {
-        e_.address(x64::rax, table);
-        e_.wide({0x66, 0x0F76}, mask, mask, static_cast<x64::Xmm>(mask));
-        e_.gather(static_cast<x64::Xmm>(to), x64::rax, static_cast<x64::Xmm>(index), static_cast<x64::Xmm>(mask));
-    }
-
-    // to = a op b, or op b if it has one operand; c is what chooses.
-    void work(Op op, unsigned to, Pair a, Pair b, Pair c, std::uint32_t number, bool /*full*/, bool /*plain*/) {
-        const Form form = form_of(op);
-        const x64::Emitter::Wide what{form.prefix, form.op, op == Op::Permute64};
-        switch (form.shape) {
-        case Shape::Shift: e_.wide(what, form.digit, to, static_cast<x64::Xmm>(b)); break;
-        case Shape::Out: e_.wide(what, b, 0, static_cast<x64::Xmm>(to)); break;
-        default: b == kLent ? e_.wide(what, to, a, lent_) : e_.wide(what, to, a, static_cast<x64::Xmm>(b));
-        }
-        if (form.shape == Shape::Choice) {
-            e_.byte(c << 4);
-        } else if (form.shape != Shape::Two && form.shape != Shape::One) {
-            e_.byte(number & 0xFF);
-        }
-    }
-
-private:
-    static constexpr Pair kLent = kRegisters;
-    x64::Emitter& e_;
-    x64::Mem lent_{x64::none};
-};
-#endif
-
 constexpr bool has_two(Op op) { return op >= Op::Add32 && op <= Op::Columns; }
 constexpr bool has_three(Op op) { return op >= Op::ChooseBytes && op <= Op::Columns; }
 constexpr bool chooses(Op op) { return op == Op::ChooseBytes || op == Op::ChooseWords; }
 constexpr bool in_any_order(Op op) { return op >= Op::Add32 && op <= Op::MultiplyFloats; }
+constexpr bool compares(Op op) { return op == Op::Equal32 || op == Op::Greater32 || op == Op::CompareFloats; }
 constexpr bool is_leaf(Op op) { return op == Op::Constant || op == Op::Load; }
 
 Words all_of(std::uint32_t word) {
@@ -175,6 +37,17 @@ Words all_of(std::uint32_t word) {
 }
 bool is_all(const Words& words, std::uint32_t word) {
     return std::ranges::all_of(words.w, [&](std::uint32_t w) { return w == word; });
+}
+// Of EightOp::Logic what each of its three values has, and what comes of two such
+constexpr std::uint32_t kFirst = 0xF0, kSecond = 0xCC, kThird = 0xAA;
+constexpr bool is_logic(Op op) { return (op >= Op::And && op <= Op::Xor) || op == Op::AndNot; }
+constexpr std::uint32_t logic(Op op, std::uint32_t a, std::uint32_t b) {
+    switch (op) {
+    case Op::And: return a & b;
+    case Op::Or: return a | b;
+    case Op::Xor: return a ^ b;
+    default: return ~a & b & 0xFF;
+    }
 }
 // Which 16-bit halves of eight lanes come together at the start (usse_kernels.inc)
 constexpr Words kLowHalves{{0x05040100, 0x0D0C0908, ~0u, ~0u, 0x05040100, 0x0D0C0908, ~0u, ~0u}};
@@ -197,6 +70,16 @@ VITAEMU_AVX2 Words EightCode::work_out(EightOp op, const Words& first, const Wor
     const auto parts = [&](__m256 v) VITAEMU_AVX2 { whole(_mm256_castps_si256(v)); };
     switch (op) {
     case Op::Add32: whole(_mm256_add_epi32(a, b)); break;
+    case Op::Logic:
+        for (unsigned n = 0; n < 8; n++) {
+            for (std::uint32_t k = 0; k < 8; k++) {
+                out.w[n] |= number >> k & 1
+                                ? (k & 4 ? first.w[n] : ~first.w[n]) & (k & 2 ? second.w[n] : ~second.w[n]) &
+                                      (k & 1 ? third.w[n] : ~third.w[n])
+                                : 0;
+            }
+        }
+        break;
     case Op::And: whole(_mm256_and_si256(a, b)); break;
     case Op::Or: whole(_mm256_or_si256(a, b)); break;
     case Op::Xor: whole(_mm256_xor_si256(a, b)); break;
@@ -549,6 +432,7 @@ private:
         x64::Emitter::Label start;
         const std::uint8_t* back = nullptr;
         State before{}, after{};
+        EightPen::Held held{};
         std::uint16_t region = 0;
         unsigned to = 0;
         Value result = 0;
@@ -563,6 +447,7 @@ private:
                 work(v);
         }
     }
+    void join_logic();
     void find_uses();
     // later: not counting the instruction that is being written.
     std::uint32_t next_use(Value v, bool later = false) {
@@ -597,7 +482,7 @@ private:
         where_[v] = static_cast<std::uint8_t>(reg);
     }
     void copy_in(unsigned reg, Value v);
-    void let_registers_go(const Node& n);
+    std::uint32_t let_registers_go(const Node& n);  // a bit for each
     void let_slots_go(const Node& n);
     bool is_mask(Value v, unsigned deep) const;
     void write_node(Value id);
@@ -623,7 +508,45 @@ private:
     std::size_t at_ = 0;
 };
 
+// Two instructions become one where the first is for the second alone. What comes of comparing stays out of it: a pen
+// has that as masks.
+void EightWriter::join_logic() {
+    std::vector<std::uint32_t> uses(nodes_.size());
+    for (const auto& [at, value] : code_.now_)
+        uses[value]++;
+    for (std::size_t v = nodes_.size(); v-- > 0;) {
+        if (uses[v])
+            each_operand(nodes_[v], [&](Value o) { uses[o]++; });
+    }
+    const auto joins = [&](const Node& n) {
+        return is_logic(n.op) && !compares(nodes_[n.a].op) && !compares(nodes_[n.b].op);
+    };
+    for (std::size_t v = nodes_.size(); v-- > 0;) {
+        Node& n = code_.nodes_[v];
+        if (!uses[v] || !joins(n))
+            continue;
+        const auto for_it_alone = [&](Value o) {
+            return uses[o] == 1 && nodes_[o].region == n.region && joins(nodes_[o]);
+        };
+        const bool second = for_it_alone(n.b);
+        if (!second && !for_it_alone(n.a))
+            continue;
+        const Value inner = second ? n.b : n.a;
+        const Value other = second ? n.a : n.b;
+        const Node& i = nodes_[inner];
+        const std::uint32_t made = logic(i.op, kFirst, kSecond);
+        n.number = second ? logic(n.op, kThird, made) : logic(n.op, made, kThird);
+        n.op = Op::Logic;
+        n.a = i.a;
+        n.b = i.b;
+        n.c = other;
+        uses[inner] = 0;
+    }
+}
+
 void EightWriter::find_uses() {
+    if constexpr (EightPen::kJoinsLogic)
+        join_logic();
     std::vector<bool> used(nodes_.size());
     for (const std::uint32_t at : code_.order_) {
         if (const auto it = code_.now_.find(at); it != code_.now_.end()) {
@@ -688,7 +611,7 @@ x64::Mem EightWriter::home(Value v) const {
                    : x64::Mem{x64::rbx, static_cast<std::int32_t>(n.number)};
     }
     if (const auto it = std::ranges::find(state_.slot, v); it != state_.slot.end())
-        return {x64::rbx, static_cast<std::int32_t>(code_.spare_ + 32 * (it - state_.slot.begin()))};
+        return {x64::rbx, static_cast<std::int32_t>(code_.spare_ + 4 * EightCode::kLanes * (it - state_.slot.begin()))};
     return {x64::none};
 }
 
@@ -741,13 +664,16 @@ unsigned EightWriter::need(Value v, std::uint32_t busy) {
     return reg;
 }
 
-void EightWriter::let_registers_go(const Node& n) {
+std::uint32_t EightWriter::let_registers_go(const Node& n) {
+    std::uint32_t gone = 0;
     each_operand(n, [&](Value v) {
         if (where_[v] != kNowhere && next_use(v) == kNever) {
+            gone |= 1u << where_[v];
             state_.reg[where_[v]] = kNone;
             where_[v] = kNowhere;
         }
     });
+    return gone;
 }
 void EightWriter::let_slots_go(const Node& n) {
     each_operand(n, [&](Value v) {
@@ -771,6 +697,7 @@ bool EightWriter::is_mask(Value v, unsigned deep) const {
     case Op::Or:
     case Op::Xor:
     case Op::AndNot: return deep && is_mask(n.a, deep - 1) && is_mask(n.b, deep - 1);
+    case Op::Logic: return deep && is_mask(n.a, deep - 1) && is_mask(n.b, deep - 1) && is_mask(n.c, deep - 1);
     default: return false;
     }
 }
@@ -780,13 +707,10 @@ void EightWriter::write_node(Value id) {
     if (n.op == Op::Gather) {
         const unsigned index = need(n.a, 0);
         const unsigned to = room(1u << index);
-#ifdef __aarch64__
-        pen_.gather(to, code_.tables_[n.number], index);
-#else
-        pen_.gather(to, code_.tables_[n.number], index, room(1u << index | 1u << to));
-#endif
+        const unsigned mask = EightPen::kGathersByMask ? room(1u << index | 1u << to) : EightPen::kRegisters;
+        pen_.gather(to, code_.tables_[n.number], index, mask);
         at_++;
-        let_registers_go(n);
+        pen_.let_go(let_registers_go(n));
         let_slots_go(n);
         take(to, id);
         return;
@@ -820,8 +744,15 @@ void EightWriter::write_node(Value id) {
                     : pen_.borrow(home(second),
                                   known && std::equal(known->w.begin(), known->w.begin() + 4, known->w.begin() + 4));
     at_++;
-    let_registers_go(n);
-    const unsigned to = room(0);
+    const std::uint32_t gone = let_registers_go(n);
+    unsigned to = room(0);
+    pen_.let_go(gone);
+    if (n.op == Op::Logic) {  // the pen has its result where one of the values is
+        for (const unsigned reg : {a, c}) {
+            if (state_.reg[reg] == kNone)
+                to = reg;
+        }
+    }
     const bool plain = known && std::ranges::all_of(known->w, [](std::uint32_t w) {
                            return !((w & 0x7070'7070) & ~((w >> 7 & 0x0101'0101) * 0x70));
                        });
@@ -840,19 +771,24 @@ void EightWriter::write_rarely(Value id) {
         pen_.copy(to, usual);
     }
     Slow& slow = slows_.emplace_back();
-    pen_.jump_if_any(mask, n.half, slow.start);
+    std::uint32_t live = 1u << to;
+    for (unsigned r = 0; r < kRegisters; r++)
+        live |= state_.reg[r] != kNone && next_use(state_.reg[r], true) != kNever ? 1u << r : 0;
+    pen_.jump_if_any(mask, n.half, slow.start, live);
     slow.back = e_.here();
+    slow.held = pen_.held();
     slow.before = state_;
     slow.region = static_cast<std::uint16_t>(n.number);
     slow.to = to;
     slow.result = n.c;
     at_++;
-    let_registers_go(n);
+    std::uint32_t gone = let_registers_go(n);
     let_slots_go(n);
     for (const Value v : slow_lists_[n.number]) {
-        let_registers_go(nodes_[v]);
+        gone |= let_registers_go(nodes_[v]);
         let_slots_go(nodes_[v]);
     }
+    pen_.let_go(gone & ~(1u << to));
     take(to, id);
     slow.after = state_;
     slow.after.reg[to] = kNone;
@@ -862,6 +798,7 @@ void EightWriter::write_slow(Slow& slow) {
     e_.bind(slow.start);
     std::ranges::fill(where_, kNowhere);
     state_ = slow.before;
+    pen_.take_up(slow.held);
     for (unsigned r = 0; r < kRegisters; r++) {
         if (state_.reg[r] != kNone)
             where_[state_.reg[r]] = static_cast<std::uint8_t>(r);
@@ -873,6 +810,7 @@ void EightWriter::write_slow(Slow& slow) {
         write_node(v);
     if (const unsigned from = need(slow.result, 0); from != slow.to)
         pen_.copy(slow.to, from);
+    pen_.settle(slow.to);
     for (unsigned r = 0; r < kRegisters; r++) {
         if (r != slow.to && slow.after.reg[r] != kNone && state_.reg[r] != slow.after.reg[r])
             copy_in(r, slow.after.reg[r]);
@@ -893,13 +831,13 @@ void EightWriter::write_store(const Store& store) {
     }
     pen_.save(x64::Mem{x64::rbx, static_cast<std::int32_t>(store.at), x64::rsi}, from);
     const Node only{Op::Add32, false, 0, store.value};
-    let_registers_go(only);
+    pen_.let_go(let_registers_go(only));
     let_slots_go(only);
 }
 
 const std::uint8_t* EightWriter::write(const std::uint8_t* leave) {
     find_uses();
-    e_.align(32);
+    e_.align(4 * EightCode::kLanes);
     const std::uint8_t* const pool = e_.here();
     pool_.assign(code_.constants_.size(), 0);
     for (std::size_t v = 0; v < nodes_.size(); v++) {
@@ -912,8 +850,8 @@ const std::uint8_t* EightWriter::write(const std::uint8_t* leave) {
             if (!wanted)
                 continue;
             pool_[nodes_[v].number] = static_cast<std::uint32_t>(e_.here() - pool);
-            for (const std::uint32_t w : code_.constants_[nodes_[v].number].w)
-                e_.word(w);
+            for (unsigned n = 0; n < EightCode::kLanes; n++)
+                e_.word(code_.constants_[nodes_[v].number].w[n % 8]);
         }
     }
     gone_.assign(nodes_.size(), false);

@@ -196,6 +196,23 @@ tools\fast-build.ps1 --console D:\vita\console1 --image D:\vita\emmc.img
 
 The result is `build-fast\Release\vitaemu.exe`. Run the script again after a change of the source.
 
+### For processors with AVX-512
+
+The usual build is for any 64-bit PC, and has nothing of AVX-512. For processors that have it (F, CD, BW, DQ and VL: AMD from
+Zen 4, Intel's Xeons and some of its Core processors) there is a build of its own, in a directory of its own:
+
+```powershell
+cmake -S . -B build-avx512 -G "Visual Studio 17 2022" -A x64 -DVITAEMU_AVX512=ON
+cmake --build build-avx512 --config Release
+```
+
+Its GPU works on sixteen pixels at a time where the usual one works on eight, and everything else is compiled for these
+processors too. It computes exactly the same. On any other processor its programs say so and end. `tools\fast-build.ps1 -Avx512`
+makes the faster `vitaemu` of it, in `build-avx512-fast`. Elsewhere than on Windows it is the same option.
+
+How much it gives depends on the processor: a Zen 4 does each of these instructions in two halves, so that there its shaders are
+hardly faster (1 to 3 %), and a console that waits for its ARM cores gains less than that.
+
 ### On a Mac
 
 ```sh

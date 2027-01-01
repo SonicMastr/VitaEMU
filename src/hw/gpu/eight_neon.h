@@ -7,13 +7,15 @@
 
 #include "cpu/jit/x64_emitter.h"
 #include "hw/gpu/eight_code.h"
+#include "hw/gpu/eight_pen.h"
 
 namespace vitaemu {
 
-class EightPen {
+class EightPen : public EightPenAtOnce {
 public:
     using Op = EightOp;
-    static constexpr unsigned kRegisters = 14;  // of eight lanes: v0 to v27
+    static constexpr unsigned kRegisters = 14;     // of eight lanes: v0 to v27
+    static constexpr bool kGathersByMask = false;  // that is in a register of its own
     // Where eight lanes are. A constant whose halves are the same takes one register for both.
     struct Pair {
         unsigned low, high;
@@ -50,7 +52,7 @@ public:
         e_.jump_with(0x54000003, top);  // b.lo
     }
     void end() {}
-    void jump_if_any(unsigned mask, bool half, x64::Emitter::Label& to) {
+    void jump_if_any(unsigned mask, bool half, x64::Emitter::Label& to, std::uint32_t /*live*/) {
         const Pair m = pair(mask);
         if (!half)
             three(0x4EA01C00, kOwn, m.low, m.high);
@@ -59,7 +61,7 @@ public:
         e_.jump_with(0xB500000C, to);                                       // cbnz x12
     }
 
-    void gather(unsigned to, const void* table, unsigned index) {
+    void gather(unsigned to, const void* table, unsigned index, unsigned /*mask*/) {
         e_.address(x64::rax, table);
         const Pair from = pair(index);
         const Pair out = pair(to);

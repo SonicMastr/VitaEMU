@@ -123,7 +123,7 @@ TEST(gpu_eight_code_each) {
     const FlushDenormals flush;
     const CodeMemory memory(1 << 20);
     struct Machine {
-        alignas(32) Words in[3][2], out[2][2], spare[8];
+        alignas(32) Words in[3][2], out[2][2], spare[EightCode::kLanes];
     };
     const auto number = [&](bool small) -> std::uint32_t {
         const std::uint32_t any = shaders.below(1 << 16) << 16 | shaders.below(1 << 16);
@@ -158,6 +158,10 @@ TEST(gpu_eight_code_each) {
 #ifndef __aarch64__
             if (op == Op::Columns || op == Op::TurnLow || op == Op::ChooseBits ||
                 (op >= Op::MoveEach && op <= Op::AboveUnsigned32))
+                continue;
+#endif
+#ifndef VITAEMU_AVX512
+            if (op == Op::Logic)
                 continue;
 #endif
             const bool each = op >= Op::RightEach && op <= Op::RightSignedEach;
@@ -287,11 +291,13 @@ TEST(gpu_usse_translated) {
     CHECK(both.code == before + 1);
     // More than can be kept until the end: it goes in several pieces.
     for (unsigned w = 0; w < kAll; w++) {
-        for (const unsigned to : {kUsed + w, kUsed + kAll + w}) {
-            UsseInstruction turned = copy_of(Bank::Primary, to, kBanks[w / kUsed], w % kUsed);
-            turned.operation = Operation::Xor;
-            turned.source[1].value = to;
-            program.instructions.push_back(turned);
+        for (const Bank to : kBanks) {
+            for (const unsigned reg : {kUsed + w, kUsed + kAll + w, kUsed + 2 * kAll + w}) {
+                UsseInstruction turned = copy_of(to, reg, kBanks[w / kUsed], w % kUsed);
+                turned.operation = Operation::Xor;
+                turned.source[1].value = reg;
+                program.instructions.push_back(turned);
+            }
         }
     }
     for (unsigned w = 0; w < kAll; w++)

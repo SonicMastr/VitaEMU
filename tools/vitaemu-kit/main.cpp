@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "common/numbers.h"
+#include "common/processor.h"
 #include "host/kit/kit_run.h"
 #include "host/kit/kit_text.h"
 #include "host/net/net_socket.h"
@@ -212,6 +213,7 @@ int program(int argc, char** argv) {
 }  // namespace vitaemu
 
 int main(int argc, char** argv) {
+    vitaemu::check_processor();
     try {
         return vitaemu::program(argc, argv);
     } catch (const std::exception& e) {

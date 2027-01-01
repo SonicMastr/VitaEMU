@@ -1,9 +1,9 @@
 // Work on eight lanes of 32 bits at a time that is noted down first, then written as machine code
-// (AVX2, or NEON: eight_neon.h). What is noted is a list of values, each made of others by one instruction. On the way
-// in the same value is made only once, what follows from constants alone is worked out, and of what is left in a
-// register or in memory only the last one counts.
+// (AVX2 or AVX-512: eight_x64.h, or NEON: eight_neon.h). What is noted is a list of values, each made of others by one
+// instruction. On the way in the same value is made only once, what follows from constants alone is worked out, and of
+// what is left in a register or in memory only the last one counts.
 //
-// The code goes over all lanes, 32 bytes at a time: memory is counted in bytes from what rbx points to.
+// The code goes over all lanes, EightCode::kLanes at a time: memory is counted in bytes from what rbx points to.
 #pragma once
 
 #include <array>
@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/simd.h"
 #include "cpu/jit/x64_emitter.h"
 
 namespace vitaemu {
@@ -74,6 +75,9 @@ enum class EightOp : std::uint8_t {
     ChooseWords,
     // For ARM64 only: the second one's bits where the third has ones, else the first one's
     ChooseBits,
+    // For AVX-512 only, and put there by whoever writes the code: two of And, Or, Xor and AndNot in one. The number has
+    // what comes of a bit of each value: its bit 4 for one of the first value alone, 2 of the second and 1 of the third
+    Logic,
     // For ARM64 only, of two values and TurnLow of the second one: a product as the chip has it (chip_eights.inc) with
     // 16 more, over 2 to the number, which is 1 or 5
     Columns,
@@ -104,6 +108,7 @@ class EightCode {
 public:
     using Value = std::uint16_t;
     static constexpr Value kNone = 0xFFFF;
+    static constexpr unsigned kLanes = kLanesAtOnce;  // that its code goes over: an eight, or two treated alike
     struct Words {
         alignas(32) std::array<std::uint32_t, 8> w{};
         bool operator==(const Words&) const = default;
@@ -116,7 +121,8 @@ public:
 
     Value constant(const Words& words);
     Value same(std::uint32_t word);
-    // What is in memory before the code runs; each: 32 bytes further on for the next eight lanes.
+    // What is in memory before the code runs; each: 32 bytes further on for the next eight lanes, otherwise as many
+    // lanes as kLanes have the same there.
     Value load(std::uint32_t at, bool each);
     Value gather(const void* table, Value index);
     Value make(EightOp op, Value a, Value b = kNone, Value c = kNone, std::uint32_t number = 0);

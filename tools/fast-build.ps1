@@ -16,17 +16,21 @@ How much of the start is recorded, in seconds of the machine's own clock.
 
 .PARAMETER Build
 The directory to build in.
+
+.PARAMETER Avx512
+Builds for processors with AVX-512, which others cannot run, in build-avx512-fast.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [int] $Seconds = 16,
     [string] $Build,  # build-fast, beside this folder
+    [switch] $Avx512,
     [Parameter(ValueFromRemainingArguments)] [string[]] $Run
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false  # exit statuses are looked at here
 # Not as the parameter's default value: Windows PowerShell with -File does not know $PSScriptRoot there.
-if (-not $Build) { $Build = Join-Path (Split-Path $PSScriptRoot) 'build-fast' }
+if (-not $Build) { $Build = Join-Path (Split-Path $PSScriptRoot) $(if ($Avx512) { 'build-avx512-fast' } else { 'build-fast' }) }
 
 if ($Run -notcontains '--console') { throw 'Name a console, as for "vitaemu run": --console <dir> --image <file>' }
 foreach ($option in '--keep-writes', '--resume', '--seconds', '--usb') {
@@ -42,7 +46,8 @@ if (-not $cmake) { throw 'cmake was not found: it comes with the C++ tools of Vi
 
 function Invoke-Build {
     param([Parameter(Mandatory)] [ValidateSet('record', 'use')] [string] $Step)
-    & $cmake -S (Split-Path $PSScriptRoot) -B $Build -G 'Visual Studio 17 2022' -A x64 "-DVITAEMU_PROFILE=$Step"
+    & $cmake -S (Split-Path $PSScriptRoot) -B $Build -G 'Visual Studio 17 2022' -A x64 "-DVITAEMU_PROFILE=$Step" `
+        "-DVITAEMU_AVX512=$([int] $Avx512.IsPresent)"
     if ($LASTEXITCODE) { throw 'the configuration failed' }
     & $cmake --build $Build --config Release --parallel --target vitaemu
     if ($LASTEXITCODE) { throw 'the build failed' }

@@ -84,3 +84,12 @@ inline simde__m256 vitaemu_compared(simde__m256 v) {
 #define _mm256_zeroupper() ((void)0)  // for a state that only x86-64 has
 #endif
 #endif
+
+namespace vitaemu {
+// How many numbers of 32 bits the code that is written for shaders works on at a time (eight_code.h)
+#ifdef VITAEMU_AVX512
+inline constexpr unsigned kLanesAtOnce = 16;
+#else
+inline constexpr unsigned kLanesAtOnce = 8;
+#endif
+}  // namespace vitaemu

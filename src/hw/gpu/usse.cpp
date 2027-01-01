@@ -17,6 +17,7 @@
 namespace vitaemu {
 
 namespace {
+constexpr unsigned at_once(unsigned lanes) { return (lanes + kLanesAtOnce - 1) / kLanesAtOnce * kLanesAtOnce; }
 using Operation = UsseInstruction::Operation;
 using Bank = UsseOperand::Bank;
 
@@ -1418,7 +1419,7 @@ void UsseMachine::run_apart(const UsseProgram& program, const std::vector<const 
 }
 
 void UsseMachine::run_code(const UsseTranslation& translation, const std::uint8_t* code) {
-    translation.memory->enter(this, 4 * ((lanes_ + 7) & ~7u), code);
+    translation.memory->enter(this, 4 * at_once(lanes_), code);
 }
 
 // The same as run_apart, piece by piece. No lane comes in, and none leaves, in the middle of one.
@@ -1426,7 +1427,7 @@ void UsseMachine::run_pieces(const UsseProgram& program, const UsseTranslation& 
                              const std::vector<const Texture*>& textures) {
     alignas(32) Register at{};  // where each lane is, unless all are at `now`
     const auto size = static_cast<std::uint32_t>(program.instructions.size());
-    const unsigned wide = (lanes_ + 7) & ~7u;
+    const unsigned wide = at_once(lanes_);
     constexpr unsigned kLongest = 1 << 20;
     bool together = true;
     std::uint32_t now = 0;
@@ -1516,7 +1517,7 @@ void UsseMachine::run(const UsseProgram& program, Uniforms& secondary, const std
     if (!local_.empty())
         local_.clear();
     writes_.clear();
-    const unsigned wide = (lanes + 7) & ~7u;  // what is looked at of a register
+    const unsigned wide = at_once(lanes);  // what is looked at of a register
     if (std::exchange(marked_, false)) {
         killed_.fill(0);
         deep_.fill(0);

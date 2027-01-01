@@ -20,6 +20,7 @@
 #include "common/held_file.h"
 #include "common/io.h"
 #include "common/numbers.h"
+#include "common/processor.h"
 #include "console/backup.h"
 #include "console/console.h"
 #include "console/registry.h"
@@ -619,6 +620,7 @@ int program(int argc, char** argv) {
 }  // namespace vitaemu
 
 int main(int argc, char** argv) {
+    vitaemu::check_processor();
     try {
         return vitaemu::program(argc, argv);
     } catch (const vitaemu::UsageError& e) {

@@ -7,6 +7,18 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(FetchContent)
 
+# A build of its own for processors with AVX-512 (x86-64-v4), other people's code included. Its programs end with a
+# message on any other; a normal build has nothing of it.
+option(VITAEMU_AVX512 "Build programs that need a processor with AVX-512" OFF)
+if(VITAEMU_AVX512)
+    add_compile_definitions(VITAEMU_AVX512)
+    if(MSVC)
+        add_compile_options(/arch:AVX512)
+    else()
+        add_compile_options(-march=x86-64-v4 -ffp-contract=off)
+    endif()
+endif()
+
 # The bundled miniz still declares a pre-3.5 policy version.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0 AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -107,6 +119,7 @@ add_library(vitaemu_common STATIC
     src/common/held_file.cpp
     src/common/io.cpp
     src/common/numbers.cpp
+    src/common/processor.cpp
     src/common/lane.cpp
     src/common/png.cpp
     src/common/workers.cpp)
