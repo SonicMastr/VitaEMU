@@ -943,10 +943,10 @@ TEST(outside_connect) {
     CHECK(stream->send(Bytes{1}) == 0 && stream->receive(in, 10) == 0 && !stream->ended());
     CHECK(eventually([&] { return stream->state() != State::Connecting; }));
     CHECK(stream->state() == State::Refused);
-    // What cannot be started is lost.
+    // What cannot be started is lost; Linux calls port 0 refused.
     stream = net::open_stream(kHere, 0);
     CHECK(stream && eventually([&] { return stream->state() != State::Connecting; }));
-    CHECK(stream->state() == State::Lost);
+    CHECK(stream->state() == State::Lost || stream->state() == State::Refused);
     // An end asked for before it is open is said once it is.
     const Local listener = Local::listener();
     stream = net::open_stream(kHere, listener.port);

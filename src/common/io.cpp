@@ -5,11 +5,13 @@
 namespace vitaemu {
 
 Bytes read_file(const std::filesystem::path& path) {
+    if (std::filesystem::is_directory(path))  // Linux opens one and gives it a size
+        throw std::runtime_error("cannot read " + path.string());
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in)
         throw std::runtime_error("cannot open " + path.string());
     const std::streamoff size = in.tellg();
-    if (size < 0)  // a directory, or a stream that cannot seek
+    if (size < 0)  // a stream that cannot seek
         throw std::runtime_error("cannot read " + path.string());
     in.seekg(0);
     Bytes data(static_cast<std::size_t>(size));
