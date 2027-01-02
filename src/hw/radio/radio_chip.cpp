@@ -18,6 +18,7 @@
 #include "hw/radio/rom_patches.h"
 #include "hw/radio/sdio_functions.h"
 #include "hw/radio/slow_clock.h"
+#include "hw/radio/wifi_radio.h"
 #include "hw/register_list.h"
 
 namespace vitaemu {
@@ -75,7 +76,7 @@ struct RadioChip::Chip {
     std::shared_ptr<RomPatches> patches;
     std::shared_ptr<RadioClocks> clocks = std::make_shared<RadioClocks>(wires);
     std::shared_ptr<SlowClock> slow_clock = std::make_shared<SlowClock>(wires, [this] { clocks->raise(kAwake); });
-    WifiRadio wifi{diag};
+    WifiRadio wifi{wires};
     AnalogPart analog{diag};
     BluetoothRadio bluetooth{diag};
     std::shared_ptr<RadioSerial> serial = std::make_shared<RadioSerial>(RadioSerial::Units{wifi, analog, bluetooth});

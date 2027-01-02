@@ -18,6 +18,7 @@
 #include "hw/radio/radio_units.h"
 #include "hw/radio/rom_patches.h"
 #include "hw/radio/slow_clock.h"
+#include "hw/radio/wifi_radio.h"
 #include "test_util.h"
 
 namespace vitaemu {
@@ -295,8 +296,9 @@ TEST(radio_pins) {
 }
 
 TEST(radio_units_say_when_they_are_ready) {
-    Diagnostics diag;
-    WifiRadio wifi(diag);
+    Around around;
+    Diagnostics& diag = around.diag;
+    WifiRadio wifi(around.wires);
     AnalogPart analog(diag);
     BluetoothRadio bluetooth(diag);
     wifi.write(0xC7, 0x03);
@@ -313,6 +315,112 @@ TEST(radio_units_say_when_they_are_ready) {
     CHECK(!diag.stopped());
     bluetooth.load(0x8000, 0x1384);
     CHECK(diag.stopped());
+}
+
+// A radio with a program of ours in its 8051
+struct Radio {
+    Around around;
+    WifiRadio wifi{around.wires};
+
+    explicit Radio(const Bytes& program, unsigned wrong = 0) {
+        const auto size = static_cast<std::uint16_t>(program.size());
+        unsigned sum = size % 256 + size / 256 + wrong;
+        wifi.load(0x8000, size);
+        for (std::uint16_t at = 0; at < size; at += 2) {
+            wifi.load(0x8000 + at, rd16(program, at));
+            sum += program[at] + program[at + 1];
+        }
+        wifi.load(0x8000, static_cast<std::uint16_t>(sum));
+    }
+    void wait(Picoseconds time) {
+        around.scheduler.advance(time);
+        CHECK(!around.diag.stopped());
+    }
+};
+
+TEST(radio_wifi_takes_a_program) {
+    // Counts in register 1A0, 100 times, and then sleeps
+    const Bytes program = {0x90, 0xF1, 0xA0,         // MOV DPTR, #F1A0
+                           0x7F, 0x64,               // MOV R7, #100
+                           0xE0, 0x04, 0xF0,         // MOVX A, @DPTR; INC A; MOVX @DPTR, A
+                           0xDF, 0xFB,               // DJNZ R7, the MOVX
+                           0x75, 0x87, 0x01, 0x00};  // MOV PCON, #1; NOP
+    Radio radio(program);
+    CHECK(radio.wifi.read(0x1A0) == 0 && !(radio.wifi.read(0x19) & 2));
+    radio.wait(40 * kUs);
+    CHECK(radio.wifi.read(0x1A0) == 57);  // 7 cycles for each, of 100 ns
+    radio.wait(40 * kUs);
+    CHECK(radio.wifi.read(0x1A0) == 100);
+    radio.wait(1 * kMs);
+    CHECK(radio.around.scheduler.events() == 0);  // it sleeps
+    radio.wifi.write(0x1A0, 7);
+    CHECK(radio.wifi.read(0x1A0) == 7);
+
+    CHECK(Radio(program, 1).wifi.read(0x19) & 2);
+    radio.wifi.reset();
+    radio.wait(1 * kMs);
+    CHECK(radio.wifi.read(0x1A0) == 0);
+}
+
+TEST(radio_wifi_searches) {
+    // Register 53 up or down by 1 after each look at its comparator, 32 times; then B from the ports, and the state
+    const Bytes program = {0x7F, 0x20,              // 00  MOV R7, #32
+                           0x90, 0xF0, 0xB7, 0xE0,  // 02  MOV DPTR, #F0B7; MOVX A, @DPTR
+                           0x90, 0xF0, 0x53,        // 06  MOV DPTR, #F053
+                           0x30, 0xE1, 0x05,        // 09  JNB ACC.1, 11
+                           0xE0, 0x04,              // 0C  MOVX A, @DPTR; INC A
+                           0xF0,                    // 0E  MOVX @DPTR, A
+                           0x80, 0x03,              // 0F  SJMP 14
+                           0xE0, 0x14, 0xF0,        // 11  MOVX A, @DPTR; DEC A; MOVX @DPTR, A
+                           0xDF, 0xEC,              // 14  DJNZ R7, 02
+                           0x75, 0xEE, 0x11,        // 16  MOV EE, #17      the offset is too high now
+                           0x75, 0xB0, 0x02,        // 19  MOV P3, #2       the detector shall convert
+                           0x90, 0xF1, 0x00,        // 1C  MOV DPTR, #F100
+                           0xE5, 0x90, 0xF0, 0xA3,  // 1F  MOV A, P1; MOVX @DPTR, A; INC DPTR
+                           0xE5, 0xB0, 0xF0, 0xA3,  // 23  MOV A, P3; the same
+                           0xE5, 0xF3, 0xF0, 0xA3,  // 27  MOV A, F3; the same
+                           0x75, 0xE9, 0xA5,        // 2B  MOV E9, #A5
+                           0xE5, 0xEB, 0xF0, 0xA3,  // 2E  MOV A, EB; the same
+                           0xE5, 0xEC, 0xF0,        // 32  MOV A, EC; MOVX @DPTR, A
+                           0x75, 0xF1, 0x10,        // 35  MOV F1, #10
+                           0x80, 0xFE};             // 38  SJMP itself
+    Radio radio(program);
+    radio.wifi.write(0x53, 0x1F);
+    radio.wifi.write(0x72, 5);  // three away from the peak
+    radio.wait(200 * kUs);
+    CHECK(radio.wifi.read(0x53) == 5 && radio.wifi.read(0xC4) == 2);
+    CHECK(radio.wifi.read(0x100) == 0x26 && radio.wifi.read(0x101) == 0x02 && radio.wifi.read(0x102) == 0x68);
+    CHECK(radio.wifi.read(0x103) == 0x05 && radio.wifi.read(0x104) == 0x0A);
+}
+
+TEST(radio_wifi_has_something_to_do) {
+    // Sleeps; each interrupt adds 1 to register 1A0, and brings port 0 with the cause behind it
+    const Bytes program = {0x02, 0x00, 0x20,                    // 00  LJMP 20
+                           0x90, 0xF1, 0xA0, 0xE0, 0x04, 0xF0,  // 03  MOV DPTR, #F1A0; MOVX A, @DPTR; INC A; back
+                           0xA3, 0xE5, 0x80, 0xF0,              // 09  INC DPTR; MOV A, P0; MOVX @DPTR, A
+                           0x75, 0x80, 0x00, 0x32,              // 0D  MOV P0, #0; RETI
+                           0,    0,    0,    0,    0,    0,    0,    0,    0,
+                           0,    0,    0,    0,    0,    0,    0x75, 0xA8, 0x81,  // 20  MOV IE, #81
+                           0x75, 0xF1, 0x17,                                      // 23  MOV F1, #17
+                           0x75, 0x87, 0x01,                                      // 26  MOV PCON, #1
+                           0x80, 0xFB, 0x00};                                     // 29  SJMP 26
+    Radio radio(program);
+    WifiRadio& wifi = radio.wifi;
+    wifi.write(0x02, 7);
+    radio.wait(50 * kUs);
+    CHECK(wifi.read(0xB2) == 1 && radio.around.scheduler.events() == 0);
+    wifi.write(0xB2, 2);
+    CHECK(wifi.read(0xB2) == 1);
+    wifi.write(0xB2, 1);
+    CHECK(wifi.read(0xB2) == 0 && wifi.read(0x1A0) == 0);
+
+    wifi.write(0x47, 0x20);
+    radio.wait(50 * kUs);
+    CHECK(wifi.read(0x1A0) == 1 && wifi.read(0x1A1) == 0x40);
+    wifi.write(0x47, 0x28);  // is set already
+    wifi.write(0x02, 5);
+    radio.wait(50 * kUs);
+    CHECK(wifi.read(0x1A0) == 2 && wifi.read(0x1A1) == 0x80 && radio.around.scheduler.events() == 0);
 }
 
 TEST(radio_mac_without_an_air) {

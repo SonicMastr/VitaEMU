@@ -424,11 +424,17 @@ add_library(vitaemu_armv5 STATIC
     src/cpu/armv5/arm_v5_thumb.cpp)
 target_link_libraries(vitaemu_armv5 PUBLIC vitaemu_core)
 
+add_library(vitaemu_mcs51 STATIC
+    src/cpu/mcs51/mcs51.cpp
+    src/cpu/mcs51/mcs51_timers.cpp)
+target_link_libraries(vitaemu_mcs51 PUBLIC vitaemu_core)
+
 add_library(vitaemu_radio STATIC
     src/hw/radio/copy_engines.cpp
     src/hw/radio/radio_baseband.cpp
     src/hw/radio/radio_chip.cpp
     src/hw/radio/radio_clocks.cpp
+    src/hw/radio/radio_controller.cpp
     src/hw/radio/radio_interrupts.cpp
     src/hw/radio/radio_mac.cpp
     src/hw/radio/radio_pins.cpp
@@ -437,8 +443,10 @@ add_library(vitaemu_radio STATIC
     src/hw/radio/radio_units.cpp
     src/hw/radio/rom_patches.cpp
     src/hw/radio/sdio_functions.cpp
-    src/hw/radio/slow_clock.cpp)
-target_link_libraries(vitaemu_radio PUBLIC vitaemu_armv5 vitaemu_hw)
+    src/hw/radio/slow_clock.cpp
+    src/hw/radio/wifi_front_end.cpp
+    src/hw/radio/wifi_radio.cpp)
+target_link_libraries(vitaemu_radio PUBLIC vitaemu_armv5 vitaemu_mcs51 vitaemu_hw)
 
 add_library(vitaemu_ge STATIC
     src/hw/psp/ge.cpp
@@ -688,6 +696,7 @@ add_executable(vitaemu_tests
     tests/tests_hdmi.cpp
     tests/tests_wifi.cpp
     tests/tests_armv5.cpp
+    tests/tests_mcs51.cpp
     tests/tests_radio.cpp
     tests/tests_hw.cpp
     tests/tests_ivc2.cpp

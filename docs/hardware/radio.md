@@ -8,7 +8,7 @@ every start. VitaEMU has two of this chip, and both are off unless asked for:
 | `--wifi` | a chip that is made up: it takes the program, throws it away and answers in its place. It works, with an access point and a keyboard: [network.md](network.md#wi-fi) |
 | `--wifi --wifi-rom <file>` | the chip itself, which begins in its ROM and runs that program. Begun: the run stops at the first thing that is not modelled. It needs a copy of that ROM, 288 KB, which no update has |
 
-The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 and 431 to 436 in
+The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 and 431 to 438 in
 [STANDINS](../STANDINS.md).
 
 | Part | Where |
@@ -16,8 +16,9 @@ The design and the order of what comes next are in `docs/superpowers/specs/2027-
 | What both have: the card that the SD controller sees | `src/hw/board/radio_card.*` |
 | The one that is made up | `src/hw/board/wifi_chip.*`, `bluetooth_half.*`, `bluetooth_keyboard.*` |
 | The processor, ARMv5TE, interpreted | `src/cpu/armv5` |
+| The 8051 of its radios, interpreted | `src/cpu/mcs51` |
 | The chip, with its clock and memories | `src/hw/radio/radio_chip.*` |
-| Its blocks | `src/hw/radio`: `radio_interrupts`, `radio_timers`, `rom_patches`, `copy_engines`, `sdio_functions`, `radio_clocks`, `slow_clock`, `radio_serial`, `radio_units`, `radio_baseband`, `radio_pins`, `radio_mac` |
+| Its blocks | `src/hw/radio`: `radio_interrupts`, `radio_timers`, `rom_patches`, `copy_engines`, `sdio_functions`, `radio_clocks`, `slow_clock`, `radio_serial`, `radio_units`, `radio_controller`, `wifi_radio`, `wifi_front_end`, `radio_baseband`, `radio_pins`, `radio_mac` |
 
 Below is what the blocks do as far as the program shows it. Registers are 32 bits wide if nothing is said.
 
@@ -109,8 +110,29 @@ down from `0x90` and wakes the chip, by event 5 of line 22.
 
 To the radios and the analog part, which are lists of registers of a byte. `0x04` says to whom (bit 3 the Wi-Fi radio, 11 the analog part, 12 the
 Bluetooth radio; bit 14 means the memory of its processor), `0x28` the register, `0x24` the value, `0x08` starts, `0x1C` says how it went
-(bit 3: nobody answered). Each of the radios has an 8051, whose program comes over this bus too: first its length, then two bytes at a
-time, then the sum of all.
+(bit 3: nobody answered). Each of the radios has an 8051, whose program comes over this bus too, from `0x8000` of the processor's memory on:
+first its length, then two bytes at a time, then, at `0x8000` again, the sum of all these bytes.
+
+## The Wi-Fi radio
+
+Its 8051 begins at 0 with that program, and sees the radio's 512 registers as external memory at `0xF000`. The chip's processor and the 8051 talk
+through them:
+
+| Register | |
+|---|---|
+| `0x002` | what is switched on; bit 1 lets the 8051 begin its calibration |
+| `0x007` | bits 7 and 6: what it shall do, 2 and 3 to begin with, 1 in use |
+| `0x019` | bit 1: the sum of the program was wrong |
+| `0x047` | by these bits the processor leads the 8051 through the calibration step by step; bit 5 asks for a measurement |
+| `0x0B2` | events of the 8051, cleared by writing ones: bit 0 it has nothing left to do, bit 1 it waits for the last steps, bit 4 the frequency was lost, bits 5 and 6 it has started. `0x0B3` allows them as interrupts |
+| `0x0C4` | bits 0 and 1: it waits for the first or the second step |
+| `0x0C7`, `0x0C8` | a switch for each of two stages of the supply, and whether it is up |
+
+To calibrate, the 8051 changes a register by one, lets a comparator decide whether that was too far, and goes on until the answer changes. The
+comparators are bits of `0x0B7`, `0x0B8` and `0x141`; those of the eight receive and four transmit registers are shared, and the special function
+registers `E8` and `C0` say whose turn it is. Two comparators of the direct current are at port 1, with the value they judge in `EE` and `ED`, 16
+times the one and the other. A detector's value is in `F3`. Port 0 holds why the 8051 was interrupted, `F1` which step it is at, and as it has done
+the last it sleeps.
 
 ## The baseband: `0x90002000`
 
@@ -132,4 +154,5 @@ writes (bit 10) a table of addresses through `0x314` and `0x318`. `0x600` and `0
 ## What was seen
 
 With 3.74's kernel on a console from a shop and the ROM of a development kit's chip: the kernel finds the chip and sends the 390 parts, each of which has the
-right checksum, and the program starts. It sets clocks, interrupts, the baseband and the MAC, and then sends the Wi-Fi radio's 8051 its program.
+right checksum, and the program starts. It sets clocks, interrupts, the baseband and the MAC, and sends the Wi-Fi radio's 8051 its
+program, which goes through its whole calibration. Then it sends the Bluetooth radio's 8051 a program, and the run stops.

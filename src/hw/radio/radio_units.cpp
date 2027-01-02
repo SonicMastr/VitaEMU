@@ -5,7 +5,6 @@
 namespace vitaemu {
 
 namespace {
-enum WifiRegister : std::uint16_t { kPower = 0x0C7, kPowered = 0x0C8 };
 enum AnalogRegister : std::uint16_t {
     kSupplies = 0x0F,
     kTrim = 0x11,  // of the crystal: bit 6 it is measured, bits 0 to 5 what it shall be
@@ -35,11 +34,6 @@ void RadioUnit::write(std::uint16_t at, std::uint8_t value) {
 
 void RadioUnit::load(std::uint16_t at, std::uint16_t /*value*/) {
     diag_.stop("radio chip", std::format("a program for the processor of {}, at {:04x}", name_, at));
-}
-
-// Two stages of its power, each with a switch and an answer
-std::uint8_t WifiRadio::read(std::uint16_t at) {
-    return at == kPowered ? RadioUnit::read(kPower) >> 1 & 3 : RadioUnit::read(at);
 }
 
 std::uint8_t AnalogPart::read(std::uint16_t at) {
