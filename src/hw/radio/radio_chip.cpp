@@ -6,7 +6,6 @@
 #include <utility>
 
 #include "hw/radio/copy_engines.h"
-#include "hw/radio/program_loader.h"
 #include "hw/radio/radio_baseband.h"
 #include "hw/radio/radio_clocks.h"
 #include "hw/radio/radio_interrupts.h"
@@ -25,6 +24,8 @@ namespace vitaemu {
 
 namespace {
 constexpr Addr kProgram = 0, kRom = 0x03F0'0000, kData = 0x0400'0000, kPackets = 0xC000'0000;
+constexpr Addr kRomAgain = 0xFFFF'0000;  // its beginning, where the processor begins
+constexpr std::size_t kRomAgainSize = 0x1'0000;
 constexpr std::size_t kProgramSize = 0x10'0000, kDataSize = 0x1'0000, kPacketsSize = 0x4'0000;
 
 constexpr Picoseconds kTurn = 20'000'000;  // so long it may be behind the console, unless somebody looks at it
@@ -66,7 +67,7 @@ struct RadioChip::Chip {
     std::shared_ptr<Ram> packets = std::make_shared<Ram>(kPacketsSize);
     Bytes rom_code;  // as the processor fetches it
     ArmV5 cpu;
-    bool started = false;   // it has its program
+    bool on = false;
     Picoseconds cycle = 0;  // the processor's, while it is in the middle of a run; 0 when it is not
     RadioWires wires;
     std::shared_ptr<RadioInterrupts> interrupts = std::make_shared<RadioInterrupts>();
@@ -84,9 +85,11 @@ struct RadioChip::Chip {
     // The program reads here after it has changed a clock, to wait for that, and throws the answer away.
     std::shared_ptr<RegisterList> bus_end = std::make_shared<RegisterList>(
         "radio chip bus", std::map<Addr, RegisterList::Kind>{{0, RegisterList::Kind::ReadZero}});
+    // Of this one only is known that the program sets bit 7 once, as it starts.
+    std::shared_ptr<RegisterList> latch = std::make_shared<RegisterList>(
+        "radio chip latch", std::map<Addr, RegisterList::Kind>{{0, RegisterList::Kind::ReadWrite}});
     std::shared_ptr<CopyEngines> copies = std::make_shared<CopyEngines>(bus, diag);
     std::shared_ptr<SdioFunctions> sdio = std::make_shared<SdioFunctions>(wires, bus);
-    ProgramLoader loader{bus, diag};
 
     Chip(ByteSpan rom_file, Diagnostics& diagnostics, Picoseconds begin)
         : diag(diagnostics),
@@ -96,8 +99,9 @@ struct RadioChip::Chip {
           cpu({{kProgram, program->bytes()},
                {kRom, rom->bytes(), false, rom_code},
                {kData, data->bytes()},
-               {kPackets, packets->bytes()}},
-              bus, diag),
+               {kPackets, packets->bytes()},
+               {kRomAgain, rom->bytes().first(kRomAgainSize), false, ByteSpan(rom_code).first(kRomAgainSize)}},
+              bus, diag, ArmV5::Vectors::High),
           wires{diag, scheduler, [this] { return scheduler.now() + cpu.cycles_so_far() * cycle; },
                 [this](unsigned line, bool level) { interrupts->set_line(line, level); }, [this] { cpu.end_run(); }},
           patches(std::make_shared<RomPatches>(rom->bytes(), rom_code, [this] { return cpu.last_trap(); })) {
@@ -105,7 +109,7 @@ struct RadioChip::Chip {
         bus.map_ram(kRom, rom, 0, kRomSize, "radio chip ROM");
         bus.map_ram(kData, data, 0, kDataSize, "radio chip data");
         bus.map_ram(kPackets, packets, 0, kPacketsSize, "radio chip packets");
-        bus.map_device(0x8000'0100, SdioFunctions::kFunctions * SdioFunctions::kEach, sdio);
+        bus.map_device(0x8000'0000, SdioFunctions::kSize, sdio);
         bus.map_device(0x8000'2000, RadioClocks::kSize, clocks);
         bus.map_device(0x8000'2400, SlowClock::kSize, slow_clock);
         bus.map_device(0x8000'2800, 0x200, interrupts);
@@ -115,6 +119,7 @@ struct RadioChip::Chip {
         bus.map_device(0x8000'E800, 0x100, copies);
         bus.map_device(0x9000'0000, RadioPins::kSize, pins);
         bus.map_device(0x9000'0800, RadioSerial::kSize, serial);
+        bus.map_device(0x9000'0C70, 4, latch);
         bus.map_device(0x9000'2000, RadioBaseband::kSize, baseband);
         bus.map_device(0x9001'4000, 4, bus_end);
         bus.set_observer(&diag);
@@ -124,7 +129,8 @@ struct RadioChip::Chip {
         };
     }
 
-    void reset() {
+    void reset(bool powered) {
+        on = powered;
         interrupts->reset();
         timers->reset();
         patches->reset();
@@ -136,28 +142,16 @@ struct RadioChip::Chip {
         mac->reset();
         baseband->reset();
         pins->reset();
+        latch->reset();
         wifi.reset();
         analog.reset();
         bluetooth.reset();
-        loader.reset();
         for (const auto& memory : {program, data, packets})
             std::ranges::fill(memory->bytes(), std::uint8_t{0});
         cpu.reset();
-        started = false;
-        sdio->ask_for_program(loader.wants());
     }
 
-    void load(ByteSpan part) {
-        loader.take(part);
-        if (loader.complete()) {
-            started = true;
-            sdio->end_of_program();
-        } else {
-            sdio->ask_for_program(loader.wants());
-        }
-    }
-
-    bool sleeps() const { return !started || cpu.sleeping(); }
+    bool sleeps() const { return !on || cpu.sleeping(); }
 
     void run_until(Picoseconds time) {
         while (!diag.stopped() && scheduler.now() < time) {
@@ -184,7 +178,6 @@ RadioChip::RadioChip(Bytes rom, Diagnostics& diagnostics, Console console)
 
 RadioChip::~RadioChip() { console_.scheduler.cancel(turn_); }
 
-bool RadioChip::runs() const { return chip_->started; }
 std::uint64_t RadioChip::instructions() const { return chip_->cpu.instructions(); }
 Bus& RadioChip::bus() { return chip_->bus; }
 ArmV5& RadioChip::cpu() { return chip_->cpu; }
@@ -245,7 +238,11 @@ void RadioChip::take(ByteSpan data) {
     plan_turn();
 }
 
-void RadioChip::functions_reset() { chip_->reset(); }
+void RadioChip::functions_reset() { chip_->reset(powered()); }
+
+std::uint8_t RadioChip::describe(unsigned function, std::uint32_t at) const {
+    return chip_->sdio->describes(function, at);
+}
 
 std::uint8_t RadioChip::read_register(unsigned function, std::uint32_t at) {
     return chip_->sdio->host_read(function - 1, at);
@@ -271,11 +268,6 @@ Bytes RadioChip::read_port(unsigned function, std::uint32_t at, std::size_t size
 }
 
 void RadioChip::write_port(unsigned function, std::uint32_t at, ByteSpan data) {
-    if (!chip_->started) {
-        if (function == 1)
-            chip_->load(data);
-        return;
-    }
     for (const unsigned port : ports_of(at)) {
         // A packet says how long it is; the kernel fills the block up.
         const std::size_t size =

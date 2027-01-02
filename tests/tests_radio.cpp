@@ -1,5 +1,5 @@
-// The console's radio chip as it is: its blocks by themselves, and then all of it with a program of ours, which goes
-// in by the kernel's protocol. tests_wifi.cpp is about the chip that is made up.
+// The console's radio chip as it is: its blocks by themselves, and then all of it with a ROM and programs of ours.
+// tests_wifi.cpp is about the chip that is made up.
 #include <algorithm>
 #include <initializer_list>
 #include <map>
@@ -7,7 +7,6 @@
 #include <string>
 
 #include "hw/radio/copy_engines.h"
-#include "hw/radio/program_loader.h"
 #include "hw/radio/radio_baseband.h"
 #include "hw/radio/radio_chip.h"
 #include "hw/radio/radio_clocks.h"
@@ -26,21 +25,6 @@ namespace vitaemu {
 namespace {
 
 constexpr Picoseconds kUs = 1'000'000, kMs = 1000 * kUs;
-
-void put_sum(Bytes& data) {
-    const std::uint32_t sum = loader_checksum(data);
-    for (const int shift : {24, 16, 8, 0})
-        data.push_back(static_cast<std::uint8_t>(sum >> shift));
-}
-
-Bytes header(std::uint32_t kind, std::uint32_t address, std::uint32_t size) {
-    Bytes out(12);
-    wr32(out, 0, kind);
-    wr32(out, 4, address);
-    wr32(out, 8, size);
-    put_sum(out);
-    return out;
-}
 
 Bytes words(std::initializer_list<std::uint32_t> values) {
     Bytes out(4 * values.size());
@@ -61,48 +45,6 @@ struct Around {
                      [this](unsigned line, bool level) { lines = (lines & ~(1u << line)) | (level ? 1u << line : 0); },
                      [] {}};
 };
-
-TEST(radio_loader_checksum) {
-    // The check value that catalogues of CRCs give for this polynomial, begun and ended with 0 (CRC-32/CKSUM's, before
-    // it is turned round)
-    const std::string digits = "123456789";
-    CHECK(loader_checksum(Bytes(digits.begin(), digits.end())) == ~0x765E7680u);
-}
-
-TEST(radio_loader) {
-    Diagnostics diag;
-    Bus bus;
-    const auto ram = std::make_shared<Ram>(0x1000);
-    bus.map_ram(0, ram, 0, 0x1000, "ram");
-    ProgramLoader loader(bus, diag);
-    CHECK(loader.wants() == 16);
-
-    Bytes body = words({0x11111111, 0x22222222});
-    put_sum(body);
-    Bytes head = header(1, 0x200, static_cast<std::uint32_t>(body.size()));
-    Bytes wrong = head;
-    wrong[4] ^= 1;
-    loader.take(wrong);
-    CHECK(loader.wants() == 17);  // once more
-    head.resize(256);             // what fills the card's block is not looked at
-    loader.take(head);
-    CHECK(loader.wants() == 12);
-    wrong = body;
-    wrong[0] ^= 0x80;
-    loader.take(wrong);
-    CHECK(loader.wants() == 13 && ram->bytes()[0x200] == 0);
-    loader.take(body);
-    CHECK(loader.wants() == 16 && !loader.complete());
-    CHECK(rd32(ram->bytes(), 0x200) == 0x11111111 && rd32(ram->bytes(), 0x204) == 0x22222222);
-    CHECK(rd32(ram->bytes(), 0x208) == 0);  // the checksum is not for the memory
-    loader.take(header(4, 0, 0));
-    CHECK(loader.complete() && !diag.stopped());
-
-    loader.reset();
-    CHECK(!loader.complete());
-    loader.take(header(7, 0, 0));
-    CHECK(diag.stopped());
-}
 
 TEST(radio_interrupt_controller) {
     RadioInterrupts block;
@@ -401,10 +343,39 @@ TEST(radio_mac_without_an_air) {
     around.scheduler.advance(9 * kUs);
     mac.write(0x600, 4, 5);  // back
     CHECK(mac.read(0x604, 4) == 3 && mac.read(0x600, 4) == 5);
+    mac.write(0x52C, 4, 0x1234'5678);
+    CHECK(mac.read(0x52C, 2) == 0x5678 && mac.read(0x52E, 2) == 0x1234 && mac.read(0x52D, 1) == 0x56);
     CHECK(throws<UnmappedOffset>([&] { mac.read(0x00C, 4); }));
 }
 
 // ---------------------------------------------------------------- the whole chip
+
+// A ROM of ours: it takes one packet for address 0 at Wi-Fi's port 0, says again that it is ready, and begins there.
+const std::initializer_list<std::uint32_t> kRom = {
+    0xEE111F10,  // 00  mrc p15, 0, r1, c1, c0, 0
+    0xE3C11A02,  // 04  bic r1, r1, #0x2000     the vectors are the program's
+    0xEE011F10,  // 08  mcr p15, 0, r1, c1, c0, 0
+    0xE59F0030,  // 0C  ldr r0, =0x80000100
+    0xE3A01000,  // 10  mov r1, #0
+    0xE5801044,  // 14  str r1, [r0, #0x44]
+    0xE3A01C02,  // 18  mov r1, #0x200          so much it wants
+    0xE5801040,  // 1C  str r1, [r0, #0x40]
+    0xE3A02009,  // 20  mov r2, #9
+    0xE5C02030,  // 24  strb r2, [r0, #0x30]
+    0xE5D01038,  // 28  ldrb r1, [r0, #0x38]
+    0xE3110001,  // 2C  tst r1, #1
+    0x0AFFFFFC,  // 30  beq 28
+    0xE3A01000,  // 34  mov r1, #0
+    0xE5C01038,  // 38  strb r1, [r0, #0x38]
+    0xE5C02030,  // 3C  strb r2, [r0, #0x30]
+    0xE3A0F000,  // 40  mov pc, #0
+    0x80000100};
+
+Bytes rom() {
+    Bytes out = words(kRom);
+    out.resize(RadioChip::kRomSize);
+    return out;
+}
 
 struct Rig {
     Diagnostics diag;
@@ -413,7 +384,7 @@ struct Rig {
     bool asks = false;
 
     Rig() {
-        chip = std::make_unique<RadioChip>(Bytes(RadioChip::kRomSize), diag,
+        chip = std::make_unique<RadioChip>(rom(), diag,
                                            RadioChip::Console{scheduler, [this] { return scheduler.now(); }, [] {}, 1});
         chip->on_interrupt = [this](bool level) { asks = level; };
         chip->set_power(true);
@@ -447,21 +418,16 @@ struct Rig {
         w(0, 0x02, 2);
         w(0, 0x04, 3);
     }
-    unsigned wanted() const {
-        CHECK((r(1, 0x30) & 9) == 9);
+    unsigned wanted() {
+        scheduler.advance(10 * kUs);
+        CHECK(r(1, 0x30) == 9);
         return r(1, 0x40) | r(1, 0x41) << 8;
     }
-    void load(std::uint32_t address, Bytes program) const {
-        put_sum(program);
-        CHECK(wanted() == 16);
-        put(1, 0x10000, header(1, address, static_cast<std::uint32_t>(program.size())));
-        CHECK(wanted() == program.size());
+    void start(Bytes program) {
+        CHECK(wanted() == 512);
+        program.resize(512);
         put(1, 0x10000, program);
-    }
-    void start() const {
-        CHECK(wanted() == 16 && !chip->runs());
-        put(1, 0x10000, header(4, 0, 0));
-        CHECK(chip->runs());
+        CHECK(r(1, 0x30) == 8);
     }
 };
 
@@ -530,9 +496,8 @@ constexpr Addr kWifi = 0x8000'0100, kPackets = 0xC000'0000;
 TEST(radio_chip_runs_a_program) {
     Rig rig;
     rig.wake();
-    rig.load(0, words(kEcho));
+    rig.start(words(kEcho));
     CHECK(rig.r(1, 0x60) == 0);
-    rig.start();
     rig.w(1, 2, 3);  // the kernel wants to know of both
     rig.scheduler.advance(50 * kUs);
     CHECK(rig.r(1, 0x60) == 0xDC && rig.r(1, 0x61) == 0xFE && rig.chip->cpu().sleeping());
@@ -553,12 +518,25 @@ TEST(radio_chip_runs_a_program) {
     CHECK(!rig.diag.stopped());
 }
 
+TEST(radio_chip_says_what_it_is) {
+    const Rig rig;
+    rig.wake();
+    Bus& bus = rig.chip->bus();
+    CHECK(bus.write(0x80000802, 1, 0xDF) && bus.write(0x80000880, 4, 0x02DF0420));  // as the ROM does it
+    std::uint32_t value = 0;
+    CHECK(bus.read(0x80000800, 4, value) && value == 0x00DF0000);
+    const auto described = [&](unsigned function, unsigned at) {
+        return rig.r(0, (rig.r(0, function << 8 | 9) | rig.r(0, function << 8 | 10) << 8) + at);
+    };
+    CHECK(described(0, 2) == 0xDF && described(1, 0) == 0x20 && described(1, 2) == 0xDF && described(1, 3) == 2);
+    CHECK(rig.r(1, 0x5C) == 0x40 && rig.r(1, 0x7A) == 1);  // step B2; the packets' address
+}
+
 TEST(radio_chip_comes_by_itself) {
     Rig rig;
     rig.wake();
-    rig.load(0, words(kAlarm));
+    rig.start(words(kAlarm));
     rig.w(1, 2, 1);
-    rig.start();
     rig.scheduler.advance(200 * kUs);
     CHECK(!rig.asks && rig.chip->cpu().sleeping());
     rig.scheduler.advance(30 * kUs);
@@ -573,14 +551,14 @@ TEST(radio_chip_comes_by_itself) {
     rig.scheduler.advance(1 * kMs);
     rig.chip->set_power(true);  // without its program
     rig.wake();
-    CHECK(rig.wanted() == 16 && !rig.chip->runs() && !rig.diag.stopped());
+    CHECK(rig.wanted() == 512 && !rig.diag.stopped());
 }
 
 TEST(radio_chip_several_ports_at_once) {
     Rig rig;
     rig.wake();
-    rig.load(0, words({0xEE070F90, 0xEAFFFFFD}));  // mcr p15, 0, r0, c7, c0, 4; b 0
-    rig.start();
+    rig.start(words({0xEE070F90, 0xEAFFFFFD}));  // mcr p15, 0, r0, c7, c0, 4; b 0
+    rig.scheduler.advance(10 * kUs);
     Bus& bus = rig.chip->bus();
     const auto buffer = [&](unsigned slot, unsigned window, unsigned port, Addr where) {
         CHECK(bus.write(kWifi + slot, 1, port) && bus.write(kWifi + window, 4, where));
@@ -588,7 +566,8 @@ TEST(radio_chip_several_ports_at_once) {
     // From the kernel: to port 15 and, as 0 is left out, to port 1
     buffer(0x49, 0x44, 15, kPackets);
     buffer(0x49, 0x44, 1, kPackets + 0x1000);
-    CHECK(bus.write(kWifi + 6, 2, 0x8000) && bus.write(kWifi + 6, 2, 0x0006));  // one offer more, not instead
+    CHECK(bus.write(kWifi + 6, 1, 0) && bus.write(kWifi + 7, 1, 0x80));  // as the program does it, in two halves
+    CHECK(bus.write(kWifi + 6, 2, 0x0006));                              // one offer more, not instead
     Bytes two(768);
     wr32(two, 0, 300);  // two blocks
     wr32(two, 512, 20);
@@ -605,8 +584,15 @@ TEST(radio_chip_several_ports_at_once) {
     CHECK(bus.write(kWifi + 0x0A, 2, 20) && bus.write(kWifi + 0x0C, 2, 300) && bus.write(kWifi + 4, 2, 6));
     const Bytes both = rig.get(1, 0x1'1000 | 3 << 4 | 1, 3);
     CHECK(rd32(both, 0) == 20 && rd32(both, 4) == 0xABCD && rd32(both, 256) == 300 && rig.r(1, 4) == 0);
-    CHECK(bus.write(kWifi + 6, 2, 0) && bus.read(kWifi + 6, 2, value) && value == 0);  // all of them taken back
+    CHECK(bus.write(kWifi + 6, 2, 0) && bus.read(kWifi + 6, 2, value) && value == 4);  // nothing is taken back
     CHECK(!rig.diag.stopped());
+
+    // Port 0 may be offered in the card's status alone, as the other function has it.
+    rig.w(0, 0x02, 6);
+    rig.w(0, 0x211, 1);
+    buffer(0x148, 0x140, 0, kPackets);
+    CHECK(bus.write(kWifi + 0x130, 1, 2));
+    CHECK(rd32(rig.get(2, 0x1'0000, 1), 0) == 300 && rig.r(2, 0x30) == 0 && !rig.diag.stopped());
 
     rig.get(1, 0x1'0001, 1);  // nothing waits there
     CHECK(rig.diag.stopped());
@@ -615,10 +601,9 @@ TEST(radio_chip_several_ports_at_once) {
 TEST(radio_chip_stops_at_what_is_not_there) {
     Rig rig;
     rig.wake();
-    rig.load(0, words({0xE3A00102, 0xE5901000}));  // mov r0, #0x80000000; ldr r1, [r0]
-    rig.start();
+    rig.start(words({0xE3A00102, 0xE5901080}));  // mov r0, #0x80000000; ldr r1, [r0, #0x80]
     rig.scheduler.advance(50 * kUs);
-    CHECK(rig.diag.stopped() && rig.diag.report().detail.find("80000000") != std::string::npos);
+    CHECK(rig.diag.stopped() && rig.diag.report().detail.find("80000080") != std::string::npos);
     CHECK(throws<std::invalid_argument>(
         [&] { RadioChip(Bytes(100), rig.diag, {rig.scheduler, [] { return Picoseconds{0}; }, [] {}, 1}); }));
 }

@@ -18,6 +18,7 @@ namespace {
 constexpr unsigned kBranchTaken = 3, kLoads = 1, kMultiplies = 1;
 
 constexpr unsigned kSp = 13, kLr = 14, kPc = 15;
+constexpr std::uint32_t kHighVectors = 1u << 13;  // in the control register
 constexpr std::uint32_t kNegative = 1u << 31, kZero = 1u << 30, kCarry = 1u << 29, kOverflow = 1u << 28,
                         kSaturated = 1u << 27, kIrqOff = 1u << 7, kFiqOff = 1u << 6, kThumb = 1u << 5, kModeBits = 0x1F;
 
@@ -32,14 +33,15 @@ constexpr std::int32_t half(std::uint32_t value, bool top) {
 
 }  // namespace
 
-ArmV5::ArmV5(std::vector<Memory> memories, Bus& peripherals, Diagnostics& diagnostics)
-    : memories_(std::move(memories)), bus_(peripherals), diag_(diagnostics) {
+ArmV5::ArmV5(std::vector<Memory> memories, Bus& peripherals, Diagnostics& diagnostics, Vectors vectors)
+    : memories_(std::move(memories)), bus_(peripherals), diag_(diagnostics), at_reset_(vectors) {
     if (memories_.empty())
         throw std::logic_error("ArmV5: no memory");
     for (const Memory& m : memories_) {
         if (!m.code.empty() && m.code.size() != m.bytes.size())
             throw std::logic_error("ArmV5: a memory's code has another size than the memory");
     }
+    reset();
 }
 
 // ---------------------------------------------------------------- state
@@ -53,8 +55,12 @@ void ArmV5::reset() {
     n_ = z_ = c_ = v_ = q_ = thumb_ = asleep_ = ends_ = false;
     irq_off_ = fiq_off_ = true;
     mode_ = kSupervisor;
-    control_ = trap_ = pc_ = next_ = 0;
+    control_ = at_reset_ == Vectors::High ? kHighVectors : 0;
+    trap_ = 0;
+    pc_ = next_ = vectors();
 }
+
+std::uint32_t ArmV5::vectors() const { return control_ & kHighVectors ? 0xFFFF'0000 : 0; }
 
 ArmV5::Bank ArmV5::bank_of(unsigned mode) {
     switch (mode) {
@@ -123,7 +129,7 @@ void ArmV5::enter(Mode mode, Vector vector, std::uint32_t link) {
     irq_off_ = true;
     fiq_off_ |= mode == kFastInterrupt;
     thumb_ = false;
-    next_ = vector;
+    next_ = vectors() + vector;
     cycles_ += kBranchTaken;
 }
 
@@ -785,7 +791,8 @@ void ArmV5::coprocessor(std::uint32_t i) {
     const unsigned crn = field(i, 16);
     const unsigned crm = i & 15;
     const bool reads = bit(i, 20);
-    if (crn == 1 && !first && !crm && !second) {  // the control register: no caches are here to be switched
+    if (crn == 1 && !first && !crm &&
+        !second) {  // the control register: of what it switches, only the vectors are here
         if (reads) {
             r_[rd] = control_;
         } else {

@@ -6,7 +6,7 @@ every start. VitaEMU has two of this chip, and both are off unless asked for:
 | | |
 |---|---|
 | `--wifi` | a chip that is made up: it takes the program, throws it away and answers in its place. It works, with an access point and a keyboard: [network.md](network.md#wi-fi) |
-| `--wifi --wifi-rom <file>` | the chip itself, which runs that program. Begun: it loads and starts it, and the run stops at the first thing that is not modelled. It needs a copy of the chip's own ROM, 288 KB, which no update has |
+| `--wifi --wifi-rom <file>` | the chip itself, which begins in its ROM and runs that program. Begun: the run stops at the first thing that is not modelled. It needs a copy of that ROM, 288 KB, which no update has |
 
 The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 and 431 to 436 in
 [STANDINS](../STANDINS.md).
@@ -17,7 +17,7 @@ The design and the order of what comes next are in `docs/superpowers/specs/2027-
 | The one that is made up | `src/hw/board/wifi_chip.*`, `bluetooth_half.*`, `bluetooth_keyboard.*` |
 | The processor, ARMv5TE, interpreted | `src/cpu/armv5` |
 | The chip, with its clock and memories | `src/hw/radio/radio_chip.*` |
-| Its blocks | `src/hw/radio`: `radio_interrupts`, `radio_timers`, `rom_patches`, `copy_engines`, `sdio_functions`, `program_loader`, `radio_clocks`, `slow_clock`, `radio_serial`, `radio_units`, `radio_baseband`, `radio_pins`, `radio_mac` |
+| Its blocks | `src/hw/radio`: `radio_interrupts`, `radio_timers`, `rom_patches`, `copy_engines`, `sdio_functions`, `radio_clocks`, `slow_clock`, `radio_serial`, `radio_units`, `radio_baseband`, `radio_pins`, `radio_mac` |
 
 Below is what the blocks do as far as the program shows it. Registers are 32 bits wide if nothing is said.
 
@@ -26,17 +26,26 @@ Below is what the blocks do as far as the program shows it. Registers are 32 bit
 | Address | Size | |
 |---|---|---|
 | `0x00000000` | 1 MB of space | the program and its variables; the processor's vectors |
-| `0x03F00000` | 288 KB | the ROM: operating system, tables, much of Bluetooth |
+| `0x03F00000` | 288 KB | the ROM: operating system, tables, much of Bluetooth. Its first 64 KB are at `0xFFFF0000` too, where the processor begins |
 | `0x04000000` | 64 KB | data |
 | `0x80000000` to `0x9001FFFF` | | registers |
 | `0xC0000000` | 256 KB | packets, for the processor, the card and the radio |
 
 ## The program's way in
 
+The ROM looks at the straps (`0x80002000`, bits 0 to 2) for where the program comes from: 5 means the card, and then it looks for nothing else.
+It writes down what the card says of itself, tries an EEPROM and a flash on the serial bus, sets the clock, and asks for the first part.
+After the last part it says once more that it is ready, which the kernel waits for, and jumps to the program.
+
 The kernel waits until `0x30` of function 1 has bits 0 and 3, reads at `0x40` how many bytes the chip wants, and writes as many to the port,
 filled up to blocks of 256. Each part has a header of 16 bytes: kind (1 data, 4 the end), address, size, checksum. The data come next, with their own
-checksum as the last four of `size`. An odd number at `0x40` asks for the same part again. The checksum is a CRC-32 (`0x04C11DB7`, the highest bit first, from
+checksum as the last four of `size`. The ROM works the checksums out itself. An odd number at `0x40` asks for the same part again. The checksum is a CRC-32 (`0x04C11DB7`, the highest bit first, from
 0, not turned round at the end), with its highest byte first. 3.65's file has 390 parts.
+
+## The card's own: `0x80000000`
+
+What the card says of itself is the ROM's to write: 128 bytes each at `0x80000800` for the card (bytes 2 to 5 who made it and what it is), then for
+each of its functions (a kind byte, then the same). `0x00`, `0x20`, `0x30` and `0x40` get a value each as the ROM begins; what they do is not known.
 
 ## The card's functions: `0x80000100`, `0x200`, `0x300`
 
@@ -45,7 +54,7 @@ Wi-Fi, Bluetooth and a second Wi-Fi radio for Bluetooth's fast transfers. Both s
 | Offset | |
 |---|---|
 | `0x02`, `0x03` | the kernel's: what may interrupt it, and what did (1 something to read, 2 it may write). Reading `0x03` clears it |
-| `0x04`, `0x06` | a bit for each of 16 ports: something waits there for the kernel; it is free for a packet of the kernel's. The chip's writes of two bytes add bits, and one of 0 takes all back; a transfer takes its bit away |
+| `0x04`, `0x06` | a bit for each of 16 ports: something waits there for the kernel; it is free for a packet of the kernel's. The chip's writes only add bits, a transfer takes its bit away. Port 0 may be offered by the bits of `0x30` alone, as the ROM and Bluetooth do it |
 | `0x08` to `0x27` | the length of what waits, two bytes for each port |
 | `0x30` | the chip has something new: 1 a free port, 2 a packet, 8 it is ready at all |
 | `0x34`, `0x38` | what the chip's processor wants to know of, and what was: 1 the kernel has written, 2 read. Line 8 |
@@ -80,7 +89,7 @@ addresses are those of the last piece. When it is through, the length is 0.
 
 | Offset | |
 |---|---|
-| `0x00` | what the board has: bits 9 to 11 the crystal (4: 26 MHz), bit 4 a slow clock from outside |
+| `0x00` | what the board has: bits 0 to 2 where the program comes from, bits 9 to 11 the crystal (4: 26 MHz), bit 4 a slow clock from outside |
 | `0x18` | the chip's revision, in the lowest byte |
 | `0x70` | bit 17: the radio's synthesizer has its frequency |
 | `0x80`, `0x88`, `0x8C` | events on line 22: two registers of which may interrupt, and which came. Writing a 0 clears |
@@ -122,5 +131,5 @@ writes (bit 10) a table of addresses through `0x314` and `0x318`. `0x600` and `0
 
 ## What was seen
 
-With 3.74's kernel on a console from a shop: it finds the chip, sends the 390 parts, each of which has the right checksum, and the program starts. It sets
-clocks and interrupts and goes on in the ROM. With an empty file in the ROM's place, which is enough to get there, the run stops behind the ROM's end.
+With 3.74's kernel on a console from a shop and the ROM of a development kit's chip: the kernel finds the chip and sends the 390 parts, each of which has the
+right checksum, and the program starts. It sets clocks, interrupts, the baseband and the MAC, and then sends the Wi-Fi radio's 8051 its program.

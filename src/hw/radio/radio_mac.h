@@ -26,6 +26,7 @@ private:
     };
     static constexpr unsigned kEntries = 256;
 
+    std::uint32_t word(Addr offset);
     std::uint64_t clock() const;  // in microseconds, for everybody in a network the same
     void set_clock(std::uint64_t to) { ahead_ += to - clock(); }
 

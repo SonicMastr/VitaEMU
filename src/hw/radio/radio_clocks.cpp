@@ -7,7 +7,7 @@ namespace vitaemu {
 
 namespace {
 enum Register : Addr {
-    kStraps = 0x00,    // bits 9 to 11 which crystal the board has, bit 4 whether a slow clock comes from outside
+    kStraps = 0x00,    // bits 0 to 2 whence the program comes, 4 a slow clock from outside, 9 to 11 which crystal
     kRevision = 0x18,  // in its lowest byte
     kStatus = 0x70,
     kFatalIndex = 0x74,  // bit 31 for a write
@@ -30,7 +30,7 @@ enum Register : Addr {
 constexpr std::uint32_t kWithMultiplier = 1u << 26, kFromMultiplier = 2u << 30;
 constexpr std::uint32_t kTuned = 1u << 17;
 constexpr std::uint32_t kMeasure = 1u << 13, kMeasured = 1u << 17;
-constexpr std::uint32_t kCrystal26 = 4u << 9, kStepB2 = 0x40;
+constexpr std::uint32_t kFromTheCard = 5, kCrystal26 = 4u << 9, kStepB2 = 0x40;
 constexpr unsigned kDegrees = 0x40;  // what the thermometer says
 
 constexpr unsigned kLineEvents = 22, kLineAir = 30;
@@ -57,12 +57,10 @@ std::map<Addr, RegisterList::Kind> registers() {
 unsigned nibble(std::uint64_t table, unsigned n) { return table >> (4 * n) & 0xF; }
 }  // namespace
 
-RadioClocks::RadioClocks(RadioWires& wires) : RegisterList("radio chip clocks", registers()), wires_(wires) {
-    as_the_rom_leaves_it();
-}
+RadioClocks::RadioClocks(RadioWires& wires) : RegisterList("radio chip clocks", registers()), wires_(wires) { begin(); }
 
-// The program takes 40 MHz for granted when it begins.
-void RadioClocks::as_the_rom_leaves_it() {
+// The program takes 40 MHz for granted when it begins, and the ROM has not chosen them.
+void RadioClocks::begin() {
     RegisterList::write(kFastTable, 4, 6);
     RegisterList::write(kMultiplier, 4, kWithMultiplier);
     RegisterList::write(kMultiplier + 4, 4, kWithMultiplier);
@@ -96,7 +94,7 @@ std::uint32_t RadioClocks::read(Addr offset, unsigned size) {
     if (size != 4)
         return offset == kRevision && size == 2 ? kStepB2 : RegisterList::read(offset, size);
     switch (offset) {
-    case kStraps: return kCrystal26;
+    case kStraps: return kFromTheCard | kCrystal26;
     case kRevision: return kStepB2;
     case kStatus: return tuned_ ? kTuned : 0;
     case kFatalData: return fatal_.at(peek(kFatalIndex) & 0xF);
@@ -128,7 +126,7 @@ void RadioClocks::write(Addr offset, unsigned size, std::uint32_t value) {
 
 void RadioClocks::reset() {
     RegisterList::reset();
-    as_the_rom_leaves_it();
+    begin();
     events_ = air_ = 0;
     fatal_ = {};
     tuned_ = false;

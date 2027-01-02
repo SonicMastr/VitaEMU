@@ -9,6 +9,10 @@
 namespace vitaemu {
 
 namespace {
+constexpr Addr kEach = 0x100;  // bytes of registers of one function, after those of the card
+constexpr Addr kDescriptions = 0x800;
+static_assert(SdioFunctions::kSize == kDescriptions + 0x200);
+
 // Both sides see them all; who uses them stands behind
 enum Register : Addr {
     kHostMask = 0x02,
@@ -23,10 +27,12 @@ enum Register : Addr {
     kReceiveBuffer = 0x44,
     kSendSlot = 0x48,
     kReceiveSlot = 0x49,
+    kRevision = 0x5C,
     kPortAddress = 0x78,  // where the packets go: 0x10000
 };
 // What is ready: in kCardStatus, and the other way round in kHostAsks
-constexpr std::uint8_t kMayWrite = 0x01, kMayRead = 0x02, kIoReady = 0x08;
+constexpr std::uint8_t kMayWrite = 0x01, kMayRead = 0x02;
+constexpr std::uint8_t kStepB2 = 0x40;
 // What the kernel has done, in kStatus
 constexpr std::uint8_t kWrote = 0x01, kRead = 0x02;
 
@@ -49,13 +55,7 @@ std::uint8_t SdioFunctions::load(const Function& function, Addr at) {
     return function.regs[at];
 }
 
-// Of the ports in both registers, more are offered; 0 takes them all back.
-void SdioFunctions::offer(Function& function, Addr at, std::uint32_t ports) {
-    for (unsigned n = 0; n < 2; n++)
-        function.regs[at + n] = static_cast<std::uint8_t>(ports ? function.regs[at + n] | ports >> 8 * n : 0);
-}
-
-// Anything else that the chip's processor writes.
+// What the chip's processor writes. Of the ports in both registers it only offers more.
 void SdioFunctions::store(Function& function, Addr at, std::uint8_t value) {
     std::uint8_t& reg = function.regs[at];
     switch (at) {
@@ -64,6 +64,10 @@ void SdioFunctions::store(Function& function, Addr at, std::uint8_t value) {
         or_bits(function.regs[kHostAsks], (value & kMayRead ? 1u : 0) | (value & kMayWrite ? 2u : 0));
         break;
     case kStatus: reg &= value; break;
+    case kSendPorts:
+    case kSendPorts + 1:
+    case kReceivePorts:
+    case kReceivePorts + 1: or_bits(reg, value); break;
     default:
         if (at >= kSendBuffer && at < kSendSlot) {
             std::uint32_t& address = buffer(function, at);
@@ -75,35 +79,47 @@ void SdioFunctions::store(Function& function, Addr at, std::uint8_t value) {
     }
 }
 
-std::uint32_t SdioFunctions::read(Addr offset, unsigned size) {
-    if (offset / kEach >= kFunctions || offset % kEach + size > kRegisters)
+SdioFunctions::Function& SdioFunctions::function_at(Addr offset, unsigned size) {
+    if (offset < kEach || offset >= kEach * (kFunctions + 1) || offset % kEach + size > kRegisters)
         throw UnmappedOffset(name(), offset);
+    return functions_[offset / kEach - 1];
+}
+
+std::uint8_t* SdioFunctions::plain(Addr offset, unsigned size) {
+    if (offset + size <= card_.size())
+        return &card_[offset];
+    return offset >= kDescriptions && offset + size <= kSize ? &descriptions_[offset - kDescriptions] : nullptr;
+}
+
+std::uint32_t SdioFunctions::read(Addr offset, unsigned size) {
+    const std::uint8_t* const bytes = plain(offset, size);
+    const Function* const function = bytes ? nullptr : &function_at(offset, size);
     std::uint32_t value = 0;
     for (unsigned n = 0; n < size; n++)
-        value |= std::uint32_t{load(functions_[offset / kEach], offset % kEach + n)} << 8 * n;
+        value |= std::uint32_t{bytes ? bytes[n] : load(*function, offset % kEach + n)} << 8 * n;
     return value;
 }
 
 void SdioFunctions::write(Addr offset, unsigned size, std::uint32_t value) {
-    const Addr at = offset % kEach;
-    const bool ports = at >= kSendPorts && at < kSendLength;
-    if (offset / kEach >= kFunctions || at + size > kRegisters || (ports && (size != 2 || at % 2)))
-        throw UnmappedOffset(name(), offset);
-    Function& function = functions_[offset / kEach];
-    if (ports) {
-        offer(function, at, value);
+    if (std::uint8_t* const bytes = plain(offset, size)) {
+        for (unsigned n = 0; n < size; n++)
+            bytes[n] = static_cast<std::uint8_t>(value >> 8 * n);
         return;
     }
+    Function& function = function_at(offset, size);
     for (unsigned n = 0; n < size; n++)
-        store(function, at + n, static_cast<std::uint8_t>(value >> 8 * n));
+        store(function, offset % kEach + n, static_cast<std::uint8_t>(value >> 8 * n));
     line();
 }
 
 void SdioFunctions::reset() {
+    card_ = {};
+    descriptions_ = {};
     functions_ = {};
-    for (Function& function : functions_)
+    for (Function& function : functions_) {
         function.regs[kPortAddress + 2] = 1;
-    functions_[0].regs[kCardStatus] = kIoReady;
+        function.regs[kRevision] = kStepB2;
+    }
     line();
 }
 
@@ -131,6 +147,15 @@ bool SdioFunctions::asks_host(unsigned function) const {
     return functions_[function].regs[kHostAsks] & functions_[function].regs[kHostMask];
 }
 
+std::uint8_t SdioFunctions::describes(unsigned function, std::uint32_t at) const {
+    return at < kDescription ? descriptions_[function * kDescription + at] : 0;
+}
+
+// The ROM and Bluetooth's half, which have only port 0, say in the card's status alone that it is ready.
+bool SdioFunctions::offers(const Function& function, unsigned port, Addr offered, std::uint8_t ready) {
+    return (function.regs[offered + port / 8] >> port % 8 & 1) || (!port && (function.regs[kCardStatus] & ready));
+}
+
 void SdioFunctions::done(Function& function, unsigned port, Addr offered, std::uint8_t what) {
     clear_bits(function.regs[offered + port / 8], 1u << port % 8);
     clear_bits(function.regs[kCardStatus], what == kWrote ? kMayWrite : kMayRead);
@@ -145,7 +170,7 @@ std::uint32_t SdioFunctions::offered(unsigned function, unsigned port) const {
 Bytes SdioFunctions::host_takes(unsigned function, unsigned port, std::size_t size) {
     Function& f = functions_[function];
     Bytes out(size);
-    if (!(f.regs[kSendPorts + port / 8] >> port % 8 & 1)) {
+    if (!offers(f, port, kSendPorts, kMayRead)) {
         wires_.diag.stop("radio chip", "the kernel reads port " + std::to_string(port) + " of function " +
                                            std::to_string(function + 1) + ", where nothing waits");
         return out;
@@ -158,7 +183,7 @@ Bytes SdioFunctions::host_takes(unsigned function, unsigned port, std::size_t si
 
 void SdioFunctions::host_gives(unsigned function, unsigned port, ByteSpan data) {
     Function& f = functions_[function];
-    if (!(f.regs[kReceivePorts + port / 8] >> port % 8 & 1)) {
+    if (!offers(f, port, kReceivePorts, kMayWrite)) {
         wires_.diag.stop("radio chip", "the kernel writes to port " + std::to_string(port) + " of function " +
                                            std::to_string(function + 1) + ", which is not free");
         return;
@@ -166,17 +191,6 @@ void SdioFunctions::host_gives(unsigned function, unsigned port, ByteSpan data) 
     if (!bus_.write_block(f.receive[port], data))
         wires_.diag.stop("radio chip", "a packet of the kernel's to " + hex_number(f.receive[port]) + ", no memory");
     done(f, port, kReceivePorts, kWrote);
-}
-
-void SdioFunctions::ask_for_program(std::uint32_t size) {
-    Function& wifi = functions_[0];
-    wifi.send[0] = size;  // the kernel reads the number there
-    or_bits(wifi.regs[kCardStatus], kMayWrite | kIoReady);
-}
-
-void SdioFunctions::end_of_program() {
-    functions_[0].send[0] = 0;
-    clear_bits(functions_[0].regs[kCardStatus], kMayWrite);
 }
 
 }  // namespace vitaemu

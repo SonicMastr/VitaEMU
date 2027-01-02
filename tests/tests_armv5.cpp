@@ -362,6 +362,27 @@ TEST(armv5_waits_for_an_interrupt) {
     CHECK(rig.r(0) == 1 && rig.cpu.pc() == kCode + 8);
 }
 
+TEST(armv5_high_vectors) {
+    Diagnostics diag;
+    Bus bus;
+    Bytes low(0x100);
+    Bytes high(0x100);
+    wr32(high, 0x00, 0xEF000000);  // swi 0
+    wr32(high, 0x08, 0xEE111F10);  // mrc p15, 0, r1, c1, c0, 0
+    wr32(high, 0x0C, 0xE3C11A02);  // bic r1, r1, #0x2000
+    wr32(high, 0x10, 0xEE011F10);  // mcr p15, 0, r1, c1, c0, 0
+    wr32(high, 0x14, 0xEF000000);  // swi 0
+    ArmV5 cpu({{0, low}, {0xFFFF0000, high, false}}, bus, diag, ArmV5::Vectors::High);
+    CHECK(cpu.pc() == 0xFFFF0000);
+    cpu.run(1);
+    CHECK(cpu.pc() == 0xFFFF0008);
+    for (int n = 0; n < 4; n++)
+        cpu.run(1);
+    CHECK(cpu.pc() == 0x00000008 && cpu.reg(14) == 0xFFFF0018);  // the program has put them at 0
+    cpu.reset();
+    CHECK(cpu.pc() == 0xFFFF0000 && !diag.stopped());
+}
+
 TEST(armv5_undefined_instructions) {
     Rig rig;
     rig.put(kCode, 0xE7F000F0);  // udf #0

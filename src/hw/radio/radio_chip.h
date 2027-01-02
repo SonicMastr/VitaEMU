@@ -1,6 +1,6 @@
-// The console's chip for Wi-Fi and Bluetooth, Marvell's 88W878S, running the program that the kernel sends it: its
-// processor, its memories and the blocks that the program works, on a clock of its own. Whoever looks at it catches it
-// up first. It needs a copy of the chip's ROM. How far it goes: docs/STANDINS.md, 425 to 429.
+// The console's chip for Wi-Fi and Bluetooth, Marvell's 88W878S: its processor, its memories and the blocks that its
+// programs work, on a clock of its own. It begins in its ROM, of which it needs a copy; that takes the program which
+// the kernel sends it. Whoever looks at the chip catches it up first. How far it goes: docs/STANDINS.md, 425 to 429.
 #pragma once
 
 #include <cstdint>
@@ -40,7 +40,6 @@ public:
     bool command(unsigned index, std::uint32_t argument, Reply& reply) override;
     void take(ByteSpan data) override;
 
-    bool runs() const;  // it has its program
     std::uint64_t instructions() const;
 
     // For tests, which work the blocks without a program.
@@ -51,6 +50,7 @@ private:
     struct Chip;
 
     void functions_reset() override;
+    std::uint8_t describe(unsigned function, std::uint32_t at) const override;
     std::uint8_t read_register(unsigned function, std::uint32_t at) override;
     void write_register(unsigned function, std::uint32_t at, std::uint8_t value) override;
     Bytes read_port(unsigned function, std::uint32_t at, std::size_t size) override;

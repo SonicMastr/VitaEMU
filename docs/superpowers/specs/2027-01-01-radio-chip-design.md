@@ -1,7 +1,7 @@
 # The console's radio chip, as it is: Marvell 88W878S running its own program
 
 Date: 2027-01-01. Status: asked for by the owner ("an actual model of the Marvell 88W878S-BKB2 chip"). Stage 1 is built with this
-text; the later stages wait for the chip's ROM (section 3).
+text, and stage 2 is under way with a copy of the chip's ROM (section 3).
 
 Marks: **[file]** seen in the console's own files. **[sum]** psp2's reconstruction does this; facts only, no text taken. **[spec]** a
 public standard. **[linux]** names that Linux's driver for the family (`mwifiex`, SD8787) uses. **[guess]** ours to confirm.
@@ -37,7 +37,6 @@ and its data with a checksum behind. The checksum is a CRC-32 (`0x04C11DB7`, hig
 | Processor | `src/cpu/armv5` | an interpreter of our own, like the other small processors. It repeats exactly and its state can be written down |
 | The card | `src/hw/board/radio_card` | what the SD controller sees: commands, identity, interrupt. Both chips, the real and the made-up, are this card |
 | The chip's side of it | `src/hw/radio/sdio_functions` | ports, lengths, buffers, and who did what |
-| Loader | `src/hw/radio/program_loader` | takes the program block by block and looks at the checksums |
 | The rest of stage 1 | `src/hw/radio` | interrupt controller, timers, ROM patches, copy engines |
 | The chip | `src/hw/radio/radio_chip` | all of it on a clock of its own; whoever looks at it catches it up first |
 
@@ -50,12 +49,12 @@ processor here asks; the interpreter stays as the one to compare with.
 
 ### Stage 1: the computer
 
-Processor, memories, ROM from a file, loader, card, interrupt controller, timers, ROM patches, copy engines. Tested with programs of our
+Processor, memories, ROM from a file, card, interrupt controller, timers, ROM patches, copy engines. Tested with programs of our
 own, made for the tests. It is complete in itself: a program of ours can be loaded by the kernel's protocol, run, take a packet from the
 kernel's side and answer it.
 
-Done on 2027-01-01. With an empty file as the ROM, 3.74's kernel sends its 390 blocks, all with the right checksum, and the program starts
-and stops at its first register (`0x8000200C`).
+Done on 2027-01-01. Without the ROM a loader of ours took the kernel's 390 blocks, all with the right checksum, and the program started and
+stopped at its first register (`0x8000200C`). Since the ROM is there it does that itself, and the loader is gone.
 
 ### Stage 2: its program starts
 
@@ -63,7 +62,8 @@ With the ROM: from the loader to "I am ready" (`0xFEDC` in the scratch register)
 the chip is. Needs the clock and power registers, the radio's serial bus, the two 8051 with their programs, and calibration data.
 
 Begun on 2027-01-01, without the ROM: clocks and power, the slow clock, the serial bus with the radios and the analog part as lists of
-registers, the baseband, the pins, and the MAC without an air. The program now gets as far as its first call of the ROM.
+registers, the baseband, the pins, and the MAC without an air. The program got as far as its first call of the ROM. With the ROM, since the
+same day: the chip begins in it, takes the program, and comes to where the two 8051 get theirs.
 
 ### Stage 3: an air for Wi-Fi
 
@@ -77,7 +77,8 @@ The link controller at `0x90010000`, and a keyboard or controller on the other s
 ## 3. The ROM
 
 The program calls 541 places in the ROM and the ROM calls 401 in the program [sum]. Nothing runs without it: the operating system is in
-there. It is not in the update, and no copy is here.
+there. It is not in the update. The owner said yes to copying it, and on 2027-01-01 a kernel program of ours read it from a development kit by
+the first way below; the copy stays with the owner.
 
 - It can be read from a real console. The program itself has an order for that (`0x0086`, read or write a word of the chip's memory), and
   the kernel's driver has a function for it. Nothing in user mode reaches that function.
@@ -85,8 +86,6 @@ there. It is not in the update, and no copy is here.
   wrong, the console would have to be started anew.
 - The file stays with its owner, like keys and firmware: `--wifi-rom <file>`. It is never in this repository, nor is any listing of it.
 - A ROM written by us would be made up again, only deeper down, and about as much work as all else here. Not planned.
-
-This is the owner's to decide. Stage 1 does not need it.
 
 ## 4. Switches
 
@@ -100,8 +99,7 @@ This is the owner's to decide. Stage 1 does not need it.
 
 | | |
 |---|---|
-| The ROM's own loader: what it does before the first block | the ROM |
-| How fast the processor runs. The timers' 8 MHz follow from the program, which divides by 8 and counts microseconds | the ROM's clock tables; the time a real chip takes to start |
+| How fast the processor runs. The timers' 8 MHz follow from the program, which divides by 8 and counts microseconds | the time a real chip takes to start |
 | What an instruction costs | a program of ours on the chip, by the order `0x0086`; not before somebody asks for it |
 | When the bits in the card's status register go | the same |
 | What the two 8051 do in detail | their programs, which are in the file |

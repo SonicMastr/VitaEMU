@@ -41,6 +41,7 @@ protected:
     bool powered() const { return powered_; }
 
     virtual void functions_reset() = 0;
+    virtual std::uint8_t describe(unsigned function, std::uint32_t at) const;     // in the SDIO standard's words
     virtual std::uint8_t read_register(unsigned function, std::uint32_t at) = 0;  // of 1 to 3, below kPort
     virtual void write_register(unsigned function, std::uint32_t at, std::uint8_t value) = 0;
     virtual Bytes read_port(unsigned function, std::uint32_t at, std::size_t size) = 0;

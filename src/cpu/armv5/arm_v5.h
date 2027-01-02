@@ -34,13 +34,16 @@ public:
         kSystem = 0x1F,
     };
 
+    enum class Vectors : std::uint8_t { Low, High };  // at 0, or at 0xFFFF0000
+
     // All must outlive it. What is in none of the memories goes to the bus; what that does not answer stops the run.
-    ArmV5(std::vector<Memory> memories, Bus& peripherals, Diagnostics& diagnostics);
+    // `vectors` is what a pin of the processor says: where it begins. Its program can change that afterwards.
+    ArmV5(std::vector<Memory> memories, Bus& peripherals, Diagnostics& diagnostics, Vectors vectors = Vectors::Low);
 
     // At least one instruction, unless it is asleep.
     RunResult run(std::uint64_t max_cycles) override;
     void set_irq(unsigned line, bool level) override;  // a Line; level-sensitive
-    void reset() override;                             // to address 0, in ARM code, with interrupts off
+    void reset() override;                             // to its first vector, in ARM code, with interrupts off
     std::uint32_t pc() const override { return pc_; }
 
     std::uint32_t reg(unsigned n) const { return n == 15 ? pc_ : r_.at(n); }  // as the current mode sees them
@@ -60,6 +63,7 @@ private:
 
     static Bank bank_of(unsigned mode);
     Bank bank() const { return bank_of(mode_); }
+    std::uint32_t vectors() const;
     void enter(Mode mode, Vector vector, std::uint32_t link);
     void switch_to(unsigned mode);
     std::uint32_t& user_reg(unsigned n);  // as user mode sees it
@@ -101,6 +105,7 @@ private:
     std::size_t last_ = 0;  // where the access before this one went
     Bus& bus_;
     Diagnostics& diag_;
+    Vectors at_reset_;
 
     std::array<std::uint32_t, 16> r_{};  // r_[15] is only the PC as an operand reads it
     std::uint32_t pc_ = 0;               // of the instruction being executed, or of the next one

@@ -31,7 +31,7 @@ private:
         unsigned rate;         // in units of 100 kHz
     };
 
-    void as_the_rom_leaves_it();
+    void begin();
     Clock clock() const;
     void tell();
 

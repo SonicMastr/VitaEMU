@@ -10,7 +10,7 @@ namespace {
 // The card's own registers
 constexpr unsigned kEnable = 0x02, kReady = 0x03, kInterrupts = 0x04, kPending = 0x05, kAbort = 0x06, kBlock = 0x10;
 constexpr unsigned kOfEach = 0x100;                       // bytes of registers that say what each function is
-constexpr std::uint32_t kCis = 0x1000, kCisSize = 0x100;  // the same in the standard's own words
+constexpr std::uint32_t kCis = 0x1000, kCisSize = 0x100;  // where `describe` is read, for each too
 
 Bytes cis(unsigned function) {
     Bytes out;
@@ -70,11 +70,13 @@ void RadioCard::line() {
     }
 }
 
+std::uint8_t RadioCard::describe(unsigned function, std::uint32_t at) const { return cis(function)[at]; }
+
 std::uint8_t RadioCard::read(unsigned function, std::uint32_t at) {
     if (function)
         return read_register(function, at);
     if (at >= kCis && at < kCis + kFunctions * kCisSize)
-        return cis((at - kCis) / kCisSize)[(at - kCis) % kCisSize];
+        return describe((at - kCis) / kCisSize, (at - kCis) % kCisSize);
     if (at >= kOfEach && at < kOfEach * kFunctions) {
         const unsigned f = at / kOfEach;
         const std::uint32_t there = kCis + f * kCisSize;

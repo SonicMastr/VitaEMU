@@ -358,10 +358,10 @@ this page, it is a bug.
 | 425 | Only with `--wifi-rom`: the radio chip's processor runs at 40 MHz, an instruction takes one clock, one more for a load or a multiplication, and a jump three. Its memories answer at once. Of its system control coprocessor there is the control register, which does nothing, and the wait for an interrupt | The program's own start takes 40 MHz for granted and raises it later; what the processor needs for an instruction is not published. Storing the PC gives its address and 12, where the architecture leaves 8 or 12 to the maker | `ArmV5` (`src/cpu/armv5`), `RadioChip` (`src/hw/radio/radio_chip.cpp`); `tests/tests_armv5.cpp`. Against another ARM processor of that architecture, Unicorn's ARM926, 16 million random instructions gave the same | A program of ours on the chip |
 | 426 | The radio chip's timers count at 8 MHz, divided by what two registers say: one for timer 0, one for the other three. A new value for a timer that runs begins it again | The program divides by 8 and then counts microseconds, and has timer 0 come every 10 ms, which gives the 8 MHz. What a timer does with a value while it runs is a guess | `RadioTimers` (`src/hw/radio/radio_timers.cpp`); `radio_timers` | The same |
 | 427 | The radio chip's two copy engines take no time. They know the settings that the program uses, upwards and downwards, bytes and lines of 32, and stop the run at any other | How long a copy takes, and its other settings | `CopyEngines` (`src/hw/radio/copy_engines.cpp`); `radio_copy_engines` | The same |
-| 428 | The radio chip's ROM is not run while it takes the program from the kernel: `ProgramLoader` does that in its place, at once, and has the processor begin at address 0 after the last block. Every reset, the kernel's of the card too, begins with that | The ROM does it itself. Where the processor starts there, what it does before the first block, and when the bits in the card's status register go, is not known | `src/hw/radio/program_loader.cpp`, `SdioFunctions`; `radio_loader`, `radio_chip_runs_a_program`. The kernel's 390 blocks are all taken and their checksums right | A copy of the ROM |
-| 429 | Of the radio chip there is no 8051 of its two radios, no link controller of Bluetooth, no engine for the keys and nothing in the air. At a register that no block here has, and when the program sends a radio's 8051 its program, the run stops. The chip may be up to 20 us behind the console while nobody looks at it | The blocks there are answer what its program asks as it starts; the ROM, which that calls from its start on, no update has | `RadioChip`; `docs/hardware/radio.md`; `radio_chip_*` | A copy of the ROM from a console, which is the owner's to decide, and then block after block as the program asks for them |
+| 428 | The radio chip's straps say that the program comes only from the card, and its processor begins at `0xFFFF0000`, where the ROM's first 64 KB are seen too. Port 0 is ready for a packet when either its own bit or the card's status says so; a transfer takes both away. The address that the card gives for its own description, `0x1000`, is ours, and the ROM finds 0 where it looks for two digits of a name | The ROM has a way for each of six straps, and only this one waits for the kernel. It begins with taking the vectors down from the top, and keeps nothing at the bottom before that. The ROM and the program's Bluetooth half never set the port's own bit | `RadioClocks`, `RadioChip`, `SdioFunctions` (`src/hw/radio`); `radio_chip_*`. With the ROM of a kit's chip the kernel's 390 blocks are all taken and their checksums right | The registers `0x80002000` and `0x80002018` of a console's chip |
+| 429 | Of the radio chip there is no 8051 of its two radios, no link controller of Bluetooth, no engine for the keys and nothing in the air. At a register that no block here has, and when the program sends a radio's 8051 its program, the run stops. The chip may be up to 20 us behind the console while nobody looks at it | The blocks there are answer what its program asks as it starts | `RadioChip`; `docs/hardware/radio.md`; `radio_chip_*` | Block after block, as the program asks for them |
 | 430 | What an SD controller says it is capable of (`0x40`, `0x48`) and its register `0x80` read 0 | A kit's driver prints them on the console's text line when nobody answers a command, as for the first ones to a Wi-Fi chip, and uses none of them | `Sdif::read` (`src/hw/soc/sdif.cpp`); `sdif_registers_a_driver_prints` | What a kit prints there, or a program of ours that reads them |
-| 431 | The radio chip has a crystal of 26 MHz and is of revision B2 (`0x40`), the radio never has its frequency, and its thermometer always says 64. Its multiplier runs at 40 MHz as the program begins | The program knows ten crystals and compares the revision with several; what a console's straps and register say is not known. The 40 MHz it takes for granted | `RadioClocks` (`src/hw/radio/radio_clocks.cpp`); `radio_clocks_*` | Those registers of a console's chip |
+| 431 | The radio chip has a crystal of 26 MHz and is of revision B2 (`0x40`), the radio never has its frequency, and its thermometer always says 64. Its multiplier runs at 40 MHz as the ROM begins | The program knows ten crystals and compares the revision with several; what a console's straps and register say is not known. The 40 MHz the program takes for granted, and how the ROM comes to them is not modelled | `RadioClocks` (`src/hw/radio/radio_clocks.cpp`); `radio_clocks_*` | Those registers of a console's chip |
 | 432 | The radio chip's slow clock has exactly 32,768 Hz, and a measurement of it takes as many whole ticks as the program asks for, and one | That is the clock the program reckons with; a real one is off by a little, which is why it is measured | `SlowClock` (`src/hw/radio/slow_clock.cpp`); `radio_slow_clock*` | The same |
 | 433 | A transfer on the radio chip's serial bus is over at once. The radios and the analog part keep what is written and answer with "ready" where the program waits for that; the crystal's trim is in the middle of its range. No flash or EEPROM is behind it | What each register does in the radio is not published, and the program only waits for a few bits | `RadioSerial`, `RadioUnit` (`src/hw/radio/radio_serial.cpp`, `radio_units.cpp`); `radio_serial*`, `radio_units*` | A program of ours on the chip |
 | 434 | The radio chip's baseband is through with every measurement at once and finds 0 | As with the radios | `RadioBaseband` (`src/hw/radio/radio_baseband.cpp`); `radio_baseband` | The same |
@@ -379,14 +379,14 @@ the row.
 21, 34, 40, 44, 45, 51, 55, 56, 60, 77, 80, 84, 85, 96-98, 102-105, 116, 135, 136, 165-168, 170,
 171, 183, 210, 214, 220, 222, 260, 262, 275, 314, 320, 321, 359.
 
-**Needs a part to measure or to copy from** (220). A development kit, a console, a card, a chip or a
+**Needs a part to measure or to copy from** (221). A development kit, a console, a card, a chip or a
 dump of one: no source we have says what the real one does.
 1, 3-11, 13, 16, 18-20, 23-27, 30, 31, 35, 36, 39, 41, 42, 50, 54, 58, 64, 65, 68, 70, 71, 73, 76,
 82, 83, 87-94, 99-101, 106, 108, 111-113, 117, 123-125, 128-130, 132, 137-139, 141, 142, 144, 151,
 153, 154, 158, 160-163, 169, 173-176, 179, 181, 182, 187-190, 192, 195, 196, 199-204, 206-209,
 211-213, 216, 218, 219, 221, 227, 230, 233-236, 238, 246-256, 261, 263, 266, 268, 272, 274, 276,
 277, 280-286, 288, 292, 296-298, 304-307, 310, 315, 317-319, 323-325, 336-338, 342-345, 358,
-363-374, 377-381, 385, 387-394, 397-403, 405, 407, 409-411, 413, 416, 417, 420, 425-428, 430-436.
+363-374, 377-381, 385, 387-394, 397-403, 405, 407, 409-411, 413, 416, 417, 420, 425-436.
 
 **Not described anywhere, and no program we have uses it** (31). There is nothing to build from and
 nothing to try it with yet.
@@ -399,9 +399,8 @@ the owner's decision; a trace that no tool reads (164); a way of the network ada
 driver does not take (279). Each stops the run or says so if something does ask.
 164, 223, 269, 279.
 
-**Needs a decision by the owner** (8). An activation, a copy of the radio
-chip's ROM, a game card or a card's certificate.
-79, 115, 194, 257, 386, 406, 421, 429.
+**Needs a decision by the owner** (7). An activation, a game card or a card's certificate.
+79, 115, 194, 257, 386, 406, 421.
 
 **Chosen, or of the PC's side, or nothing correct software can notice** (56). These stay unless a
 reason turns up.

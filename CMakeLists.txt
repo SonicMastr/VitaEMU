@@ -426,7 +426,6 @@ target_link_libraries(vitaemu_armv5 PUBLIC vitaemu_core)
 
 add_library(vitaemu_radio STATIC
     src/hw/radio/copy_engines.cpp
-    src/hw/radio/program_loader.cpp
     src/hw/radio/radio_baseband.cpp
     src/hw/radio/radio_chip.cpp
     src/hw/radio/radio_clocks.cpp
