@@ -67,9 +67,8 @@ constexpr std::uint32_t kCullKnown =
 // What a vertex has, beside its place and texture coordinates: a bit for each plane that it gives its distance to, and
 // more for a point's size, its fog and its colours.
 constexpr std::uint32_t kPlanes = 0xFF, kSize = 0x100, kFog = 0x200, kColour1 = 0x400, kColour0 = 0x800;
-constexpr std::uint32_t kTilesAtTheEnd = 0x2000;  // a block of its own, for the tiler: what the end of a scene covers
-constexpr std::uint32_t kNoOutputs =
-    0x00FF'E0F0;  // no vertex has these; bits 7:4 are planes that are not known well enough
+constexpr std::uint32_t kTilesAtTheEnd = 0x2000;   // a block of its own, for the tiler: what the end of a scene covers
+constexpr std::uint32_t kNoOutputs = 0x00FF'E000;  // no vertex has these
 
 // What the runs of a program did, on whatever threads.
 struct Tally {
@@ -554,8 +553,8 @@ struct Renderer::Tile {
     };
     std::vector<Held> held;
     void hold(
-        unsigned samples);   // what the program gave the group's pixels, as far as they are covered at these samples
-    void hide(bool opaque);  // the covered pixels lie over what is held: that is gone, or done before them
+        unsigned samples);  // what the program gave the group's pixels, as far as they are covered at these samples
+    void hide();            // the covered pixels lie over what is held: that is gone
     void leave_held(std::size_t from);
     // Triangles whose tests are done, in order, and that wait for their colours: where a later one gives all of a
     // pixel's colour whatever is there, the programs of those below it need not run for it.
@@ -567,7 +566,8 @@ struct Renderer::Tile {
     std::vector<Waiting> waiting;
     std::vector<std::uint32_t> waiting_lines, seen_lines;  // what is covered, and what of that stays in sight
     void wait(const Triangle& triangle, unsigned first, unsigned last);
-    bool covers(const Shading& shading) const;  // it leaves nothing of what is there
+    void part(const Shading& shading, unsigned first, unsigned last);  // by what is covered in these lines
+    bool covers(const Shading& shading) const;                         // it leaves nothing of what is there
     void shade_waiting(unsigned x, unsigned y);
     bool same_in_all(unsigned line) const;  // this line and the next
 
@@ -1107,6 +1107,11 @@ void Renderer::draw(GpuView& memory, const CodeBases& bases, Target& target, con
                          hex_number(state.outputs) + " and " + hex_number(state.cull));
     }
 
+    // The distance to each plane has a place of its own, but a program writes those that it gives one behind the other.
+    const std::uint32_t planes = state.outputs & kPlanes;
+    if (planes & (planes + 1))
+        throw GpuUnknown("clip planes of which one is left out: " + hex_number(state.outputs));
+
     Draw& draw = of.draw;
     of.begun = true;
     of.words = words;
@@ -1134,7 +1139,7 @@ void Renderer::draw(GpuView& memory, const CodeBases& bases, Target& target, con
     draw.size_at = draw.stride;
     draw.stride += sized ? 1 : 0;
     draw.planes_at = draw.stride;
-    draw.planes = static_cast<unsigned>(std::popcount(state.outputs & kPlanes));
+    draw.planes = static_cast<unsigned>(std::popcount(planes));
     draw.stride += draw.planes;
     if (draw.stride > state.outputs >> 24) {
         throw GpuUnknown("a vertex of " + std::to_string(state.outputs >> 24) + " values that should be " +
@@ -2263,7 +2268,10 @@ void Renderer::set_up(const Draw& draw, unsigned number, const Picture& picture,
         const Face& face = (state.front & kTwoSided) && behind ? back : front;
         if (const std::uint32_t mode = face.front & kLines) {
             // Its sides or its corners, in the way they go round, with the values that the triangle
-            // has there. One without an area has them too if its corners are three; its values are none.
+            // has there. One without an area goes with the sides that are culled, also if none are. Where nothing
+            // is culled, it has them too if its corners are three; its values are none.
+            if (!placed && area == 0)
+                continue;
             const auto same = [&](unsigned m, unsigned n) { return x[m] == x[n] && y[m] == y[n]; };
             if (same(0, 1) || same(1, 2) || same(2, 0))
                 continue;
@@ -3097,15 +3105,11 @@ void Renderer::Tile::hold(unsigned at_samples) {
     }
 }
 
-void Renderer::Tile::hide(bool opaque) {
+void Renderer::Tile::hide() {
     std::erase_if(held, [&](Held& h) {
         unsigned over = 0;
         for (unsigned k = 0; k < samples; k++)
             over |= (covered[k][h.pixel / kTile] >> h.pixel % kTile & 1) << k;
-        if (!opaque && (h.samples & over)) {
-            leave(*view, h.what);
-            return true;
-        }
         h.samples &= static_cast<std::uint8_t>(~over);
         return !h.samples;
     });
@@ -3121,6 +3125,20 @@ void Renderer::Tile::wait(const Triangle& triangle, unsigned first, unsigned las
     waiting.push_back({&triangle, first, last, waiting_lines.size()});
     for (unsigned k = 0; k < samples; k++)
         waiting_lines.insert(waiting_lines.end(), covered[k].begin() + first, covered[k].begin() + last + 1);
+}
+
+void Renderer::Tile::part(const Shading& shading, unsigned first, unsigned last) {
+    for (unsigned line = first; line <= last; line++) {
+        std::uint32_t whole = ~0u;
+        std::uint32_t some = 0;
+        for (unsigned k = 0; k < samples; k++) {
+            whole &= covered[k][line];
+            some |= covered[k][line];
+        }
+        if (!shading.needs_there)
+            parted[line] &= ~whole;
+        parted[line] |= some & ~whole;
+    }
 }
 
 bool Renderer::Tile::covers(const Shading& shading) const {
@@ -3771,6 +3789,10 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
     };
     // Programs that do nothing but give colours need not run for a pixel that something else covers later.
     const bool waits = !picture.reads_memory && !picture.writes_memory && !picture.asks_samples;
+    // Of four samples the mean of 16-bit floats is only made where a pixel is parted. Of whole numbers it is the same.
+    const bool some_stay = picture.samples == 4 && !picture.every && picture.colour.written() &&
+                           picture.colour.channels() == Channels::Halves;
+    const bool marks_parted = picture.asks_samples || some_stay;
     tile.waiting.clear();  // there are some if the last tile failed
     tile.waiting_lines.clear();
     for (const Triangle* const triangle : tile.triangles) {
@@ -3987,15 +4009,19 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
             continue;
         if (waits && !t.shading->late) {
             tile.wait(t, upper, lower);
+            if (marks_parted)
+                tile.part(*t.shading, upper, lower);
             continue;
         }
         const bool opaque = pass == 0;
-        if (!tile.held.empty()) {
+        if (!opaque) {  // the chip shades all that is in sight in the tile first
+            tile.leave_held(0);
+        } else if (!tile.held.empty()) {
             for (unsigned k = 0; k < picture.samples; k++) {  // the lines that it is not in
                 std::fill_n(tile.covered[k].begin(), upper, 0u);
                 std::fill(tile.covered[k].begin() + lower + 1, tile.covered[k].end(), 0u);
             }
-            tile.hide(opaque);
+            tile.hide();
         }
         const std::size_t held = tile.held.size();
         if (t.shading->late) {  // the program first, then the tests
@@ -4003,16 +4029,8 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
         } else {
             tile.shade(*t.shading, &t, tile_x, tile_y, upper, lower, nothing);
         }
-        for (unsigned line = upper; line <= lower && picture.asks_samples; line++) {
-            std::uint32_t whole = ~0u;
-            std::uint32_t some = 0;
-            for (unsigned k = 0; k < picture.samples; k++) {
-                whole &= tile.covered[k][line];
-                some |= tile.covered[k][line];
-            }
-            tile.parted[line] =
-                (t.shading->needs_there ? tile.parted[line] : tile.parted[line] & ~whole) | (some & ~whole);
-        }
+        if (marks_parted)
+            tile.part(*t.shading, upper, lower);
         if (!opaque)
             tile.leave_held(held);
     }
@@ -4066,8 +4084,13 @@ void Renderer::draw_tile(Picture& picture, unsigned tile_x, unsigned tile_y, Til
         }
     } else if (picture.samples > 1) {
         for (unsigned y = 0; y < high; y++) {
+            // The chip does a pixel along with the one 8 away.
+            const std::uint32_t one = some_stay ? ~tile.parted[y] : 0;
+            const std::uint32_t as_it_is = one & ((one & 0x00FF'00FF) << 8 | (one >> 8 & 0x00FF'00FF));
             for (unsigned o = 0; o < tile.words; o++) {
                 for (unsigned x = 0; x < wide; x++) {
+                    if (as_it_is >> x & 1)
+                        continue;
                     const std::size_t at = std::size_t{o * kTile + y} * kTile + x;
                     std::uint32_t of[4];
                     for (unsigned k = 0; k < picture.samples; k++)

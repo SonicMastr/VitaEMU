@@ -1101,6 +1101,11 @@ TEST(gpu_picture_samples) {
           !stops(0, 0x88, 0));
 }
 
+// What puts a number into the n-th of a pixel's words
+std::array<std::uint32_t, 2> constant(std::uint32_t n, std::uint32_t value) {
+    return {0xFCA0'0001 | (value >> 21 & 31) << 4 | (value >> 26) << 12, n << 21 | (value & 0x1F'FFFF)};
+}
+
 // The mean as a dev kit makes it
 TEST(gpu_samples_mean) {
     const auto mean = [](Channels channels, bool one, std::array<std::uint32_t, 4> of) {
@@ -1140,12 +1145,7 @@ TEST(gpu_samples_mean) {
         s.places = 0xEAA2'6E26;
         s.mean = 0x40'0000;
         s.format = format;
-        s.pixels = {kStart};
-        for (std::uint32_t n = 0; n < 2; n++) {
-            s.pixels.push_back({0xFCA0'0001 | ((n ? high : low) >> 21 & 31) << 4 | ((n ? high : low) >> 26) << 12,
-                                n << 21 | ((n ? high : low) & 0x1F'FFFF)});
-        }
-        s.pixels.push_back(kEnd);
+        s.pixels = {kStart, constant(0, low), constant(1, high), kEnd};
         s.draw(sheet(-1, -1, 10.5f / 40.0f - 1.0f, 1, 0, 0, 0, 0, 1), {0, 1, 2, 3}, 3);
         s.render();
         std::uint64_t out = 0;
@@ -1157,6 +1157,32 @@ TEST(gpu_samples_mean) {
     CHECK(drawn(0xE081'0000, 0x80FF'7F01, 0, 4) == 0xBFFF'3F00 && drawn(0x8081'0000, 0xFF, 0, 1) == 0x7F &&
           drawn(0x3081'0000, 0x8000'0003, 0, 4) == 0xBF80'0001);
     CHECK(drawn(0x3001'0000, 0x00FF'FFFF, 0, 2) == 0x7BEF && throws<GpuUnknown>([&] { drawn(0x1081'0000, 0, 0, 4); }));
+}
+
+// Of a pixel that one shape gave all four samples a dev kit does not make the mean of 16-bit floats: the bits stay as
+// they are. It looks at two pixels at a time, 8 apart in the tile. Of two samples it makes it always.
+TEST(gpu_picture_mean_of_one_shape) {
+    const auto drawn = [](bool four) {  // up to the middle of pixel 10
+        Scene s;
+        s.picture = s.put(Words(2 * Scene::kWidth * Scene::kHeight, 0), 4096);
+        s.samples = four ? 0xC000'0000 : 0x4000'0000;
+        s.places = four ? 0xEAA2'6E26 : 0xCC44;
+        s.mean = 0x40'0000;
+        s.format = 0x0101'0000;
+        // The largest number, and -0, one too small and one with bits that no result has
+        s.pixels = {kStart, constant(0, 0x8000'7BFF), constant(1, 0x8001'7C01), kEnd};
+        s.draw(sheet(-1, -1, 10.5f / 40.0f - 1.0f, 1, 0, 0, 0, 0, 1), {0, 1, 2, 3}, 3);
+        s.render();
+        std::array<std::uint64_t, 16> out{};
+        s.memory().read(s.picture + 20 * Scene::kWidth * 8, out.data(), sizeof out);
+        return out;
+    };
+    constexpr std::uint64_t kAsGiven = 0x8001'7C01'8000'7BFF;
+    const auto four = drawn(true);
+    CHECK(four[0] == kAsGiven && four[1] == kAsGiven && four[3] == kAsGiven && four[9] == kAsGiven);
+    CHECK(four[2] == 0x0000'7E00'0000'7E00);  // pixel 10 has two colours
+    CHECK(four[4] == 0x0000'7E00'0000'7E00);  // here the two triangles of the sheet meet, whose colour is the same
+    CHECK(drawn(false)[1] == 0x0000'7E00'0000'7BFF);
 }
 
 TEST(gpu_picture_interpolates) {
@@ -1851,7 +1877,7 @@ TEST(gpu_picture_stencil_apart) {
         Words bytes(1);
         s.memory().read(depth + 4 * (10 * 96 + 28), words.data(), 4);
         s.memory().read(stencil + 10 * 96 + 28, bytes.data(), 4);
-        CHECK(words[0] == (apart ? 0x00C0'0000u : 0x5AC0'0000u));
+        CHECK(words[0] == 0x5AC0'0000);  // either way, as on a dev kit
         CHECK(bytes[0] == (apart ? 0x5A5A'5A5A : 0xABAB'ABAB));
     }
 }
@@ -2113,19 +2139,18 @@ TEST(gpu_picture_clip_planes) {
     whole.outputs = 8u << 24 | 0x1000;
     whole.draw(all, {0, 1, 2, 3}, 3);
     whole.render();
-    for (const std::vector<Plane>& planes :
-         {std::vector<Plane>{{0, 0}}, {{3, 1}}, {{2, 0}, {3, 1}}, {{1, 1}, {2, 0}}, {{0, 0}, {1, 1}, {2, 0}, {3, 1}}}) {
+    for (unsigned last = 0; last < 8; last++) {  // the last one cuts what is left, those before it what is below
+        std::vector<Plane> planes(last + 1);
+        for (unsigned number = 0; number < last; number++)
+            planes[number] = {number, 1};
+        planes[last] = {last, 0};
         Scene s;
         prepared(s, planes);
         s.draw(all, {0, 1, 2, 3}, 3);
         s.render();
-        bool right = false;
-        bool upper = false;
-        for (const Plane& plane : planes)
-            (plane.channel ? upper : right) = true;
         for (unsigned y = 0; y < Scene::kHeight; y++) {
             for (unsigned x = 0; x < Scene::kWidth; x++) {
-                if ((right && x < 40) || (upper && y >= 24)) {
+                if (x < 40 || (last && y >= 24)) {
                     CHECK(s.at(x, y) == kNone);
                 } else {  // the same values, which are worked out anew
                     for (unsigned c = 0; c < 32; c += 8) {
@@ -2136,10 +2161,11 @@ TEST(gpu_picture_clip_planes) {
             }
         }
     }
-    // A dev kit does not cut at the last one by what the program gives, and between were none measured
-    for (const unsigned plane : {4u, 5u, 6u, 7u}) {
+    // Where one is left out, a dev kit reads those behind it from where the program wrote nothing
+    for (const std::vector<Plane>& planes :
+         {std::vector<Plane>{{1, 1}}, {{7, 1}}, {{0, 0}, {2, 1}}, {{2, 0}, {3, 1}}}) {
         Scene s;
-        prepared(s, {{0, 0}, {plane, 1}});
+        prepared(s, planes);
         s.draw(all, {0, 1, 2, 3}, 3);
         CHECK(throws<GpuUnknown>([&] { s.render(); }));
     }
@@ -2153,13 +2179,13 @@ TEST(gpu_picture_clip_planes) {
     CHECK(outside.at(2, 24) == kNone && outside.at(10, 40) == kNone);
     // Lines are cut as well. A point is there as a whole, or not at all.
     Scene lines;
-    prepared(lines, {{2, 0}});
+    prepared(lines, {{0, 0}});
     lines.front = 0x00D0'0000 | 0x8000;
     lines.draw(sheet(-1, 0, 1, 1, 0, 1, 1, 1, 1), {0, 1}, 1);
     lines.render();
     CHECK(lines.at(38, 23) == kNone && lines.at(41, 23) == 0xFFFF'FFFF && lines.at(78, 23) == 0xFFFF'FFFF);
     Scene points;
-    prepared(points, {{2, 0}}, 0x100);
+    prepared(points, {{0, 0}}, 0x100);
     points.front = 0x00D0'0000 | 0x1'8000;
     points.corners_program.insert(
         points.corners_program.end() - 1,
@@ -2614,7 +2640,7 @@ TEST(gpu_picture_pixels_write) {
         return corners({dot(from, 0, from - 0.5f, 0, 0, 1, z), dot(to, 0, to - 0.5f, 0, 0, 1, z),
                         dot(from, 48, from - 0.5f, 0, 0, 1, z), dot(to, 48, to - 0.5f, 0, 0, 1, z)});
     };
-    enum Second { None, Opaque, OpaqueWrites, Translucent, Behind, Late };
+    enum Second { None, Opaque, OpaqueWrites, Translucent, Behind, Late, ClearBetween, ClearBelow };
     const auto drawn = [&](Second second, bool four = false) {
         Scene s;
         s.plain_values();
@@ -2633,13 +2659,19 @@ TEST(gpu_picture_pixels_write) {
         s.draw(line(0, 60, 0), {0, 1, 2, 3}, 3);
         s.constants = {kThere, 0x22};
         s.pixels = second == OpaqueWrites || second == Late ? both : usual;
+        if (second == ClearBetween || second == ClearBelow) {
+            s.front |= 1u << 25;
+            s.draw(line(4, 10, second == ClearBetween ? -0.25f : 0.5f), {0, 1, 2, 3}, 3);
+            s.front = 0x00C0'0000;
+            s.draw(line(0, 60, -0.5f), {0, 1, 2, 3}, 3);
+        }
         if (second == Translucent)
             s.front |= 1u << 25;
         if (second == Late) {  // its depth is 1, behind all that is there
             s.front |= 5u << 25;
             s.pixels.insert(s.pixels.begin() + 1, {{0xFCA0'F1C0, 0x20'0000}, {0xFB30'0000, 0xF000'4000}});
         }
-        if (second != None)
+        if (second != None && second != ClearBetween && second != ClearBelow)
             s.draw(line(20, 80, second == Behind ? 0.5f : -0.5f), {0, 1, 2, 3}, 3);
         s.render();
         Words after(128);
@@ -2657,6 +2689,11 @@ TEST(gpu_picture_pixels_write) {
         CHECK(is(drawn(Translucent, four), 0x11, 0x11, kNothing));
         CHECK(is(drawn(Behind, four), 0x11, 0x11, kNothing));
         CHECK(is(drawn(Late, four), 0x11, 0x11, 0x22));  // which only stays where nothing is but the background
+        // Something clear has all of its tile shaded that is in sight by then, as on a dev kit; if hidden, nothing.
+        const Words between = drawn(ClearBetween, four);
+        CHECK(std::ranges::all_of(between.begin(), between.begin() + 32, [](auto word) { return word == 0x11; }) &&
+              std::ranges::all_of(between.begin() + 32, between.end(), [](auto word) { return word == kNothing; }));
+        CHECK(std::ranges::all_of(drawn(ClearBelow, four), [](auto word) { return word == kNothing; }));
     }
 }
 
@@ -3056,12 +3093,7 @@ TEST(gpu_picture_surfaces) {
                 std::array<float, 4> read[2]{};
                 for (unsigned which = 0; which < 2; which++) {
                     registers(f.kind, which, out, read[which]);
-                    s.pixels = {kStart};
-                    for (std::uint32_t n = 0; n < 2; n++) {
-                        s.pixels.push_back({0xFCA0'0001 | (out[n] >> 21 & 31) << 4 | (out[n] >> 26) << 12,
-                                            n << 21 | (out[n] & 0x1F'FFFF)});
-                    }
-                    s.pixels.push_back(kEnd);
+                    s.pixels = {kStart, constant(0, out[0]), constant(1, out[1]), kEnd};
                     if (which == 0) {
                         s.draw(sheet(-1, -1, 1, 1, 0, 0, 0, 0, 1), {0, 1, 2, 3}, 3);
                     } else {
@@ -3208,12 +3240,7 @@ TEST(gpu_picture_packed) {
         s.format = format;
         s.mean = dither;
         s.gamma = gamma;
-        s.pixels = {kStart};
-        for (std::uint32_t n = 0; n < 2; n++) {
-            s.pixels.push_back({0xFCA0'0001 | ((n ? high : low) >> 21 & 31) << 4 | ((n ? high : low) >> 26) << 12,
-                                n << 21 | ((n ? high : low) & 0x1F'FFFF)});
-        }
-        s.pixels.push_back(kEnd);
+        s.pixels = {kStart, constant(0, low), constant(1, high), kEnd};
         s.draw(sheet(-1, -1, 1, 1, 0, 0, 0, 0, 1), {0, 1, 2, 3}, 3);
         s.render();
         std::uint32_t out = 0;
@@ -3599,18 +3626,25 @@ TEST(gpu_picture_outlines) {
     // Of two sides each has its own way
     const std::vector<bool> both = lit_as(kSides, 1, 0, 0x800, 0, {0, 1, 2, 1, 2, 3});  // the second is a back
     CHECK(!both[20 * Scene::kWidth + 14] && both[25 * Scene::kWidth + 35]);
-    // Three corners on one line still have sides; of two places nothing is left
-    for (const auto& [last, much] : {std::pair{40.5f, 21u}, {20.5f, 0u}}) {
+    // Three corners on one line still have sides where the vertices are on the screen already, and none with the
+    // viewport; of two places nothing is left. As on a dev kit
+    const auto on_one_line = [](bool placed, float last) {
+        const auto at = [placed](float x) {
+            return placed ? corner(x, 9.5f, 0.5f, 1, 1, 1, 1, 1) : dot(x, 9.5f, 1, 1, 1);
+        };
         Scene s;
         s.front = line_front(1) ^ kSides;
+        s.cull = placed ? 0x1'0000 : 0;
         s.pixels = {kStart, {0xFCA0'0001, 0xFF}, kEnd};
-        s.draw(corners({dot(20.5f, 9.5f, 1, 1, 1), dot(30.5f, 9.5f, 1, 1, 1), dot(last, 9.5f, 1, 1, 1)}), {0, 1, 2}, 0);
+        s.draw(corners({at(20.5f), at(30.5f), at(last)}), {0, 1, 2}, 0);
         s.render();
         unsigned drawn = 0;
         for (unsigned x = 0; x < Scene::kWidth; x++)
             drawn += s.at(x, 9) == 0xFF;
-        CHECK(drawn == much);
-    }
+        return drawn;
+    };
+    CHECK(on_one_line(true, 40.5f) == 21 && on_one_line(true, 20.5f) == 0);
+    CHECK(on_one_line(false, 40.5f) == 0 && on_one_line(false, 20.5f) == 0);
     // The values are the triangle's own at each pixel, not those along the side
     Scene s;
     s.front = (line_front(3) ^ kSides);
@@ -4010,9 +4044,11 @@ TEST(gpu_picture_sprites) {
     for (const auto& [last, place] : {std::pair{35.5f, 0u}, {5.5f, 0x7FFF'FF00u}}) {
         Scene s;
         ready(s, 0x3'0000);
+        s.cull = 0x1'0000;  // on the screen already
         s.pixels = {kStart, show(0, 0), kEnd};
-        s.draw(corners({dot(10.5f, 5.5f, 1, 0, 5), dot(40.5f, 5.5f, 1, 0, 5), dot(20.5f, last, 1, 0, 5)}), {0, 1, 2},
-               0);
+        s.draw(corners({corner(10.5f, 5.5f, 0.5f, 1, 1, 0, 5, 1), corner(40.5f, 5.5f, 0.5f, 1, 1, 0, 5, 1),
+                        corner(20.5f, last, 0.5f, 1, 1, 0, 5, 1)}),
+               {0, 1, 2}, 0);
         s.render();
         CHECK(s.at(10, 5) == place && s.at(40, 5) == place && s.at(20, static_cast<unsigned>(last)) == place &&
               s.at(20, 20) != place);

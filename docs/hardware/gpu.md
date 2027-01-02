@@ -204,7 +204,7 @@ What libgxm lets a program ask for and VitaEMU cannot do, so that the run stops 
 | A cube map that does not clamp; Y, Cb and Cr in three planes with copies of less than 16 pixels a line | what is outside; the library lets these through unchecked or has them only for programs of older SDKs |
 | Transfers of swizzled Y, Cb and Cr with two channels a pixel | how the pairs lie: on a dev kit every second block of 16 pixels stays as it was, and one of the three orders gives pixels of a place further; that was one picture of 16 x 16 |
 | A fourth coordinate or alpha, a fog, or the place in a texture that the pixel program wants and the vertex program does not give | what is there instead; the library only warns. Of the first three values it is known: 0 |
-| Clip planes 4 to 7 | see "Clip planes" |
+| Clip planes of which one is left out, such as plane 1 without plane 0 | see "Clip planes" |
 
 `STANDINS.md`, 391, says what programs on a dev kit would settle it.
 
@@ -405,7 +405,8 @@ What a program writes (`gpu_picture_vertices_write`, `gpu_picture_pixels_write`)
   that writes and reads the same place in one run finds what it wrote itself.
 - The chip shades an opaque pixel only when nothing opaque lies over it any more. So what an opaque pixel's program
   writes waits here until the tile is done, and is dropped if another opaque pixel covers all of its samples. Where
-  something is drawn that needs the colour below it, what lies there is written first (`STANDINS.md`, 395).
+  something is drawn that needs the colour below it, if only in one pixel, all that is in sight in the 32 x 32 tile by
+  then is written first, as on a dev kit. If that shape is hidden itself, nothing is.
 - Tiles write line by line, one after the other, so that it is the same every time. On the chip they do not.
 - A pixel that is taken away by its program, or fails a test that comes after it, writes nothing.
 
@@ -448,7 +449,8 @@ Cr are half as wide and high as its Y, rounded up.
 
 A texture can have smaller copies of itself: bits 20:17 of the first word are how many more (15: made with none at
 all). It is a limit: with more than the picture has sizes the last is that of a single pixel. The library refuses
-that, but a program with streams of its own gives 14 for all of its textures. Swizzled, they follow the picture
+that, but a program with streams of its own gives 14 for all of its textures, and a dev kit then reads the single pixel
+at every level past it (`gpu_texture_copies`). Swizzled, they follow the picture
 without a gap, each half as wide and high as the one before (the pictures in the firmware's own files prove the
 order); linear and tiled ones are spaced as for the powers of 2 that hold the picture. Bit 9 mixes the two nearest
 ones; without it the nearest one is read. Bits 26:21 are added to the level, in eighths, 31 being nothing. A least
@@ -590,8 +592,10 @@ A sample right on a left or an upper side belongs to the triangle, one right on 
 **Clip planes.** A vertex program can give the distances to eight planes of its own (`CLP0` to `CLP7`). What has a
 distance below 0 to one of them is cut off, in the same way as at the near and the far plane. The instruction that works a distance out is a dot product with bit 54 set and the plane's number in bits 36:34,
 and writes it where the vertex has it; the compiler's programs have the two always agree, and only the place counts here.
-Without the viewport nothing is cut, on a dev kit as well. It was asked about planes 0 to 3. Plane 7 alone did not cut there
-by what the program gave, though that was the same as for plane 0; why is not known, so planes 4 to 7 stop the run.
+Without the viewport nothing is cut, on a dev kit as well. All eight planes cut there in the same way, as long as the
+program gives them from plane 0 on without leaving one out. The chip reads the distance to plane 5 from the sixth place behind
+the other values, but the compiler has a program write those that it gives one behind the other. So with plane 5 alone it
+reads what nobody has written there. What that is cannot be known, and the run stops.
 
 **The depth** of a corner is z / w times the viewport's third scale, plus its offset. With W buffering 1 / w takes the place of
 z / w; the shape is cut by z as before. The depth is not held below 1, in memory neither: with a w of 0.25 it may be 2.5. A
@@ -694,9 +698,10 @@ vertex program that gives no size stops. In a point at a triangle's corner the p
 
 Polygon mode 5 draws a triangle's sides as lines, mode 6 its corners as points, in the way that the
 triangle goes round, if it is not culled. The width of either is in bits 31:28 of the depth word,
-less one. The values are those that the triangle has at that place, not those of the ends. A
-triangle whose corners are three on one line is drawn so too; one with two corners in the same place
-is not. Where a triangle's edges are marked, only the sides that are there are drawn. For its
+less one. The values are those that the triangle has at that place, not those of the ends, and the pixels' program
+is told the triangle's side. A
+triangle whose corners are three on one line is drawn so too where nothing is culled, which is without the viewport. With
+the viewport it is not, whatever the cull mode. One with two corners in the same place is never drawn. Where a triangle's edges are marked, only the sides that are there are drawn. For its
 corners as points `0x100` is the first one, `0x200` the second and `0x400` the third. All of that is as on a dev kit, to the bit
 (`gpu_picture_marked_edges`).
 
@@ -713,7 +718,15 @@ and else once for each, with the same values.
 
 The same bit with one sample a pixel makes the picture half as large each way: memory gets the mean of every 2 x 2
 pixels, rounded like that of four samples (`gpu_picture_half_as_large`). A dev kit gives a quarter for one white pixel, at each of the
-four places. How the background is taken from such a surface is not known; here each pixel of it is that of four (`STANDINS.md`, 396).
+four places. The background gives each pixel what such a surface has at half its place, so each pixel of it is that of
+four, there as well.
+
+The mean of 16-bit floats is made in full only where it is needed. With four samples a pixel that one shape gave all of
+them goes to memory as it is, so that very small numbers, -0 and the bits of what is not a number stay. The chip does two pixels at a
+time, 8 apart in the tile, and if either is not of one shape alone, both go through the sums. There very small numbers and -0
+become 0, and what is not a number `7E00`; so does a sum beyond the largest number, though a quarter of it would fit.
+With two samples every pixel goes through the sum. In 20 pictures with such values all 20,480 pixels are a dev kit's
+(`gpu_picture_mean_of_one_shape`).
 
 A program that asks for its samples (constant 84) can see how the chip decides that: it does not compare the
 colours, but goes by whether one shape gave the pixel all of its samples. If so the program runs once and has a bit for each
@@ -803,12 +816,12 @@ Tests: `gpu_units_page_lists`, `gpu_units_geometry_memory`, `gpu_units_scenes_ap
   bit 20 enabled, bits 21-23 and 24-26 the depth's type (float, 24 bit, 16 bit).
 - Beside a depth of 24 bits, bit 0 of the stencil's address says that the stencil has a plane of its own there, a byte
   a sample. libgxm sets it for `S8D24` with stencil data. VitaMips draws from such a plane and into it, and its sample
-  67 passes on a console; it does not when the stencil goes into the depth's word. Without the bit it is in the upper
-  eight bits of that word (assumed, as are zeros there with the bit: `STANDINS.md`, 418;
-  `gpu_picture_stencil_apart`).
+  67 passes on a console; it does not where only the depth's word has the stencil. The upper eight bits of that word
+  get the stencil with the bit and without it, as on a dev kit; with the bit they are not read (`gpu_picture_stencil_apart`).
 - A row may be shorter than the picture. What is past its end then lies where the next row begins, and the
   tile that comes later has the last word (assumed: `STANDINS.md`, 417; `gpu_picture_short_depth_rows`). In tiles it
-  stops the run.
+  stops the run. On a dev kit `sceGxmBeginScene` refuses such a surface (`805B0003`), so no program was found that shows
+  what the chip does.
 - Depth of 16 and 24 bits is cut off, not rounded; the largest number stands for 1.
 - Only those parts of 32 x 32 samples are stored in which there is some shape, if only at its edge
   and whether or not it has a pixel there. The others stay as they are in memory, unless bit 8 of the
@@ -1076,11 +1089,12 @@ picture by `gpu_units_beside_a_picture`, and that its share is not counted twice
 
 ## What was measured
 
-In December 2026 twenty-two programs of our own ran on a dev kit with modified firmware and wrote down
+In December 2026 and on the first of January 2027 programs of our own ran on a dev kit with modified firmware and wrote down
 what its GPU gives: textures, transfers, the arithmetic of the shaders,
 triangles, lines and points at odd places, two and four samples, depth with a bias, and the formats
 of colour surfaces; then every blend, clip planes, W buffering, marked edges, colours at the corners, constants that tell a
-program where it runs, and how many shapes fit in the geometry memory. The same was then done here and compared. What this
+program where it runs, and how many shapes fit in the geometry memory; last, all eight clip planes, what programs of hidden
+pixels write, the stencil in memory, and means of numbers at the edges. The same was then done here and compared. What this
 file says of mixing, rounding, lines, points, facing, samples, bias and special values is what that showed. What still
 differs:
 

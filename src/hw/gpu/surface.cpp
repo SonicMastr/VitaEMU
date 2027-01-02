@@ -17,7 +17,7 @@ constexpr std::uint32_t kLoadForced = 0x2, kStoreForced = 0x4, kLoadTiled = 0x10
                         kEnabled = 0x10'0000;
 // The lowest bit: there is no colour, only depth is drawn. Nothing comes of it here.
 constexpr std::uint32_t kKnown = 0x07FF'F7FF;
-// Of the stencil's address: it has a place of its own, also beside a depth of 24 bits.
+// Of the stencil's address: it has a plane of its own, also beside a depth of 24 bits, and is read from there.
 constexpr std::uint32_t kApart = 1;
 }  // namespace
 
@@ -117,9 +117,8 @@ void DepthSurface::store(unsigned x, unsigned y, const Sample& sample) const {
         if (store_.format == Format::Short) {
             v = to_fixed(sample.depth, 0xFFFF);
         } else if (store_.format == Format::Packed) {
-            v = to_fixed(sample.depth, 0xFF'FFFF);
-            if (store_.packed)
-                v |= static_cast<std::uint32_t>(sample.stencil) << 24;
+            // The stencil is in there even if it has a plane of its own as well.
+            v = to_fixed(sample.depth, 0xFF'FFFF) | static_cast<std::uint32_t>(sample.stencil) << 24;
         } else {
             v = std::bit_cast<std::uint32_t>(sample.depth) & 0x7FFF'FFFF;
             if (store_.planes & kMask)
