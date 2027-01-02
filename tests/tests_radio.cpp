@@ -6,6 +6,8 @@
 #include <memory>
 #include <string>
 
+#include "hw/radio/bluetooth_link.h"
+#include "hw/radio/bluetooth_radio.h"
 #include "hw/radio/copy_engines.h"
 #include "hw/radio/radio_baseband.h"
 #include "hw/radio/radio_chip.h"
@@ -300,7 +302,7 @@ TEST(radio_units_say_when_they_are_ready) {
     Diagnostics& diag = around.diag;
     WifiRadio wifi(around.wires);
     AnalogPart analog(diag);
-    BluetoothRadio bluetooth(diag);
+    BluetoothRadio bluetooth(around.wires);
     wifi.write(0xC7, 0x03);
     CHECK(wifi.read(0xC7) == 0x03 && wifi.read(0xC8) == 0x01);
     wifi.write(0xC7, 0x05);
@@ -313,25 +315,28 @@ TEST(radio_units_say_when_they_are_ready) {
     bluetooth.write(0x16F, 0x0F);
     CHECK(bluetooth.read(0x170) == 0x0F);
     CHECK(!diag.stopped());
-    bluetooth.load(0x8000, 0x1384);
+    bluetooth.load(0x4000, 2);  // nothing is known to be there
     CHECK(diag.stopped());
 }
 
-// A radio with a program of ours in its 8051
+// As the chip's processor gives a radio a program or a table: its length, all of it, and the sum of its bytes
+void upload(RadioUnit& radio, std::uint16_t to, const Bytes& data, unsigned wrong = 0) {
+    const auto size = static_cast<std::uint16_t>(data.size());
+    unsigned sum = size % 256 + size / 256 + wrong;
+    radio.load(to, size);
+    for (std::uint16_t at = 0; at < size; at += 2) {
+        radio.load(to + at, rd16(data, at));
+        sum += data[at] + data[at + 1];
+    }
+    radio.load(to, static_cast<std::uint16_t>(sum));
+}
+
+// The Wi-Fi radio with a program of ours in its 8051
 struct Radio {
     Around around;
     WifiRadio wifi{around.wires};
 
-    explicit Radio(const Bytes& program, unsigned wrong = 0) {
-        const auto size = static_cast<std::uint16_t>(program.size());
-        unsigned sum = size % 256 + size / 256 + wrong;
-        wifi.load(0x8000, size);
-        for (std::uint16_t at = 0; at < size; at += 2) {
-            wifi.load(0x8000 + at, rd16(program, at));
-            sum += program[at] + program[at + 1];
-        }
-        wifi.load(0x8000, static_cast<std::uint16_t>(sum));
-    }
+    explicit Radio(const Bytes& program, unsigned wrong = 0) { upload(wifi, 0x8000, program, wrong); }
     void wait(Picoseconds time) {
         around.scheduler.advance(time);
         CHECK(!around.diag.stopped());
@@ -421,6 +426,175 @@ TEST(radio_wifi_has_something_to_do) {
     wifi.write(0x02, 5);
     radio.wait(50 * kUs);
     CHECK(wifi.read(0x1A0) == 2 && wifi.read(0x1A1) == 0x80 && radio.around.scheduler.events() == 0);
+}
+
+// The Bluetooth radio with a program of ours, which begins at address 100 of its 8051
+struct Bluetooth {
+    Around around;
+    BluetoothRadio radio{around.wires};
+
+    explicit Bluetooth(const Bytes& program) { upload(radio, 0x8000, program); }
+    void wait(Picoseconds time) {
+        around.scheduler.advance(time);
+        CHECK(!around.diag.stopped());
+    }
+};
+
+TEST(radio_bluetooth_takes_a_program) {
+    // State 21; counts in register 1A0 until it is stopped
+    const Bytes program = {0x75, 0xC1, 0x21,  // MOV C1, #21
+                           0x90, 0x3D, 0xA0,  // MOV DPTR, #3DA0
+                           0xE0, 0x04, 0xF0,  // MOVX A, @DPTR; INC A; MOVX @DPTR, A
+                           0x80, 0xFB};       // SJMP the MOVX
+    Bytes even = program;
+    even.push_back(0);
+    Bluetooth bluetooth(even);
+    BluetoothRadio& radio = bluetooth.radio;
+    CHECK(radio.read(0x46) == 0x20);
+    upload(radio, 0xC000, Bytes(0x100, 0x55));
+    CHECK(radio.read(0x46) == 0x60);
+
+    bluetooth.wait(1 * kMs);
+    CHECK(radio.read(0x1A0) == 0 && bluetooth.around.scheduler.events() == 0);
+    radio.write(0x02, 0x07);  // is held still
+    bluetooth.wait(1 * kMs);
+    CHECK(radio.read(0x1A0) == 0);
+    radio.write(0x02, 0x06);
+    bluetooth.wait(40 * kUs);
+    CHECK(radio.read(0x1A0) == 56 && radio.read(0x56) == 0x21);  // 7 cycles for each, of 100 ns
+    radio.write(0x02, 0x04);
+    bluetooth.wait(1 * kMs);
+    CHECK(radio.read(0x1A0) == 56 && radio.read(0x56) == 0 && bluetooth.around.scheduler.events() == 0);
+
+    upload(radio, 0x8000, even, 1);
+    CHECK(radio.read(0x46) == 0xE0);
+    upload(radio, 0x8000, even);
+    CHECK(radio.read(0x46) == 0x60);
+    radio.reset();
+    CHECK(radio.read(0x46) == 0 && radio.read(0x59) == 0x7F);
+}
+
+TEST(radio_bluetooth_measures) {
+    const Bytes program = {0x90, 0x3D, 0x00,        // 00  MOV DPTR, #3D00
+                           0x75, 0xC2, 0x1E,        // 03  MOV C2, #1E      the oscillator
+                           0xE5, 0xF3, 0xF0, 0xA3,  // 06  MOV A, F3; MOVX @DPTR, A; INC DPTR
+                           0xE5, 0xF4, 0xF0, 0xA3,  // 0A  MOV A, F4; the same
+                           0xE5, 0xF5, 0xF0, 0xA3,  // 0E  the filter
+                           0xE5, 0xF6, 0xF0, 0xA3,  // 12
+                           0xE5, 0xC8, 0xF0, 0xA3,  // 16  the comparators
+                           0xE5, 0xF2, 0xF0, 0xA3,  // 1A  the current
+                           0x75, 0xC0, 0x20,        // 1E  MOV C0, #20      the balance
+                           0xE5, 0xF2, 0xF0, 0xA3,  // 21
+                           0x75, 0xED, 0x30,        // 25  MOV ED, #30      the thermometer
+                           0xE5, 0xF2, 0xF0, 0xA3,  // 28
+                           0x90, 0x2D, 0x05, 0xF0,  // 2C  MOV DPTR, #2D05; MOVX @DPTR, A
+                           0xE4, 0xE0,              // 30  CLR A; MOVX A, @DPTR
+                           0x90, 0x3D, 0x08, 0xF0,  // 32  MOV DPTR, #3D08; MOVX @DPTR, A
+                           0x75, 0xC1, 0x0F,        // 36  MOV C1, #0F
+                           0x75, 0xEB, 0x01,        // 39  MOV EB, #1
+                           0xD2, 0xB5,              // 3C  SETB P3.5
+                           0x80, 0xFE};             // 3E  SJMP itself
+    Bluetooth bluetooth(program);
+    BluetoothRadio& radio = bluetooth.radio;
+    radio.write(0x6E, 0x1E);
+    radio.write(0x82, 0x40);
+    radio.write(0x94, 0x87);  // the first is too high, and the fourth
+    radio.write(0x96, 0x78);
+    radio.write(0x5E, 0x2A);
+    radio.write(0x7B, 0x15);
+    radio.write(0x77, 0x20);
+    radio.write(0x02, 0x06);
+    bluetooth.wait(50 * kUs);
+    const auto result = [&](std::uint16_t n) { return radio.read(0x100 + n); };
+    CHECK((result(0) | result(1) << 8) == 80 * 0x1E + 30 * 2);
+    CHECK((result(2) | result(3) << 8) == 0x1000 - 0x20 * 0x40);
+    CHECK(result(4) == 0xE9 && result(5) == 0x15 && result(6) == 0x80 && result(7) == 64 && result(8) == 64);
+    CHECK(radio.read(0x56) == 0x0F);
+    bluetooth.wait(50 * kUs);
+    CHECK(bluetooth.around.scheduler.events() == 0);  // it rests
+}
+
+TEST(radio_bluetooth_link_counts_slots) {
+    Around around;
+    BluetoothRadio radio(around.wires);
+    BluetoothLink link(around.wires, radio);
+    constexpr Picoseconds kSlot = 625 * kUs;
+    constexpr std::uint32_t kLine = 1u << 21;
+    around.scheduler.advance(100 * kUs);
+    link.reset();
+    link.write(0x120, 2, 2);
+    CHECK(around.lines == kLine);  // this timer has nothing to count
+    link.write(0x880, 2, 0);
+    link.write(0x882, 2, 3);
+    CHECK(!around.lines && link.read(0x882, 2) == 3 && link.read(0x160, 2) == 0);
+    around.scheduler.advance(2 * kSlot);
+    CHECK(!around.lines && link.read(0x882, 2) == 1 && link.read(0x808, 4) == 1);
+    around.scheduler.advance(kSlot);
+    CHECK(around.lines == kLine && link.read(0x882, 2) == 0 && link.read(0x160, 2) == 2);
+    link.write(0x120, 2, 0);
+    CHECK(!around.lines && link.read(0x160, 2) == 0 && around.scheduler.events() == 0);
+
+    link.write(0x120, 2, 3);
+    link.write(0x880, 2, 1);
+    link.write(0x882, 2, 9);
+    around.scheduler.advance(kSlot);
+    CHECK(around.lines == kLine && link.read(0x160, 2) == 1);
+    link.reset();
+    CHECK(!around.lines && link.read(0x808, 4) == 0 && around.scheduler.events() == 0);
+}
+
+TEST(radio_bluetooth_link_has_a_clock_for_each_link) {
+    Around around;
+    BluetoothRadio radio(around.wires);
+    BluetoothLink link(around.wires, radio);
+    constexpr Picoseconds kStep = 1250 * kUs;
+    around.scheduler.advance(25 * kStep);
+    CHECK(link.read(0x808, 4) == 25 && link.read(0x868, 4) == 25 && link.read(0x87E, 2) == 0);
+    link.write(0x868, 2, 0xFFFF);
+    link.write(0x86A, 2, 0x3FF);
+    CHECK(link.read(0x868, 4) == 0x3FF'FFFF && link.read(0x808, 4) == 25 && link.read(0x848, 4) == 25);
+    around.scheduler.advance(2 * kStep);
+    CHECK(link.read(0x868, 4) == 1 && link.read(0x808, 4) == 27);
+    link.write(0x844, 2, 10);
+    CHECK(link.read(0x844, 2) == 10 && link.read(0x824, 2) == 0);
+    link.reset();
+    CHECK(link.read(0x868, 4) == 0);
+}
+
+TEST(radio_bluetooth_link_reaches_the_radio) {
+    Around around;
+    BluetoothRadio radio(around.wires);
+    BluetoothLink link(around.wires, radio);
+    link.write(0xC44, 4, 0x4433'2211);
+    link.write(0xC40, 1, 0xA0);
+    CHECK(link.read(0xC41, 1) == 0);
+    link.write(0xC41, 1, 0x40 | 2 << 3 | 1);  // writes three, from 1A0 on
+    CHECK(link.read(0xC41, 1) == (4 | 2 << 3 | 1));
+    CHECK(radio.read(0x1A0) == 0x11 && radio.read(0x1A1) == 0x22 && radio.read(0x1A2) == 0x33 && !radio.read(0x1A3));
+    radio.write(0x0A3, 0x55);
+    link.write(0xC40, 1, 0xA2);
+    link.write(0xC41, 1, 0xC0 | 1 << 3);  // reads two, from A2 on
+    CHECK(link.read(0xC41, 1) & 4 && link.read(0xC44, 4) == 0x4433'5500);
+}
+
+TEST(radio_bluetooth_link_keeps_its_settings) {
+    Around around;
+    BluetoothRadio radio(around.wires);
+    BluetoothLink link(around.wires, radio);
+    link.write(0x010, 4, 0xC000'1234);
+    link.write(0x003, 1, 0x0E);
+    link.write(0x006, 1, 1);
+    CHECK(link.read(0x010, 4) == 0xC000'1234 && link.read(0x012, 2) == 0xC000 && link.read(0x013, 1) == 0xC0);
+    CHECK(link.read(0x002, 2) == 0x0E00 && link.read(0x006, 2) == 1);
+    link.write(0x030, 2, 0x1F);
+    CHECK(link.read(0x030, 2) == 0 && link.read(0x020, 4) == 0);
+    CHECK(throws<UnmappedOffset>([&] { link.read(0x034, 2); }));
+    CHECK(throws<UnmappedOffset>([&] { link.write(0x808, 2, 1); }));
+    CHECK(!around.diag.stopped());
+    link.write(0x120, 2, 4);  // that one is a connection's
+    CHECK(around.diag.stopped());
+    link.reset();
+    CHECK(link.read(0x010, 4) == 0);
 }
 
 TEST(radio_mac_without_an_air) {

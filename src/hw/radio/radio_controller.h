@@ -21,7 +21,7 @@ class RadioUpload {
 public:
     enum class State : std::uint8_t { Comes, Right, Wrong };
 
-    // `into` begins with what goes to offset 0; an offset is below 0x8000, and so much must be there.
+    // `into` begins with what goes to offset 0. What has no room there is counted all the same.
     State take(std::uint16_t offset, std::uint16_t value, std::span<std::uint8_t> into);
     void reset() { left_.reset(); }
 
@@ -45,6 +45,7 @@ public:
     void stop();
     void catch_up();
     void set_interrupt(bool active);  // INT0
+    void rest() { cpu_.sleep(); }     // until it is interrupted
 
 private:
     void plan();

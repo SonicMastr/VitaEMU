@@ -1,9 +1,8 @@
 #include "hw/radio/wifi_front_end.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
-
-#include "cpu/mcs51/mcs51.h"
 
 namespace vitaemu {
 
@@ -93,14 +92,17 @@ constexpr int kBestOffset = 0x100, kOffsetsPerCoarse = 16;
 constexpr int kBestPeak = 8, kHighest = 0x80, kPerStep = 8;
 }  // namespace
 
+WifiFrontEnd::WifiFrontEnd(Registers registers, std::function<void(bool)> on_interrupt)
+    : RadioFrontEnd(kRadio, kThere, registers), on_interrupt_(std::move(on_interrupt)) {}
+
 std::uint8_t WifiFrontEnd::comparators(std::uint16_t at) const {
     std::uint8_t out = 0;
     for (const Search& search : kSearches) {
         const bool on = !search.paths || (kept(search.paths) & search.path);
-        if (search.comparator == at && on && registers_[search.at] < search.best)
+        if (search.comparator == at && on && registers()[search.at] < search.best)
             out |= search.bit;
     }
-    if (at == kFollowed.comparator && registers_[kFollowed.at] != kFollowed.best)
+    if (at == kFollowed.comparator && registers()[kFollowed.at] != kFollowed.best)
         out |= kApart;
     return out;
 }
@@ -113,7 +115,7 @@ std::uint8_t WifiFrontEnd::offset_comparators() const {
 
 std::uint8_t WifiFrontEnd::detector() const {
     return static_cast<std::uint8_t>(kHighest -
-                                     kPerStep * std::min(std::abs(registers_[kPeak] - kBestPeak), kBestPeak));
+                                     kPerStep * std::min(std::abs(registers()[kPeak] - kBestPeak), kBestPeak));
 }
 
 std::uint8_t WifiFrontEnd::radio_register(std::uint16_t at) const {
@@ -125,14 +127,14 @@ std::uint8_t WifiFrontEnd::radio_register(std::uint16_t at) const {
         const std::uint8_t state = kept(kState);
         return (state == kFirstWait ? kAtFirstWait : 0) | (state == kSecondWait ? kAtSecondWait : 0);
     }
-    default: return registers_[at];
+    default: return registers()[at];
     }
 }
 
 std::uint8_t WifiFrontEnd::special(std::uint8_t n) const {
     switch (n) {
     case kPort1: return (kept(n) & kLimit) | offset_comparators() | (kept(kPort3) & kConvert ? kConverted : 0);
-    case kPort3: return (kept(n) & ~kInputs) | (registers_[kPower] & kOn ? kSwitchedOn : 0);
+    case kPort3: return (kept(n) & ~kInputs) | (registers()[kPower] & kOn ? kSwitchedOn : 0);
     case kFine: return kept(kOffsetLow) % kOffsetsPerCoarse;
     case kCoarse: return static_cast<std::uint8_t>((kept(kOffsetHigh) << 8 | kept(kOffsetLow)) / kOffsetsPerCoarse);
     case kDetector: return detector();
@@ -144,33 +146,11 @@ std::uint8_t WifiFrontEnd::special(std::uint8_t n) const {
 void WifiFrontEnd::set_special(std::uint8_t n, std::uint8_t value) {
     kept(n) = value;
     if (n == kState && value == kIdle)
-        registers_[kEvents] |= kCameToIdle;
+        registers()[kEvents] |= kCameToIdle;
     if (n == kState && value == kThirdWait)
-        registers_[kEvents] |= kCameToThirdWait;
+        registers()[kEvents] |= kCameToThirdWait;
     if (n == kPort0 || n == kMoreCauses)
         line();
-}
-
-std::uint8_t WifiFrontEnd::number(Addr offset) const {
-    const auto n = static_cast<std::uint8_t>(offset);
-    if (offset < Mcs51::kSpecial || std::ranges::find(kThere, n) == kThere.end())
-        throw UnmappedOffset(name(), offset);
-    return n;
-}
-
-std::uint32_t WifiFrontEnd::read(Addr offset, unsigned /*size*/) {
-    if (offset >= kRadio && offset < kRadio + kRegisters)
-        return radio_register(static_cast<std::uint16_t>(offset - kRadio));
-    return special(number(offset));
-}
-
-void WifiFrontEnd::write(Addr offset, unsigned /*size*/, std::uint32_t value) {
-    const auto byte = static_cast<std::uint8_t>(value);
-    if (offset >= kRadio && offset < kRadio + kRegisters) {
-        registers_[offset - kRadio] = byte;
-    } else {
-        set_special(number(offset), byte);
-    }
 }
 
 void WifiFrontEnd::ask(Cause cause) {

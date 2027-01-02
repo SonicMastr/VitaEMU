@@ -1,7 +1,7 @@
 # The console's radio chip, as it is: Marvell 88W878S running its own program
 
 Date: 2027-01-01. Status: asked for by the owner ("an actual model of the Marvell 88W878S-BKB2 chip"). Stage 1 is built with this
-text, and stage 2 is under way with a copy of the chip's ROM (section 3).
+text, and stage 2 with a copy of the chip's ROM (section 3).
 
 Marks: **[file]** seen in the console's own files. **[sum]** psp2's reconstruction does this; facts only, no text taken. **[spec]** a
 public standard. **[linux]** names that Linux's driver for the family (`mwifiex`, SD8787) uses. **[guess]** ours to confirm.
@@ -63,7 +63,7 @@ the chip is. Needs the clock and power registers, the radio's serial bus, the tw
 
 Begun on 2027-01-01, without the ROM: clocks and power, the slow clock, the serial bus with the radios and the analog part as lists of
 registers, the baseband, the pins, and the MAC without an air. The program got as far as its first call of the ROM. With the ROM, since the
-same day: the chip begins in it, takes the program, and comes to where the two 8051 get theirs.
+same day: the chip begins in it, takes the program, gives the two 8051 theirs, and answers the kernel's first questions.
 
 ### Stage 3: an air for Wi-Fi
 

@@ -58,7 +58,9 @@ public:
     std::uint8_t psw() const;
     void set_psw(std::uint8_t value) { psw_ = value; }
     std::span<std::uint8_t, kRamSize> ram() { return ram_; }
-    bool sleeping() const { return power_ & kIdle; }  // until an interrupt is taken
+    // Until an interrupt is taken: its program's doing, or somebody else's.
+    void sleep() { power_ |= kIdle; }
+    bool sleeping() const { return power_ & kIdle; }
 
     // Its clock, in machine cycles since the reset. Whoever lets it sleep says how long.
     std::uint64_t now() const { return now_; }

@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "hw/radio/bluetooth_link.h"
+#include "hw/radio/bluetooth_radio.h"
 #include "hw/radio/copy_engines.h"
 #include "hw/radio/radio_baseband.h"
 #include "hw/radio/radio_clocks.h"
@@ -78,14 +80,13 @@ struct RadioChip::Chip {
     std::shared_ptr<SlowClock> slow_clock = std::make_shared<SlowClock>(wires, [this] { clocks->raise(kAwake); });
     WifiRadio wifi{wires};
     AnalogPart analog{diag};
-    BluetoothRadio bluetooth{diag};
+    BluetoothRadio bluetooth{wires};
     std::shared_ptr<RadioSerial> serial = std::make_shared<RadioSerial>(RadioSerial::Units{wifi, analog, bluetooth});
     std::shared_ptr<RadioMac> mac = std::make_shared<RadioMac>(wires);
     std::shared_ptr<RadioBaseband> baseband = std::make_shared<RadioBaseband>();
     std::shared_ptr<RadioPins> pins = std::make_shared<RadioPins>();
-    // The program reads here after it has changed a clock, to wait for that, and throws the answer away.
-    std::shared_ptr<RegisterList> bus_end = std::make_shared<RegisterList>(
-        "radio chip bus", std::map<Addr, RegisterList::Kind>{{0, RegisterList::Kind::ReadZero}});
+    std::shared_ptr<BluetoothLink> link = std::make_shared<BluetoothLink>(wires, bluetooth);
+    std::shared_ptr<Ram> link_memory = std::make_shared<Ram>(BluetoothLink::kMemorySize);
     // Of this one only is known that the program sets bit 7 once, as it starts.
     std::shared_ptr<RegisterList> latch = std::make_shared<RegisterList>(
         "radio chip latch", std::map<Addr, RegisterList::Kind>{{0, RegisterList::Kind::ReadWrite}});
@@ -122,7 +123,8 @@ struct RadioChip::Chip {
         bus.map_device(0x9000'0800, RadioSerial::kSize, serial);
         bus.map_device(0x9000'0C70, 4, latch);
         bus.map_device(0x9000'2000, RadioBaseband::kSize, baseband);
-        bus.map_device(0x9001'4000, 4, bus_end);
+        bus.map_device(0x9001'0000, BluetoothLink::kSize, link);
+        bus.map_ram(0x9001'4000, link_memory, 0, BluetoothLink::kMemorySize, "radio chip Bluetooth link memory");
         bus.set_observer(&diag);
         interrupts->on_change = [this](bool irq, bool fiq) {
             cpu.set_irq(ArmV5::kIrq, irq);
@@ -143,11 +145,12 @@ struct RadioChip::Chip {
         mac->reset();
         baseband->reset();
         pins->reset();
+        link->reset();
         latch->reset();
         wifi.reset();
         analog.reset();
         bluetooth.reset();
-        for (const auto& memory : {program, data, packets})
+        for (const auto& memory : {program, data, packets, link_memory})
             std::ranges::fill(memory->bytes(), std::uint8_t{0});
         cpu.reset();
     }

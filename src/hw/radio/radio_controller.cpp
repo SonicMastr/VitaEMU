@@ -23,8 +23,10 @@ RadioUpload::State RadioUpload::take(std::uint16_t offset, std::uint16_t value, 
         left_ = value;
         sum_ = 0;
     } else {
-        into[offset] = low(value);
-        into[offset + 1] = high(value);
+        if (offset + 1u < into.size()) {
+            into[offset] = low(value);
+            into[offset + 1] = high(value);
+        }
         *left_ -= std::min(*left_, kEachTime);
     }
     sum_ = static_cast<std::uint16_t>(sum_ + low(value) + high(value));

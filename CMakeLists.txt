@@ -430,11 +430,15 @@ add_library(vitaemu_mcs51 STATIC
 target_link_libraries(vitaemu_mcs51 PUBLIC vitaemu_core)
 
 add_library(vitaemu_radio STATIC
+    src/hw/radio/bluetooth_front_end.cpp
+    src/hw/radio/bluetooth_link.cpp
+    src/hw/radio/bluetooth_radio.cpp
     src/hw/radio/copy_engines.cpp
     src/hw/radio/radio_baseband.cpp
     src/hw/radio/radio_chip.cpp
     src/hw/radio/radio_clocks.cpp
     src/hw/radio/radio_controller.cpp
+    src/hw/radio/radio_front_end.cpp
     src/hw/radio/radio_interrupts.cpp
     src/hw/radio/radio_mac.cpp
     src/hw/radio/radio_pins.cpp

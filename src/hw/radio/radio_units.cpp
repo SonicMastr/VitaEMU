@@ -12,7 +12,6 @@ enum AnalogRegister : std::uint16_t {
     kTrimControl = 0x34,
     kRegulatorControl = 0x39,
 };
-enum BluetoothRegister : std::uint16_t { kMemories = 0x16F, kMemoriesReady = 0x170 };
 
 constexpr std::uint8_t kSuppliesUp = 0x66;
 constexpr std::uint8_t kMeasureTrim = 0x06, kTrimMeasured = 1u << 6, kMiddle = 51;
@@ -44,11 +43,6 @@ std::uint8_t AnalogPart::read(std::uint16_t at) {
     case kRegulator: return RadioUnit::read(kRegulatorControl) & kRegulate ? kRegulates : 0;
     default: return RadioUnit::read(at);
     }
-}
-
-// Each of its four memories is ready when it is told to be.
-std::uint8_t BluetoothRadio::read(std::uint16_t at) {
-    return at == kMemoriesReady ? RadioUnit::read(kMemories) & 0xF : RadioUnit::read(at);
 }
 
 }  // namespace vitaemu
