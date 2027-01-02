@@ -1,0 +1,144 @@
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index 1514ef05..1261869d 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1453,6 +1453,7 @@ typedef enum uc_vita_forget {
+ #define UC_VITA_MEMORY_WALKED 0x200  /* the MMU is on: the address went through the tables */
+ #define UC_VITA_MEMORY_PAGE_SHIFT 10 /* 0: 4 KiB, 1: 64 KiB, 2: 1 MiB, 3: 16 MiB */
+ #define UC_VITA_MEMORY_DEVICE 0x1000 /* and not strongly ordered */
++#define UC_VITA_MEMORY_ALIGNED 0x2000 /* SCTLR.A: no misaligned access, whatever the memory is */
+ 
+ typedef struct uc_vita_touched {
+     uint32_t address;
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index e204846f..bcc59023 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -986,6 +986,24 @@ static void tlb_add_large_page(CPUArchState *env, int mmu_idx,
+     env_tlb(env)->d[mmu_idx].vita_large |= size > 0x100000 ? ~0ull : 1ull << (vaddr >> 20 & 63);
+ }
+ 
++/*
++ * VitaEMU: a misaligned access there is an abort: to a device, to strongly ordered memory and, with SCTLR.A, to any. Such
++ * memory never has the fast way, which does not look.
++ */
++static inline bool vita_strict(uint32_t memory)
++{
++    return !(memory & UC_VITA_MEMORY_NORMAL) || (memory & UC_VITA_MEMORY_ALIGNED);
++}
++
++/* VitaEMU: and whether this is one. What names its own alignment has been looked at already. */
++static inline bool vita_misaligned(const CPUTLBEntry *entry, target_ulong addr, MemOp op, MemOp asked)
++{
++    const unsigned elements = (asked & MO_VITA_ELEMENTS) >> MO_VITA_ELEMENTS_SHIFT;
++    const unsigned bits = elements ? MIN(elements - 1, op & MO_SIZE) : op & MO_SIZE;
++
++    return unlikely(addr & ((1 << bits) - 1)) && !(asked & MO_AMASK) && vita_strict(entry->vita_memory);
++}
++
+ /* Add a new TLB entry. At most one entry for a given virtual address
+  * is permitted. Only a single TARGET_PAGE_SIZE region is mapped, the
+  * supplied size is only used by tlb_flush_page.
+@@ -1080,6 +1098,9 @@ void tlb_set_page_with_attrs(CPUState *cpu, target_ulong vaddr,
+ 
+     wp_flags = cpu_watchpoint_address_matches(cpu, vaddr_page,
+                                               TARGET_PAGE_SIZE);
++    if (is_ram && cpu->uc->vita_system && vita_strict(cpu->vita.memory)) {
++        wp_flags |= BP_MEM_ACCESS;
++    }
+ 
+     index = tlb_index(env, mmu_idx, vaddr_page);
+     te = tlb_entry(env, mmu_idx, vaddr_page);
+@@ -1323,7 +1344,8 @@ static bool victim_tlb_hit(CPUArchState *env, size_t mmu_idx, size_t index,
+         cmp = *(target_ulong *)((uintptr_t)vtlb + elt_ofs);
+ #endif
+ 
+-        if (cmp == page) {
++        /* VitaEMU: one with flags is as good */
++        if (tlb_hit_page(env->uc, cmp, page)) {
+             /* Found entry in victim tlb, swap tlb and iotlb.  */
+             CPUTLBEntry tmptlb, *tlb = &env_tlb(env)->f[mmu_idx].table[index];
+ 
+@@ -1827,6 +1849,9 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
+ 
+     paddr = entry->paddr | (addr & ~TARGET_PAGE_MASK);
+     if (uc->vita_system && !code_read) {
++        if (vita_misaligned(entry, addr, op, get_memop(oi))) {
++            cpu_unaligned_access(env_cpu(env), addr, access_type, mmu_idx, retaddr);
++        }
+         goto vita_mapped; /* VitaEMU: as in store_helper */
+     }
+     mr = uc->memory_mapping(uc, paddr);
+@@ -2468,6 +2493,9 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+     }
+ 
+     if (uc->vita_system) {
++        if (vita_misaligned(entry, addr, op, get_memop(oi))) {
++            cpu_unaligned_access(env_cpu(env), addr, MMU_DATA_STORE, mmu_idx, retaddr);
++        }
+         /* VitaEMU: there are no hooks, and memory or a device everywhere */
+         goto vita_mapped;
+     }
+diff --git a/qemu/include/exec/memop.h b/qemu/include/exec/memop.h
+index e1207c8c..05ffc002 100644
+--- a/qemu/include/exec/memop.h
++++ b/qemu/include/exec/memop.h
+@@ -78,6 +78,9 @@ typedef enum MemOp {
+     MO_ALIGN_64 = 6 << MO_ASHIFT,
+     /* VitaEMU: it is hardly ever unaligned. That is no fault, but takes the slow way. */
+     MO_VITA_EVEN = 1 << 7,
++    /* VitaEMU: of which elements it is made, 1 for bytes to 3 for words, if they are not as large as it. */
++    MO_VITA_ELEMENTS_SHIFT = 8,
++    MO_VITA_ELEMENTS = 3 << MO_VITA_ELEMENTS_SHIFT,
+ 
+     /* Combinations of the above, for ease of use.  */
+     MO_UB    = MO_8,
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index 51e25c82..d267f870 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -9908,6 +9908,9 @@ static uint32_t vita_attributes(CPUARMState *env, ARMMMUIdx mmu_idx, bool walked
+     if (sctlr & SCTLR_I) {
+         all |= UC_VITA_MEMORY_FETCH_ON;
+     }
++    if (sctlr & SCTLR_A) {
++        all |= UC_VITA_MEMORY_ALIGNED;
++    }
+     if (!walked) {
+         return all; /* strongly ordered */
+     }
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index de2b40c8..ef5b55fd 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -3793,6 +3793,7 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+     int mmu_idx;
+     MemOp endian;
+     MemOp align = 0; /* VitaEMU: of the first access, the others follow it */
++    MemOp elements;
+     TCGv_i32 addr;
+     TCGv_i32 tmp;
+     TCGv_i32 tmp2;
+@@ -3846,6 +3847,8 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+         if (size == 3 && (interleave | spacing) != 1) {
+             return 1;
+         }
++        /* VitaEMU: one of 64 bits is read and written as two words */
++        elements = (MIN(size, 2) + 1) << MO_VITA_ELEMENTS_SHIFT;
+         /* For our purposes, bytes are always little-endian.  */
+         if (size == 0) {
+             endian = MO_LE;
+@@ -3867,11 +3870,11 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+                     int tt = rd + reg + spacing * xs;
+ 
+                     if (load) {
+-                        gen_aa32_ld_i64(s, tmp64, addr, mmu_idx, endian | size | align);
++                        gen_aa32_ld_i64(s, tmp64, addr, mmu_idx, endian | size | align | elements);
+                         neon_store_element64(tcg_ctx, tt, n, size, tmp64);
+                     } else {
+                         neon_load_element64(tcg_ctx, tmp64, tt, n, size);
+-                        gen_aa32_st_i64(s, tmp64, addr, mmu_idx, endian | size | align);
++                        gen_aa32_st_i64(s, tmp64, addr, mmu_idx, endian | size | align | elements);
+                     }
+                     align = 0;
+                     tcg_gen_add_i32(tcg_ctx, addr, addr, tmp2);

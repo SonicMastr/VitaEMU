@@ -994,6 +994,19 @@ ArmStep thumb_32(std::uint32_t c, std::uint32_t address) {
 
 }  // namespace
 
+ArmBranch arm_branch(const ArmStep& s) {
+    switch (s.kind) {
+    case K::Branch: return ArmBranch::Direct;
+    case K::BranchIf: return ArmBranch::If;
+    case K::Call: return ArmBranch::Call;
+    case K::Jump:
+        if (s.writes & r(14))
+            return ArmBranch::CallIndirect;
+        return s.reads & (r(13) | r(14)) ? ArmBranch::Return : ArmBranch::Indirect;
+    default: return ArmBranch::None;
+    }
+}
+
 ArmStep arm_step(std::uint32_t code, ArmCode written, std::uint32_t address) {
     ArmStep s;
     if (written == ArmCode::Thumb16) {

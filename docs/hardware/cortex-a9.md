@@ -53,11 +53,13 @@ Each on this Unicorn in system mode, by the test named:
 | `wfe`, `sev` and the event register, in every encoding, conditional ones too | `arm_wfe_event_register`, `arm_sev_reported`, `arm_wfe_encodings`, `arm_events_in_it_block`, `arm_wfe_interrupts` |
 | Thumb-2 reached by `blx`: `movw`/`movt`, `ldrd`/`strd`, IT blocks, `cbz` | `arm_thumb2_vfp_neon` |
 | VFP and NEON after CPACR and FPEXC.EN; undefined before | `arm_thumb2_vfp_neon` |
+| No vectors of the VFP's: while FPSCR has a length every calculation of the VFP is undefined, and FPEXC.DEX says that this was why. Loads, stores, moves from and to the core's registers and NEON go on ([Cortex-A9 FPU manual](https://documentation-service.arm.com/static/5e8e13b4fd977155116a35eb), DDI 0408I, 2.5.3) | `arm_vfp_has_no_vectors` |
 | The MMU with short descriptors: sections and small pages, TTBCR.N = 2, AFE, domains as clients; translation fault to the guest with DFSR and DFAR; ATS1CPR and PAR; a device reached through a virtual address | `arm_mmu_short_descriptors` |
 | PAR says what the memory is, of sections, small and large pages: how each cache keeps it, whether the cores share it, a device, strongly ordered | `arm_mmu_translation_tells_memory` |
 | A 64 KiB page is one page from end to end, also when SCTLR was written without its fixed bits | `arm_mmu_large_page` |
 | `ldrex`/`strex`/`clrex` | `arm_ldrex_strex` |
 | A misaligned address is a data abort, with nothing done, for the instructions that ask for an aligned one even with SCTLR.A clear: 4 bytes for `ldm`, `stm`, `ldrd`, `strd`, `rfe`, `srs` and the VFP's loads and stores, for NEON's what the instruction names | `arm_aligned_only` |
+| So is any other misaligned address in memory that is a device or strongly ordered, which is all of it with the MMU off, and with SCTLR.A set in all memory. NEON's loads and stores that name no alignment ask for that of their elements, 4 bytes for one of 64 bits | `arm_aligned_by_memory` |
 | Code changed behind the core's back is run after ICIALLU, ICIALLUIS or ICIMVAU, through either address of RAM mapped twice, and in the middle of a run | `arm_code_dropped_on_invalidate`, `arm_code_dropped_through_alias`, `arm_code_dropped_in_own_block` |
 | What is invalidated for every core is reported | `arm_shared_maintenance_reported` |
 | A prefetch abort from the guest's own page tables goes to the guest, with IFSR and IFAR | `arm_exception_storm_ends` |
@@ -80,7 +82,8 @@ Everything else in the table worked as Unicorn stood after patches 0001 to 0003.
 | CLIDR | `0x09000003`: level 1 only, separate caches | QEMU's model. The level 2 cache is a separate device (PL310), not seen here |
 | CTR | `0x80038003` | QEMU's model |
 | PMCR (`c9, 0, c12, 0`) read-only part | `0x41093000`: implementer ARM, ID code 9, 6 event counters | The Cortex-A9 manual; the kernel saves six counters with every thread |
-| Other ID registers (ID_PFR, ID_MMFR, ID_ISAR, MVFR, FPSID) | as in Unicorn's `cortex_a9_initfn` | QEMU's model |
+| MVFR0 | `0x10110222` | The same manual for a unit without vectors, and 32 registers with NEON |
+| Other ID registers (ID_PFR, ID_MMFR, ID_ISAR, MVFR1, FPSID) | as in Unicorn's `cortex_a9_initfn` | QEMU's model |
 
 The SCU base (CBAR, `p15, 4, c15, c0, 0`) is QEMU's, zero; nothing has read it.
 
@@ -378,20 +381,41 @@ counter fits the timers, but does not say how long a Vita takes for one piece of
 
 | Events | |
 |---|---|
-| `0x04`, `0x06`, `0x07`, `0x72` | loads and stores, by instruction |
+| `0x06`, `0x07`, `0x72` | loads, stores, and both together, by instruction |
+| `0x04` | the doublewords that they touch: seven words from an address at the start of one are 4 |
+| `0x0F` | loads and stores of a word or halfword at a misaligned address |
 | `0x09`, `0x0A`, `0x0B`, `0x93` | exceptions, returns from them, writes of CONTEXTIDR, IRQ and FIQ |
-| `0x0C`, `0x0D`, `0x12` | what changes the pc, immediate branches, branches; one not taken counts as a branch only |
-| `0x11`, `0x68` | cycles, instructions |
+| `0x0C`, `0x0D`, `0x12` | what changes the pc, immediate branches, branches; one not taken counts as a branch only, and an `isb` in the first two |
+| `0x6E` | returns from functions: `bx lr`, and what loads the pc from the stack |
+| `0x11`, `0x68` | cycles, instructions; an `isb` is two of these, a move to or from `cp15` none |
+| `0x70`, `0x71` | operations of the two pipes that calculate |
+| `0x73`, `0x74` | instructions of the floating-point unit, and of NEON |
 | `0x63`, `0x64` | `strex` that stored, and that did not |
 | `0x90`, `0x91`, `0x92` | `isb`, `dsb`, `dmb` |
 | `0x00` | software, through PMSWINC |
 | `0xA0` to `0xA5` | the preload engine: lines asked for, lines skipped, flushes, channels done, channels lost to a full FIFO, channels programmed |
 | misses, stalls, wrong predictions, Java | stay at 0: there is none of it (`docs/STANDINS.md`, 314); the first three count with `--arm-caches` |
 
-A counter that is to run on any other event (misaligned accesses, a class of instruction, an
-external line) stops the run, and so does asking for the overflow interrupt: no module does by itself.
+**What one instruction counts for was measured on a dev kit**, with loops of a thousand of one kind and a counter on each event
+(2027-01-01, 129 loops). `arm_group()` (`src/cpu/arm/arm_group.cpp`) puts an instruction into one of 29 groups when it is translated, and a table
+says what one of each counts for. So the code only has to count the groups. An instruction that is skipped because of its condition counts in its group too, as on the kit, but
+not as a load, a store or a misaligned access. Some of what the kit showed is not what the names of the events say:
+
+- A multiplication of words is two operations of the main pipe, a long one two of both. A shift by a register makes a
+  calculation two operations.
+- A load or store that writes its address back, `bl` and `bx` are an operation of a pipe that calculates as well; `ldm`, `stm` and plain
+  `ldr` and `str` are none.
+- A load or store of several registers is one instruction, and one misaligned access at most.
+- A `strex` that fails touches no doubleword.
+
+A simple calculation goes to the pipe that is free, and which one that is depends on what runs beside it. Here each gets half of it. Otherwise
+128 of the 129 loops count as on the kit; the one that does not is a skipped `mul`. What is assumed beyond them is in `docs/STANDINS.md`, 314.
+
+A counter that is to run on any other event (an external line, a number that the manual does not have) stops the run, and so does asking for the
+overflow interrupt: no module does by itself.
 What the code itself does is counted by the translated code, and only from the first time a counter asks for it, so a run that does not
-use them is not slowed. Tested by `arm_performance_monitor`, `arm_performance_events`, `arm_performance_refusals`.
+use them is not slowed. Tested by `arm_performance_monitor`, `arm_performance_events`, `arm_performance_accesses`,
+`arm_performance_device`, `arm_performance_groups`, `arm_performance_refusals`.
 
 ## Breakpoints and watchpoints
 

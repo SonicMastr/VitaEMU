@@ -108,6 +108,10 @@ struct ArmStep {
 
 ArmStep arm_step(std::uint32_t code, ArmCode written, std::uint32_t address);
 
+// Which branch it is for the branch predictor.
+enum class ArmBranch : std::uint8_t { None, If, Direct, Call, CallIndirect, Return, Indirect };
+ArmBranch arm_branch(const ArmStep& s);
+
 // What of an instruction a core remembers (ArmWay): kind, link, wide, and in `to` the address in a Branch.
 ArmWay arm_way(std::uint32_t code, ArmCode written, std::uint32_t address);
 

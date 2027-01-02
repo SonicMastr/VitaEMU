@@ -359,19 +359,9 @@ ArmHint arm_hint(const ArmInstruction& at) {
     Following code(at);
     const ArmStep first = code.step;
     ArmHint hint;
-    switch (first.kind) {
-    case ArmKind::Branch: hint.branch = ArmBranch::Direct; return hint;
-    case ArmKind::BranchIf: hint.branch = ArmBranch::If; return hint;
-    case ArmKind::Call: hint.branch = ArmBranch::Call; return hint;
-    case ArmKind::Jump:
-        if (first.writes & 1u << 14) {
-            hint.branch = ArmBranch::CallIndirect;
-        } else {
-            hint.branch = first.reads & (1u << 13 | 1u << 14) ? ArmBranch::Return : ArmBranch::Indirect;
-        }
+    hint.branch = arm_branch(first);
+    if (hint.branch != ArmBranch::None)
         return hint;
-    default: break;
-    }
     Work work;
     const int there = work.begin(first).result;
     std::uint32_t wanted = first.writes & ~ArmStep::kFlags;

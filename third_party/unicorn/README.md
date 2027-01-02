@@ -773,3 +773,27 @@ On an ARM64 host the check of 0055 for a whole LDM or STM lost the page: the mas
 TLB: then any address with the same low bits was taken for it.
 
 - `qemu/tcg/aarch64/tcg-target.inc.c`.
+
+### 0062-misaligned-by-memory.patch
+
+A misaligned access to a device, to strongly ordered memory and, with SCTLR.A, to any memory is a data abort, as on a
+Cortex-A9. Such memory leaves the fast way of the TLB, which does not look; normal memory keeps it. NEON's loads and stores
+that name no alignment ask for that of their elements. A page that has flags is found in the victim TLB, too.
+
+- `qemu/accel/tcg/cputlb.c`, `qemu/include/exec/memop.h`, `qemu/target/arm/helper.c`, `translate.c`, `unicorn.h`.
+
+### 0063-processor-events.patch
+
+For the performance monitor the code counts the instructions by their kind, which the owner gives with the cost of each
+(0030): a number below 32, the last ones for returns from functions. It counts the doublewords that loads and stores touch, and
+their misaligned accesses. An access that is begun anew because it is to a device counts once.
+
+- `qemu/target/arm/translate.c`, `qemu/accel/tcg/translator.c`, `translate-all.c`, `qemu/include/exec/translator.h`,
+  `qemu/include/hw/core/cpu.h`, `unicorn.h`.
+
+### 0064-no-vfp-vectors.patch
+
+The Cortex-A9's VFP has no vectors. MVFR0 says so, and while FPSCR has a length every calculation of the VFP is undefined and
+sets FPEXC.DEX, which a write of FPEXC keeps or clears. A stride alone changes nothing.
+
+- `qemu/target/arm/cpu.c`, `translate.c`, `translate-vfp.inc.c`.

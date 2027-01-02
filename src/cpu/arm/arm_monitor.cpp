@@ -33,18 +33,24 @@ std::optional<std::uint64_t> count_of(unsigned event, const ArmCounts& n) {
     case 0x65: return n.evictions;
     case 0x81: return n.store_waits;
     case 0x85: return n.near_data_misses * 4 + n.table_walks * 3;
-    case 0x04: return n.accesses;  // the data cache is looked at
+    case 0x04: return n.doublewords;  // the data cache is looked at
     case 0x06: return n.loads;
     case 0x07: return n.stores;
     case 0x09: return n.exceptions;
     case 0x0A: return n.returns;
     case 0x0B: return n.contexts;
-    case 0x0C: return n.jumps;
-    case 0x0D: return n.immediate_branches;
+    case 0x0C: return n.jumps + n.isb;
+    case 0x0D: return n.immediate_branches + n.isb;
+    case 0x0F: return n.misaligned;
     case 0x11: return n.clocks;
-    case 0x12: return n.branches;
-    case 0x68: return n.instructions;
-    case 0x72: return n.accesses;  // instructions for the load and store unit
+    case 0x12: return n.of.branches;
+    case 0x68: return n.of.instructions;
+    case 0x6E: return n.function_returns;
+    case 0x70: return n.of.main;
+    case 0x71: return n.of.second;
+    case 0x72: return n.of.memory;
+    case 0x73: return n.of.floats;
+    case 0x74: return n.of.vectors;
     case 0x90: return n.isb;
     case 0x91: return n.dsb;
     case 0x92: return n.dmb;
@@ -78,10 +84,17 @@ bool from_code(unsigned event) {
     case 0x07:
     case 0x0C:
     case 0x0D:
+    case 0x0F:
     case 0x12:
     case 0x63:
     case 0x64:
+    case 0x68:
+    case 0x6E:
+    case 0x70:
+    case 0x71:
     case 0x72:
+    case 0x73:
+    case 0x74:
     case 0x90:
     case 0x91:
     case 0x92: return true;

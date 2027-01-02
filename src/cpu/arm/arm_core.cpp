@@ -322,7 +322,6 @@ struct ArmCore::Impl {
         std::uint64_t n[UC_VITA_COUNTS] = {};
         must(uc_vita_counts(get(), n), "counts");
         ArmCounts c;
-        c.instructions = owner->instructions();
         c.clocks = owner->clocks();
         c.exceptions = taken;
         c.interrupts = interrupts;
@@ -330,15 +329,21 @@ struct ArmCore::Impl {
         c.contexts = n[UC_VITA_COUNT_CONTEXTS];
         c.loads = n[UC_VITA_COUNT_LOADS];
         c.stores = n[UC_VITA_COUNT_STORES];
-        c.accesses = n[UC_VITA_COUNT_ACCESSES];
+        c.doublewords = n[UC_VITA_COUNT_DOUBLEWORDS];
+        c.misaligned = n[UC_VITA_COUNT_MISALIGNED];
         c.immediate_branches = n[UC_VITA_COUNT_IMMEDIATE_BRANCHES];
         c.jumps = n[UC_VITA_COUNT_JUMPS];
-        c.branches = n[UC_VITA_COUNT_BRANCHES];
+        c.function_returns = n[UC_VITA_COUNT_FUNCTION_RETURNS];
         c.isb = n[UC_VITA_COUNT_ISB];
         c.dsb = n[UC_VITA_COUNT_DSB];
         c.dmb = n[UC_VITA_COUNT_DMB];
         c.exclusive_failed = n[UC_VITA_COUNT_EXCLUSIVE_FAILED];
         c.exclusive_done = n[UC_VITA_COUNT_EXCLUSIVE_STORES] - c.exclusive_failed;
+        ArmGroups groups;
+        static_assert(UC_VITA_COUNT_KINDS + groups.size() == UC_VITA_COUNTS &&
+                      static_cast<int>(ArmGroup::Return) == UC_VITA_COST_KIND_RETURNS);
+        std::copy_n(n + UC_VITA_COUNT_KINDS, groups.size(), groups.begin());
+        c.of = arm_group_counts(groups);
         if (caches) {
             const ArmCaches::Counts& m = caches->counts(index);
             c.code_misses = m.code_misses;
@@ -605,7 +610,8 @@ struct ArmCore::Impl {
         const ArmInstruction at = instruction(it, shared.learns ? nullptr : shared.learnt);
         if (shared.learns)
             shared.learnt->add(at);
-        return shared.cost_in_code ? shared.cost_in_code(at) : kParts;
+        const unsigned cost = shared.cost_in_code ? shared.cost_in_code(at) : kParts;
+        return shared.counting ? cost | static_cast<std::uint32_t>(arm_group(at)) << UC_VITA_COST_KIND_SHIFT : cost;
     }
 
     static std::uint32_t on_way(const uc_vita_instruction_t* it, std::uint32_t* target, void* /*unused*/) {

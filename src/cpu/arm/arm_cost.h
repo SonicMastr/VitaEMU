@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "cpu/arm/arm_core.h"
+#include "cpu/arm/arm_step.h"
 
 namespace vitaemu {
 
@@ -18,7 +19,6 @@ unsigned arm_work(const ArmInstruction& at);
 unsigned arm_work_hinted(const ArmInstruction& at);
 
 // What ArmCaches goes by besides.
-enum class ArmBranch : std::uint8_t { None, If, Direct, Call, CallIndirect, Return, Indirect };
 struct ArmHint {
     unsigned slack = 0;   // for how many parts of a clock after a load's result could be there nobody waits for it
     bool blocks = false;  // who waits for it then wants to know where to load from or store to

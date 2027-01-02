@@ -15,6 +15,7 @@
 #include "core/diagnostics.h"
 #include "cpu/arm/arm_core.h"
 #include "cpu/arm/arm_cost.h"
+#include "cpu/arm/arm_group.h"
 #include "cpu/arm/arm_monitor.h"
 #include "cpu/arm/arm_preload.h"
 #include "cpu/arm/arm_step.h"
@@ -304,7 +305,7 @@ TEST(arm_clocks) {
     CHECK(other.core.run(4).cycles == 2 && other.core.clocks() == 4);
     CHECK(other.core.run(6).cycles == 2 && other.core.clocks() == 4 + 6);
 
-    // The performance monitor's cycles are these; its instructions are not.
+    // The performance monitor's cycles are these; its instructions are not, and a move of cp15 is none for it.
     const auto w = [](unsigned rt, unsigned crm, unsigned opc2) { return mcr(15, 0, rt, 9, crm, opc2); };
     const auto get = [](unsigned rt, unsigned crm, unsigned opc2) { return mrc(15, 0, rt, 9, crm, opc2); };
     Rig seen;
@@ -316,7 +317,7 @@ TEST(arm_clocks) {
     for (int n = 0; n < 14; n++)
         seen.core.run(1);
     CHECK(!seen.diag.stopped() && seen.core.reg(7) - seen.core.reg(5) == 3 * 2 + 50 &&
-          seen.core.reg(8) - seen.core.reg(6) == 3);
+          seen.core.reg(8) - seen.core.reg(6) == 1);
 }
 
 // Instructions that take different times. A run ends after the one with which its clocks are over, and
@@ -2156,6 +2157,62 @@ TEST(arm_thumb2_vfp_neon) {
     }
 }
 
+// The Cortex-A9's VFP has no vectors, by its manual: with a length in FPSCR a calculation is undefined, and FPEXC.DEX
+// says so. What only moves, and NEON, goes on.
+TEST(arm_vfp_has_no_vectors) {
+    constexpr std::uint32_t kEnable = 1u << 30;
+    constexpr std::uint32_t kDex = 1u << 29;
+    constexpr std::uint32_t kLength = 1u << 16;
+    constexpr std::uint32_t kStride = 3u << 20;
+    struct Case {
+        std::uint32_t word = 0;
+        bool calculates = false;
+    };
+    constexpr std::array<Case, 12> kCases = {{
+        {0xEE38'4A0C, true},   // vadd.f32 s8, s16, s24
+        {0xEE30'0A81, true},   // vadd.f32 s0, s1, s2: registers that are never a vector
+        {0xEE31'2B00, true},   // vadd.f64 d2, d1, d0
+        {0xEEB4'4A48, true},   // vcmp.f32 s8, s16
+        {0xEEB0'4A48, true},   // vmov.f32 s8, s16
+        {0xEEB7'4A00, true},   // vmov.f32 s8, #1.0
+        {0xEEB8'4A48, true},   // vcvt.f32.u32 s8, s16
+        {0x0E38'4A0C, false},  // vaddeq.f32 s8, s16, s24, skipped
+        {0xED95'4A00, false},  // vldr s8, [r5]
+        {0xEE04'0A10, false},  // vmov s8, r0
+        {0xEEF1'2A10, false},  // vmrs r2, fpscr
+        {0xF220'4842, false},  // vadd.i32 q2, q0, q1
+    }};
+    for (const std::uint32_t fpscr : {0u, kStride, kLength, kLength | kStride}) {
+        for (const Case& c : kCases) {
+            for (const bool is_thumb : {false, true}) {
+                if (is_thumb && c.word >> 28 != 0xE)
+                    continue;
+                Rig rig;
+                rig.load(0, {b(0, 0x100), b(4, 0x300)});
+                rig.load(0x100, {mov_imm(0, 0x60F), mcr(15, 0, 0, 1, 0, 2), mov_imm(0, 0x101), 0xEEE8'0A10,
+                                 0xEEE1'1A10 /* vmsr fpscr, r1 */, 0xEEF7'3A10 /* vmrs r3, mvfr0 */, bx(6)});
+                rig.load(0x200, {is_thumb ? thumb(c.word >> 16 & 0xFFFF, c.word & 0xFFFF) : c.word,
+                                 is_thumb ? 0x4738u /* bx r7 */ : bx(7)});
+                // vmrs r4, fpexc; vmsr fpexc, r0; vmrs r8, fpexc
+                rig.load(0x300, {0xEEF8'4A10, 0xEEE8'0A10, 0xEEF8'8A10, b(0x30C, 0x30C)});
+                rig.core.set_reg(1, fpscr);
+                rig.core.set_reg(5, 0x1000);
+                rig.core.set_reg(6, 0x200 | (is_thumb ? 1 : 0));
+                rig.core.set_reg(7, 0x300);
+                rig.core.set_cpsr(rig.core.cpsr() & ~(1u << 30));
+                rig.core.run(20);
+                const bool refused = c.calculates && (fpscr & kLength);
+                const std::string what = hex_digits(c.word, 8) + ", fpscr " + hex_digits(fpscr, 8);
+                if (rig.diag.stopped() || rig.core.pc() != 0x30C || (rig.mode() == kUnd) != refused ||
+                    rig.core.reg(4) != (refused ? kEnable | kDex : kEnable) || rig.core.reg(8) != kEnable ||
+                    rig.core.reg(3) != 0x1011'0222) {
+                    throw TestFailure(what);
+                }
+            }
+        }
+    }
+}
+
 // The MMU with short descriptors: the address space split between TTBR0 and TTBR1,
 // the simplified access model (AFE), domains as clients.
 // Going from one address space, or one set of domain rights, to another and back: each
@@ -2401,7 +2458,8 @@ TEST(arm_writes_beside_code) {
 TEST(arm_unaligned_stack) {
     Rig rig;
     rig.load(0x4000, {0x00000402, 0x0000C001});  // 0x000xxxxx: itself; 0x001xxxxx: pages
-    rig.load(0xC000, {0x0000E012, 0x0000D012});  // 0x00100xxx is at 0xE000, and 0x00101xxx in front of it
+    rig.load(0xC000,
+             {0x0000E052, 0x0000D052});  // 0x00100xxx is at 0xE000, and 0x00101xxx in front of it: normal memory
     std::array<std::uint8_t, 0x2000> held{};
     const auto real = [](std::uint32_t at) { return at < 0x1000 ? 0xE000 + at : 0xD000 + at - 0x1000; };
     for (std::uint32_t at = 0; at < held.size(); at += 4) {
@@ -3700,9 +3758,9 @@ TEST(arm_same_address_other_state) {
     set(kEnable, kFpexcR1);
     call();  // 2
     set(kLength2, kFpscrR1);
-    call();  // 3, and s9 = 1
+    call();  // undefined
     set(0, kFpscrR1);
-    call();                       // 4
+    call();                       // 3
     p.push_back(0xEE142A10);      // vmov r2, s8
     p.push_back(0xEE143A90);      // vmov r3, s9
     set(0x900001D3, 0xE129F001);  // msr cpsr_fc, r1: N and V
@@ -3719,10 +3777,36 @@ TEST(arm_same_address_other_state) {
     for (std::size_t n = 0; n < p.size(); n++)
         rig.load(static_cast<std::uint32_t>(0x100 + 4 * n), {p[n]});
     rig.core.run(200);
-    CHECK(!rig.diag.stopped() && rig.core.pc() == 0x100 + 4 * (p.size() - 1) && rig.core.reg(10) == 1);
-    CHECK(rig.core.reg(2) == 0x40800000 && rig.core.reg(3) == kOne);
+    CHECK(!rig.diag.stopped() && rig.core.pc() == 0x100 + 4 * (p.size() - 1) && rig.core.reg(10) == 2);
+    CHECK(rig.core.reg(2) == 0x40400000 && rig.core.reg(3) == 0);
     CHECK(rig.core.reg(4) == 0x900001D3 && rig.core.reg(5) == 0x900001DF && rig.core.reg(6) == 0x1111 &&
           rig.core.reg(7) == 0x1D3);
+}
+
+constexpr std::uint32_t kStarted = 0x12C;  // where the program of load_with_memory ends
+
+// A program that lets the coprocessors of VFP and NEON in and has the MMU and the bits `control` of SCTLR on, with the
+// first megabyte as normal memory and its table at 0x4000. A data abort puts DFSR in r10 and DFAR in r11, and ends at
+// `aborted`.
+void load_with_memory(Rig& rig, std::uint32_t aborted, std::uint32_t control = 0) {
+    rig.load(0, {b(0, 0x100)});
+    rig.load(0x10, {b(0x10, aborted - 8)});
+    rig.load(aborted - 8, {mrc(15, 0, 10, 5, 0, 0), mrc(15, 0, 11, 6, 0, 0), b(aborted, aborted)});
+    rig.load(0x4000, {0x1C0E});
+    rig.load(0x100, {
+                        0xE3A0'060F,                 // 100: mov r0, #0xF00000
+                        mcr(15, 0, 0, 1, 0, 2),      // 104: mcr p15, 0, r0, c1, c0, 2   (CPACR)
+                        0xE3A0'0101,                 // 108: mov r0, #0x40000000
+                        0xEEE8'0A10,                 // 10C: vmsr fpexc, r0
+                        movw(0, 0x4000),             // 110: movw r0, #0x4000
+                        mcr(15, 0, 0, 2, 0, 0),      // 114: mcr p15, 0, r0, c2, c0, 0   (TTBR0)
+                        mov_imm(0, 1),               // 118: mov r0, #1
+                        mcr(15, 0, 0, 3, 0, 0),      // 11C: mcr p15, 0, r0, c3, c0, 0   (DACR: domain 0 is a client)
+                        mrc(15, 0, 0, 1, 0, 0),      // 120: mrc p15, 0, r0, c1, c0, 0
+                        orr_imm(0, 0, 1 | control),  // 124: orr r0, r0, #...
+                        mcr(15, 0, 0, 1, 0, 0),      // 128: mcr p15, 0, r0, c1, c0, 0   (SCTLR)
+                        b(kStarted, kStarted),       // 12C: b .
+                    });
 }
 
 // What the loads and stores of several registers, of doublewords and of the floating-point unit ask of an address
@@ -3795,16 +3879,13 @@ TEST(arm_aligned_only) {
     constexpr std::uint32_t kAborted = 0x88;
     constexpr std::uint32_t kReturn = 0x1D0;  // where RFE goes with what lies everywhere, kReturn | kSvcMode
     Rig rig;
-    rig.load(0, {b(0, 0x100)});
-    rig.load(0x10, {b(0x10, 0x80)});
-    rig.load(0x80, {mrc(15, 0, 10, 5, 0, 0), mrc(15, 0, 11, 6, 0, 0), b(kAborted, kAborted)});          // DFSR, DFAR
-    rig.load(0x100, {0xE3A0'060F, mcr(15, 0, 0, 1, 0, 2), 0xE3A0'0101, 0xEEE8'0A10, b(0x110, 0x110)});  // cp10 and cp11
+    load_with_memory(rig, kAborted);
     rig.load(kReturn, {b(kReturn, kReturn)});
     for (std::size_t n = 0; n < cases.size(); n++) {
         const auto at = static_cast<std::uint32_t>(kCode + 8 * n);
         rig.load(at, {cases[n].word, cases[n].is_thumb ? thumb(0xE7FE, 0xE7FE) : b(at + 4, at + 4)});
     }
-    CHECK(rig.core.run(10).cycles == 10 && rig.core.pc() == 0x110);
+    CHECK(rig.core.run(20).cycles == 20 && rig.core.pc() == kStarted);
     const std::uint32_t before = rig.core.cpsr();
 
     const auto data = rig.ram->bytes().subspan(kData - kAround, 3 * kAround);
@@ -3836,6 +3917,99 @@ TEST(arm_aligned_only) {
                 CHECK(rig.core.reg(11) == kData + off + static_cast<std::uint32_t>(c.first));
             }
         }
+    }
+}
+
+// Where the memory is a device or strongly ordered, and everywhere with SCTLR.A, every access has to be at a multiple
+// of its size, or of its elements'.
+TEST(arm_aligned_by_memory) {
+    struct Case {
+        std::uint32_t word = 0;  // with r5 as its base
+        unsigned multiple = 0;   // of which the address has to be one there
+        bool stores = false, always = false;
+    };
+    constexpr std::array<Case, 18> kCases = {{
+        {0xE595'0000, 4},               // ldr r0, [r5]
+        {0xE1D5'00B0, 2},               // ldrh r0, [r5]
+        {0xE1D5'00F0, 2},               // ldrsh r0, [r5]
+        {0xE5D5'0000, 1},               // ldrb r0, [r5]
+        {0xE585'0000, 4, true},         // str r0, [r5]
+        {0xE1C5'00B0, 2, true},         // strh r0, [r5]
+        {0xE5C5'0000, 1, true},         // strb r0, [r5]
+        {0xE1C5'00D0, 4, false, true},  // ldrd r0, r1, [r5]
+        {0xED95'0B00, 4, false, true},  // vldr d0, [r5]
+        {0xF425'070F, 1},               // vld1.8 {d0}, [r5]
+        {0xF425'074F, 2},               // vld1.16 {d0}, [r5]
+        {0xF425'078F, 4},               // vld1.32 {d0}, [r5]
+        {0xF425'07CF, 4},               // vld1.64 {d0}, [r5]
+        {0xF425'084F, 2},               // vld2.16 {d0, d1}, [r5]
+        {0xF4A5'040F, 2},               // vld1.16 {d0[0]}, [r5]
+        {0xF4A5'0C8F, 4},               // vld1.32 {d0[]}, [r5]
+        {0xF405'0A0F, 1, true},         // vst1.8 {d0, d1}, [r5]
+        {0xF405'0A8F, 4, true},         // vst1.32 {d0, d1}, [r5]
+    }};
+    struct Kind {
+        std::uint32_t section;  // the lower half of its entry
+        bool strict;
+    };
+    constexpr std::array<Kind, 5> kKinds = {{
+        {0x0C02, true},   // strongly ordered
+        {0x0C06, true},   // a device that cores share
+        {0x2C02, true},   // one that they do not
+        {0x1C02, false},  // normal memory, not cached
+        {0x1C0E, false},  // and cached
+    }};
+    constexpr std::uint32_t kCode = 0x400;
+    constexpr std::uint32_t kAborted = 0x88;
+    constexpr std::uint32_t kData = 0x8FF0;  // and on the next page
+    constexpr std::uint32_t kAtDevice = 0x0060'0000;
+    for (const bool all : {false, true}) {  // SCTLR.A
+        Rig rig;
+        load_with_memory(rig, kAborted, all ? 2 : 0);
+        for (std::uint32_t n = 0; n < kKinds.size(); n++)
+            rig.load(0x4004 + 4 * n, {kKinds[n].section});
+        rig.load(0x4000 + 4 * (kAtDevice >> 20), {kDevice | 0x0C06});
+        for (std::size_t n = 0; n < kCases.size(); n++) {
+            const auto at = static_cast<std::uint32_t>(kCode + 8 * n);
+            rig.load(at, {kCases[n].word, b(at + 4, at + 4)});
+        }
+        CHECK(rig.core.run(20).cycles == 20 && rig.core.pc() == kStarted);
+        const std::uint32_t before = rig.core.cpsr();
+        const auto run = [&](std::size_t n, std::uint32_t address) {  // whether it came to an abort
+            const auto at = static_cast<std::uint32_t>(kCode + 8 * n);
+            rig.core.set_cpsr(before);
+            rig.core.set_reg(0, 0x0123'4567);
+            rig.core.set_reg(5, address);
+            rig.core.set_reg(15, at);
+            rig.core.run(6);
+            CHECK(!rig.diag.stopped() && (rig.core.pc() == kAborted || rig.core.pc() == at + 4));
+            if (rig.core.pc() != kAborted)
+                return false;
+            CHECK(rig.mode() == kAbt && rig.core.reg(14) == at + 8 && rig.core.reg(11) == address);
+            CHECK((rig.core.reg(10) & 0xC0F) == (kCases[n].stores ? 0x801u : 0x001u));
+            return true;
+        };
+
+        const auto data = rig.ram->bytes().subspan(kData, 0x30);
+        for (std::uint32_t kind = 0; kind < kKinds.size(); kind++) {
+            for (std::size_t n = 0; n < kCases.size(); n++) {
+                const Case& c = kCases[n];
+                for (std::uint32_t off = 0; off < 0x20; off++) {
+                    const std::uint8_t before_it = c.stores ? 0xA5 : 0x5A;  // the stores bring what the loads have read
+                    std::ranges::fill(data, before_it);
+                    const bool aborted = run(n, (kind + 1) << 20 | (kData + off));
+                    const bool fine = off % c.multiple == 0 || !(all || kKinds[kind].strict || c.always);
+                    const bool same = std::ranges::all_of(data, [&](std::uint8_t byte) { return byte == before_it; });
+                    if (aborted == fine || same != (aborted || !c.stores)) {
+                        throw TestFailure(std::format("{:08X} at +{:X} of kind {}, SCTLR.A {}: {}", c.word, off, kind,
+                                                      all, aborted ? "an abort" : "none"));
+                    }
+                }
+            }
+        }
+        CHECK(run(0, kAtDevice + 0x21) && run(4, kAtDevice + 0x12) &&
+              rig.dev->calls.empty());  // it hears nothing of it
+        CHECK(!run(3, kAtDevice + 0x21) && !run(4, kAtDevice + 0x10) && rig.dev->calls.size() == 2);
     }
 }
 
@@ -4458,10 +4632,13 @@ TEST(arm_performance_events) {
         }
         return rig.core.reg(10);
     };
-    const Event arm[] = {{0x06, 4},  {0x07, 5},  {0x04, 8}, {0x72, 8}, {0x09, 1}, {0x0A, 1}, {0x0B, 1},
-                         {0x0C, 5},  {0x0D, 4},  {0x12, 6}, {0x90, 1}, {0x91, 1}, {0x92, 2}, {0x93, 0},
-                         {0x11, 24}, {0x68, 24}, {0x03, 0}, {0x00, 0}, {0xA0, 0}, {0x63, 1}, {0x64, 1}};
-    const Event thumbs[] = {{0x06, 1}, {0x07, 1}, {0x04, 2}, {0x0C, 3}, {0x0D, 3}, {0x12, 5}, {0x91, 1}, {0x68, 13}};
+    // An isb counts as two instructions and as a branch that is taken, and a move of cp15 as no instruction.
+    const Event arm[] = {{0x06, 4},  {0x07, 5},  {0x04, 7}, {0x72, 9}, {0x09, 1}, {0x0A, 1}, {0x0B, 1},
+                         {0x0C, 6},  {0x0D, 5},  {0x12, 6}, {0x90, 1}, {0x91, 1}, {0x92, 2}, {0x93, 0},
+                         {0x11, 24}, {0x68, 23}, {0x03, 0}, {0x00, 0}, {0xA0, 0}, {0x63, 1}, {0x64, 1},
+                         {0x0F, 0},  {0x6E, 1},  {0x70, 6}, {0x71, 3}, {0x73, 1}, {0x74, 0}};
+    const Event thumbs[] = {{0x06, 1}, {0x07, 1},  {0x04, 2}, {0x0C, 3}, {0x0D, 3}, {0x12, 5},
+                            {0x91, 1}, {0x68, 12}, {0x72, 3}, {0x0F, 0}, {0x6E, 0}};
     std::string wrong;
     for (const unsigned step : {200u, 1u}) {
         for (const Event& e : arm) {
@@ -4481,6 +4658,210 @@ TEST(arm_performance_events) {
         throw TestFailure(wrong);
 }
 
+// Each as often as a dev kit counted it, in a loop of a thousand.
+TEST(arm_performance_accesses) {
+    struct Case {
+        const char* what;
+        std::vector<std::uint32_t> words;
+        std::array<std::uint32_t, 6> expect;  // of kEvents
+    };
+    constexpr std::array<std::uint32_t, 6> kEvents = {0x04, 0x06, 0x07, 0x0F, 0x72, 0x6E};
+    constexpr std::uint32_t kAdd1 = 0xE28A'9001;  // add r9, r10, #1
+    constexpr std::uint32_t kAdd4 = 0xE28A'9004;  // add r9, r10, #4
+    constexpr std::uint32_t kBl = 0xEB00'0000;    // to two words on
+    const Case cases[] = {
+        {"ldm r10, {r0-r6}", {0xE89A'007F}, {4, 1, 0, 0, 1, 0}},
+        {"ldm r9, {r0, r1} at +4", {kAdd4, 0xE899'0003}, {2, 1, 0, 0, 1, 0}},
+        {"ldm r9, {r0-r2} at +4", {kAdd4, 0xE899'0007}, {2, 1, 0, 0, 1, 0}},
+        {"stm r10, {r0-r6}", {0xE88A'007F}, {4, 0, 1, 0, 1, 0}},
+        {"ldrd r0, [r10]", {0xE1CA'00D0}, {1, 1, 0, 0, 1, 0}},
+        {"ldrd r0, [r10, #4]", {0xE1CA'00D4}, {2, 1, 0, 0, 1, 0}},
+        {"ldr r0, [r10, #1]", {0xE59A'0001}, {1, 1, 0, 1, 1, 0}},
+        {"ldr r0, [r10, #5]", {0xE59A'0005}, {2, 1, 0, 1, 1, 0}},
+        {"ldr r0, [r10, #30]", {0xE59A'001E}, {2, 1, 0, 1, 1, 0}},
+        {"str r0, [r10, #30]", {0xE58A'001E}, {2, 0, 1, 1, 1, 0}},
+        {"ldrh r0, [r10, #3]", {0xE1DA'00B3}, {1, 1, 0, 1, 1, 0}},
+        {"ldrh r0, [r10, #7]", {0xE1DA'00B7}, {2, 1, 0, 1, 1, 0}},
+        {"ldrsh r0, [r10, #1]", {0xE1DA'00F1}, {1, 1, 0, 1, 1, 0}},
+        {"ldrsh r0, [r10, #2]", {0xE1DA'00F2}, {1, 1, 0, 0, 1, 0}},
+        {"ldrb r0, [r10, #7]", {0xE5DA'0007}, {1, 1, 0, 0, 1, 0}},
+        {"vldr d0, [r10, #4]", {0xED9A'0B01}, {2, 1, 0, 0, 1, 0}},
+        {"vldm r10, {d0-d7}", {0xEC9A'0B10}, {8, 1, 0, 0, 1, 0}},
+        {"vldm r9, {d0-d2} at +4", {kAdd4, 0xEC99'0B06}, {4, 1, 0, 0, 1, 0}},
+        {"vldm r10, {s0-s2}", {0xEC9A'0A03}, {2, 1, 0, 0, 1, 0}},
+        {"vld1.8 {d0}, [r9] at +1", {kAdd1, 0xF429'070F}, {2, 1, 0, 0, 1, 0}},
+        {"vld1.8 {d0-d3}, [r9] at +1", {kAdd1, 0xF429'020F}, {5, 1, 0, 0, 1, 0}},
+        {"vld1.16 {d0}, [r9] at +1", {kAdd1, 0xF429'074F}, {2, 1, 0, 0, 1, 0}},
+        {"vld1.16 {d0[0]}, [r9] at +1", {kAdd1, 0xF4A9'040F}, {1, 1, 0, 0, 1, 0}},
+        {"vld2.16 {d0-d1}, [r10]", {0xF42A'084F}, {2, 1, 0, 0, 1, 0}},
+        {"vld4.8 {d0-d3}, [r10]", {0xF42A'000F}, {4, 1, 0, 0, 1, 0}},
+        {"vst1.8 {d0-d3}, [r10]", {0xF40A'020F}, {4, 0, 1, 0, 1, 0}},
+        {"ldrex; strex", {0xE19A'0F9F, 0xE18A'1F90}, {2, 1, 1, 0, 2, 0}},
+        {"clrex; strex", {0xF57F'F01F, 0xE18A'1F90}, {0, 0, 1, 0, 1, 0}},
+        {"pldw [r10]", {0xF59A'F000}, {0, 0, 0, 0, 0, 0}},
+        // What is called is behind a branch over it.
+        {"bx lr", {kBl, 0xEA00'0000, 0xE12F'FF1E}, {0, 0, 0, 0, 0, 1}},
+        {"mov pc, lr", {kBl, 0xEA00'0000, 0xE1A0'F00E}, {0, 0, 0, 0, 0, 1}},
+        {"bxne lr", {0xE150'0000 /* cmp r0, r0 */, 0x112F'FF1E}, {0, 0, 0, 0, 0, 0}},
+        {"push {r4, lr}; pop {r4, pc}", {kBl, 0xEA00'0002, 0xE92D'4010, 0xE8BD'8010}, {2, 1, 1, 0, 2, 1}},
+        {"push {lr}; ldr pc, [sp], #4", {kBl, 0xEA00'0002, 0xE52D'E004, 0xE49D'F004}, {2, 1, 1, 0, 2, 1}},
+        {"ldr pc, [r10]", {0xE28F'8004 /* add r8, pc, #4 */, 0xE58A'8000, 0xE59A'F000}, {2, 1, 1, 0, 2, 0}},
+    };
+    const auto w = [](unsigned rt, unsigned crm, unsigned opc2) { return mcr(15, 0, rt, 9, crm, opc2); };
+    std::string wrong;
+    for (const Case& c : cases) {
+        for (std::size_t e = 0; e < kEvents.size(); e++) {
+            Rig rig;
+            load_with_memory(rig, 0x200);
+            rig.load(kStarted, {mov_imm(0, kEvents[e]), w(0, 13, 1), mov_imm(0, 1), w(0, 12, 1), w(0, 12, 0)});
+            std::uint32_t at = kStarted + 20;
+            for (const std::uint32_t word : c.words) {
+                rig.load(at, {word});
+                at += 4;
+            }
+            rig.load(at, {mov_imm(3, 0), w(3, 12, 0), mrc(15, 0, 11, 9, 13, 2), b(at + 12, at + 12)});
+            rig.core.set_reg(10, 0x5000);
+            rig.core.set_reg(13, 0x6000);
+            rig.core.run(100);
+            if (rig.diag.stopped() || rig.core.pc() != at + 12)
+                throw TestFailure(std::string(c.what) + ": the program did not end: " + rig.diag.report().detail);
+            if (rig.core.reg(11) != c.expect[e]) {
+                wrong += std::string("\n  ") + c.what + ", event " + std::to_string(kEvents[e]) + ": " +
+                         std::to_string(rig.core.reg(11)) + " not " + std::to_string(c.expect[e]);
+            }
+        }
+    }
+    if (!wrong.empty())
+        throw TestFailure(wrong);
+}
+
+// A load from a device counts once, also where the core meets it for the first time and has to begin it anew.
+TEST(arm_performance_device) {
+    const auto w = [](unsigned rt, unsigned crm, unsigned opc2) { return mcr(15, 0, rt, 9, crm, opc2); };
+    for (const std::uint32_t event : {0x04u, 0x06u, 0x68u, 0x72u}) {
+        for (const unsigned step : {100u, 1u}) {
+            Rig rig;
+            rig.load(0, {b(0, 0x100), b(4, 4)});
+            rig.load(0x100, {mov_imm(0, event), w(0, 13, 1), mov_imm(0, 1), w(0, 12, 1), w(0, 12, 0)});
+            // 114: ldrb r2, [r1, #0x21]; nop; ldrb r3, [r1, #0x21]; ldr r4, [r5]; and all three times
+            rig.load(0x114, {0xE5D1'2021, 0xE320'F000, 0xE5D1'3021, 0xE595'4000, 0xE257'7001 /* subs r7, r7, #1 */,
+                             0x1AFF'FFF9 /* bne 114 */, mov_imm(0, 0), w(0, 12, 0), mrc(15, 0, 11, 9, 13, 2),
+                             b(0x138, 0x138)});
+            rig.core.set_reg(1, kDevice);
+            rig.core.set_reg(5, 0x5000);
+            rig.core.set_reg(7, 3);
+            for (unsigned n = 0; n < 100 && rig.core.pc() != 0x138; n += step)
+                rig.core.run(step);
+            const std::uint32_t expect = event == 0x68 ? 3 * 6 + 1 : 9;
+            if (rig.diag.stopped() || rig.core.pc() != 0x138 || rig.core.reg(11) != expect) {
+                throw TestFailure("event " + std::to_string(event) + ", " + std::to_string(step) +
+                                  " at a time: " + std::to_string(rig.core.reg(11)));
+            }
+        }
+    }
+}
+
+// What an instruction counts for whether its condition holds or not, as a dev kit counted it.
+TEST(arm_performance_groups) {
+    struct Case {
+        const char* what = nullptr;
+        std::uint32_t code = 0;
+        ArmCode written{};
+        std::uint64_t instructions = 0, main = 0, second = 0;  // the pipes: in halves of an operation
+        std::uint64_t memory = 0, floats = 0, vectors = 0, branches = 0;
+    };
+    constexpr ArmCode kArm = ArmCode::Arm;
+    constexpr ArmCode kT16 = ArmCode::Thumb16;
+    constexpr ArmCode kT32 = ArmCode::Thumb32;
+    const Case cases[] = {
+        {"nop", 0xE320'F000, kArm, 1, 2, 0},
+        {"sev", 0xE320'F004, kArm, 1, 2, 0},
+        {"pldw [r10]", 0xF59A'F000, kArm, 1, 2, 0},
+        {"clrex", 0xF57F'F01F, kArm, 1, 2, 0},
+        {"dsb", 0xF57F'F04F, kArm, 1, 0, 0},
+        {"isb", 0xF57F'F06F, kArm, 2, 2, 0},
+        {"mrc p15, 0, r0, c13, c0, 2", 0xEE1D'0F50, kArm, 0, 2, 0},
+        {"msr cpsr_f, r0", 0xE128'F000, kArm, 1, 1, 1},
+        {"subs r0, r1, r2", 0xE051'0002, kArm, 1, 1, 1},
+        {"movw r0, #0x1234", 0xE301'0234, kArm, 1, 1, 1},
+        {"add r0, r1, r2, lsl #3", 0xE081'0182, kArm, 1, 1, 1},
+        {"mov r0, r1, lsl r2", 0xE1A0'0211, kArm, 1, 1, 1},
+        {"movs r0, r1, lsl r2", 0xE1B0'0211, kArm, 1, 1, 1},
+        {"add r0, r1, r2, lsl r3", 0xE081'0312, kArm, 1, 4, 0},
+        {"cmp r1, r2, lsl r3", 0xE151'0312, kArm, 1, 4, 0},
+        {"uxtb r0, r1", 0xE6EF'0071, kArm, 1, 1, 1},
+        {"uxtab r0, r1, r2", 0xE6E1'0072, kArm, 1, 2, 2},
+        {"sxtah r0, r1, r2", 0xE6B1'0072, kArm, 1, 2, 2},
+        {"bfi r0, r1, #3, #5", 0xE7C7'0191, kArm, 1, 1, 1},
+        {"rev r0, r1", 0xE6BF'0F31, kArm, 1, 1, 1},
+        {"sel r0, r1, r2", 0xE681'0FB2, kArm, 1, 1, 1},
+        {"uadd8 r0, r1, r2", 0xE651'0F92, kArm, 1, 1, 1},
+        {"qdadd r0, r1, r2", 0xE142'0051, kArm, 1, 1, 1},
+        {"usat r0, #8, r1", 0xE6E8'0011, kArm, 1, 1, 1},
+        {"muls r0, r1, r2", 0xE010'0291, kArm, 1, 4, 0},
+        {"mls r0, r1, r2, r3", 0xE060'3291, kArm, 1, 4, 3},
+        {"smmul r0, r1, r2", 0xE750'F211, kArm, 1, 4, 0},
+        {"smmla r0, r1, r2, r3", 0xE750'3211, kArm, 1, 4, 3},
+        {"smulbb r0, r1, r2", 0xE160'0281, kArm, 1, 2, 0},
+        {"smlabb r0, r1, r2, r3", 0xE100'3281, kArm, 1, 2, 2},
+        {"smulwb r0, r1, r2", 0xE120'02A1, kArm, 1, 2, 0},
+        {"smlawb r0, r1, r2, r3", 0xE120'3281, kArm, 1, 2, 2},
+        {"smuad r0, r1, r2", 0xE700'F211, kArm, 1, 2, 0},
+        {"smlad r0, r1, r2, r3", 0xE700'3211, kArm, 1, 2, 2},
+        {"usad8 r0, r1, r2", 0xE780'F211, kArm, 1, 2, 0},
+        {"usada8 r0, r1, r2, r3", 0xE780'3211, kArm, 1, 2, 2},
+        {"smull r0, r3, r1, r2", 0xE0C3'0291, kArm, 1, 4, 4},
+        {"umlal r0, r3, r1, r2", 0xE0A3'0291, kArm, 1, 6, 2},
+        {"umaal r0, r3, r1, r2", 0xE043'0291, kArm, 1, 6, 2},
+        {"smlalbb r0, r3, r1, r2", 0xE143'0281, kArm, 1, 6, 2},
+        {"smlald r0, r3, r1, r2", 0xE743'0211, kArm, 1, 6, 2},
+        {"ldr r0, [r10, r12, lsl #2]", 0xE79A'010C, kArm, 1, 0, 0, 1},
+        {"ldrne r1, [r10], #4", 0x149A'1004, kArm, 1, 1, 1, 1},
+        {"str r0, [r10, #0]!", 0xE5AA'0000, kArm, 1, 1, 1, 1},
+        {"ldrt r0, [r10]", 0xE4BA'0000, kArm, 1, 1, 1, 1},
+        {"ldm r9!, {r0-r3}", 0xE8B9'000F, kArm, 1, 1, 1, 1},
+        {"ldrd r0, [r10]", 0xE1CA'00D0, kArm, 1, 0, 0, 1},
+        {"strex r1, r0, [r10]", 0xE18A'1F90, kArm, 1, 0, 0, 1},
+        {"vldr d0, [r10]", 0xED9A'0B00, kArm, 1, 0, 0, 1, 1},
+        {"vstm r9!, {d0-d1}", 0xECA9'0B04, kArm, 1, 1, 1, 1, 1},
+        {"vaddne.f32 s0, s1, s2", 0x1E30'0A81, kArm, 1, 0, 0, 0, 1},
+        {"vmrs apsr_nzcv, fpscr", 0xEEF1'FA10, kArm, 1, 0, 0, 0, 1},
+        {"vadd.f32 q12, q8, q9", 0xF240'8DE2, kArm, 1, 0, 0, 0, 0, 1},
+        {"vld1.8 {d0-d3}, [r10]", 0xF42A'020F, kArm, 1, 0, 0, 1, 0, 1},
+        {"vld1.8 {d0-d1}, [r9], r12", 0xF429'0A0C, kArm, 1, 1, 1, 1, 0, 1},
+        {"b", 0xEA00'0006, kArm, 1, 0, 0, 0, 0, 0, 1},
+        {"bne", 0x1A00'0005, kArm, 1, 0, 0, 0, 0, 0, 1},
+        {"blne", 0x1B00'0005, kArm, 1, 1, 1, 0, 0, 0, 1},
+        {"blxne r8", 0x112F'FF38, kArm, 1, 1, 1, 0, 0, 0, 1},
+        {"bx lr", 0xE12F'FF1E, kArm, 1, 1, 1, 0, 0, 0, 1},
+        {"add pc, pc, #24", 0xE28F'F018, kArm, 1, 1, 1, 0, 0, 0, 1},
+        {"ldr pc, [r10]", 0xE59A'F000, kArm, 1, 0, 0, 1, 0, 0, 1},
+        {"pop {r4, pc}", 0xE8BD'8010, kArm, 1, 1, 1, 1, 0, 0, 1},
+        // The same in Thumb code.
+        {"muls r0, r1", 0x4348, kT16, 1, 4, 0},
+        {"pop {r4, pc}", 0xBD10, kT16, 1, 1, 1, 1, 0, 0, 1},
+        {"bx lr", 0x4770, kT16, 1, 1, 1, 0, 0, 0, 1},
+        {"uxtab r0, r1, r2", 0xFA51'F082, kT32, 1, 2, 2},
+        {"lsl.w r0, r1, r2", 0xFA01'F002, kT32, 1, 1, 1},
+        {"mla r0, r1, r2, r3", 0xFB01'3002, kT32, 1, 4, 3},
+        {"smulwb r0, r1, r2", 0xFB31'F002, kT32, 1, 2, 0},
+        {"usada8 r0, r1, r2, r3", 0xFB71'3002, kT32, 1, 2, 2},
+        {"isb", 0xF3BF'8F6F, kT32, 2, 2, 0},
+    };
+    std::string wrong;
+    for (const Case& c : cases) {
+        ArmGroups groups{};
+        groups[static_cast<std::size_t>(arm_group({.code = c.code, .written = c.written, .address = 0x1000}))] = 2;
+        const ArmGroupCounts n = arm_group_counts(groups);
+        if (n.instructions != 2 * c.instructions || n.main != c.main || n.second != c.second ||
+            n.memory != 2 * c.memory || n.floats != 2 * c.floats || n.vectors != 2 * c.vectors ||
+            n.branches != 2 * c.branches)
+            wrong += std::string("\n  ") + c.what;
+    }
+    if (!wrong.empty())
+        throw TestFailure("counted otherwise:" + wrong);
+}
+
 // A counter that would not count what it says stops the run when it is to run, not before.
 TEST(arm_performance_refusals) {
     const auto w = [](unsigned rt, unsigned crm, unsigned opc2) { return mcr(15, 0, rt, 9, crm, opc2); };
@@ -4489,10 +4870,10 @@ TEST(arm_performance_refusals) {
         std::vector<std::uint32_t> words;
     };
     const Case cases[] = {
-        {"p15, 0, c9, c12, 0: the performance monitor is to count event 0x73",
-         {mov_imm(0, 0x73), w(0, 13, 1), mov_imm(1, 1), w(1, 12, 1), w(1, 12, 0)}},
-        {"p15, 0, c9, c12, 1: the performance monitor is to count event 0x6e",
-         {mov_imm(0, 0x6E), w(0, 13, 1), mov_imm(1, 1), w(1, 12, 0), w(1, 12, 1)}},
+        {"p15, 0, c9, c12, 0: the performance monitor is to count event 0x08",
+         {mov_imm(0, 0x08), w(0, 13, 1), mov_imm(1, 1), w(1, 12, 1), w(1, 12, 0)}},
+        {"p15, 0, c9, c12, 1: the performance monitor is to count event 0x75",
+         {mov_imm(0, 0x75), w(0, 13, 1), mov_imm(1, 1), w(1, 12, 0), w(1, 12, 1)}},
         {"p15, 0, c9, c14, 1: an overflow", {mov_imm(0, 1), w(0, 12, 0), w(0, 12, 1), w(0, 12, 5), w(0, 14, 1)}},
         {"p15, 0, c9, c13, 2: the performance monitor has no counter 6",
          {mov_imm(0, 6), w(0, 12, 5), mov_imm(1, 1), mov_imm(1, 1), w(0, 13, 2)}},

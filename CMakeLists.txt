@@ -313,6 +313,7 @@ add_library(vitaemu_arm STATIC
     src/cpu/arm/arm_caches.cpp
     src/cpu/arm/arm_core.cpp
     src/cpu/arm/arm_cost.cpp
+    src/cpu/arm/arm_group.cpp
     src/cpu/arm/arm_monitor.cpp
     src/cpu/arm/arm_preload.cpp
     src/cpu/arm/arm_step.cpp

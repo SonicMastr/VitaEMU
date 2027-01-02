@@ -1,0 +1,133 @@
+diff --git a/qemu/target/arm/cpu.c b/qemu/target/arm/cpu.c
+index 855df841..cf0a0c79 100644
+--- a/qemu/target/arm/cpu.c
++++ b/qemu/target/arm/cpu.c
+@@ -1658,7 +1658,7 @@ static void cortex_a9_initfn(struct uc_struct *uc, CPUState *obj)
+     set_feature(&cpu->env, ARM_FEATURE_CBAR);
+     cpu->midr = 0x410fc090;
+     cpu->reset_fpsid = 0x41033090;
+-    cpu->isar.mvfr0 = 0x11110222;
++    cpu->isar.mvfr0 = 0x10110222; /* VitaEMU: no vectors of the VFP's */
+     cpu->isar.mvfr1 = 0x01111111;
+     cpu->ctr = 0x80038003;
+     cpu->reset_sctlr = 0x00c50078;
+diff --git a/qemu/target/arm/translate-vfp.inc.c b/qemu/target/arm/translate-vfp.inc.c
+index 36120fb9..446adf33 100644
+--- a/qemu/target/arm/translate-vfp.inc.c
++++ b/qemu/target/arm/translate-vfp.inc.c
+@@ -767,10 +767,10 @@ static bool trans_VMSR_VMRS(DisasContext *s, arg_VMSR_VMRS *a)
+         case ARM_VFP_FPEXC:
+             /*
+              * TODO: VFP subarchitecture support.
+-             * For now, keep the EN bit only
++             * For now, keep the EN bit only. VitaEMU: and DEX, see vita_refuses_vector()
+              */
+             tmp = load_reg(s, a->rt);
+-            tcg_gen_andi_i32(tcg_ctx, tmp, tmp, 1 << 30);
++            tcg_gen_andi_i32(tcg_ctx, tmp, tmp, 1 << 30 | (dc_isar_feature(aa32_fpshvec, s) ? 0 : 1 << 29));
+             {
+                 /* VitaEMU: see vita_note_flags(); all ones stay no flags at all */
+                 TCGv_i32 flags = load_cpu_field(tcg_ctx, vita_flags);
+@@ -1272,7 +1272,7 @@ static bool do_vfp_3op_sp(DisasContext *s, VFPGen3OpSPFn *fn,
+     }
+ 
+     if (!dc_isar_feature(aa32_fpshvec, s) &&
+-        (veclen != 0 || s->vec_stride != 0)) {
++        veclen != 0) { /* VitaEMU: a stride alone changes nothing */
+         return false;
+     }
+ 
+@@ -1362,7 +1362,7 @@ static bool do_vfp_3op_dp(DisasContext *s, VFPGen3OpDPFn *fn,
+     }
+ 
+     if (!dc_isar_feature(aa32_fpshvec, s) &&
+-        (veclen != 0 || s->vec_stride != 0)) {
++        veclen != 0) { /* VitaEMU: a stride alone changes nothing */
+         return false;
+     }
+ 
+@@ -1438,7 +1438,7 @@ static bool do_vfp_2op_sp(DisasContext *s, VFPGen2OpSPFn *fn, int vd, int vm)
+     }
+ 
+     if (!dc_isar_feature(aa32_fpshvec, s) &&
+-        (veclen != 0 || s->vec_stride != 0)) {
++        veclen != 0) { /* VitaEMU: a stride alone changes nothing */
+         return false;
+     }
+ 
+@@ -1517,7 +1517,7 @@ static bool do_vfp_2op_dp(DisasContext *s, VFPGen2OpDPFn *fn, int vd, int vm)
+     }
+ 
+     if (!dc_isar_feature(aa32_fpshvec, s) &&
+-        (veclen != 0 || s->vec_stride != 0)) {
++        veclen != 0) { /* VitaEMU: a stride alone changes nothing */
+         return false;
+     }
+ 
+@@ -2021,7 +2021,7 @@ static bool trans_VMOV_imm_sp(DisasContext *s, arg_VMOV_imm_sp *a)
+     }
+ 
+     if (!dc_isar_feature(aa32_fpshvec, s) &&
+-        (veclen != 0 || s->vec_stride != 0)) {
++        veclen != 0) { /* VitaEMU: a stride alone changes nothing */
+         return false;
+     }
+ 
+@@ -2077,7 +2077,7 @@ static bool trans_VMOV_imm_dp(DisasContext *s, arg_VMOV_imm_dp *a)
+     }
+ 
+     if (!dc_isar_feature(aa32_fpshvec, s) &&
+-        (veclen != 0 || s->vec_stride != 0)) {
++        veclen != 0) { /* VitaEMU: a stride alone changes nothing */
+         return false;
+     }
+ 
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index a7efff55..ae37c6a4 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -11643,6 +11643,27 @@ static bool trans_IT(DisasContext *s, arg_IT *a)
+  * Legacy decoder.
+  */
+ 
++/*
++ * VitaEMU: a processor whose VFP has no vectors, as the Cortex-A9. While FPSCR has a length every calculation of it is
++ * undefined, whichever registers it names, and FPEXC.DEX says that this was why.
++ */
++static bool vita_refuses_vector(DisasContext *s, uint32_t insn)
++{
++    TCGContext *tcg_ctx = s->uc->tcg_ctx;
++
++    if (!s->vec_len || dc_isar_feature(aa32_fpshvec, s) || (insn & 0x0f000e10) != 0x0e000a00) {
++        return false;
++    }
++    if (vfp_access_check(s)) {
++        TCGv_i32 fpexc = load_cpu_field(tcg_ctx, vfp.xregs[ARM_VFP_FPEXC]);
++
++        tcg_gen_ori_i32(tcg_ctx, fpexc, fpexc, 1 << 29);
++        store_cpu_field(tcg_ctx, fpexc, vfp.xregs[ARM_VFP_FPEXC]);
++        unallocated_encoding(s);
++    }
++    return true;
++}
++
+ static void disas_arm_insn(DisasContext *s, unsigned int insn)
+ {
+     unsigned int cond = insn >> 28;
+@@ -11746,6 +11767,7 @@ static void disas_arm_insn(DisasContext *s, unsigned int insn)
+ 
+     /* TODO: Perhaps merge these into one decodetree output file.  */
+     if (disas_a32(s, insn) ||
++        vita_refuses_vector(s, insn) ||
+         disas_vfp(s, insn)) {
+         return;
+     }
+@@ -11856,7 +11878,7 @@ static void disas_thumb2_insn(DisasContext *s, uint32_t insn)
+      */
+     if (disas_t32(s, insn) ||
+         disas_vfp_uncond(s, insn) ||
+-        ((insn >> 28) == 0xe && disas_vfp(s, insn))) {
++        ((insn >> 28) == 0xe && (vita_refuses_vector(s, insn) || disas_vfp(s, insn)))) {
+         return;
+     }
+     /* fall back to legacy decoder */

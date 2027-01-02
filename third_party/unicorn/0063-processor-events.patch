@@ -1,0 +1,410 @@
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index 1261869d..7a5e7221 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1359,16 +1359,18 @@ typedef enum uc_vita_count {
+     /* Instructions, counted while uc_vita_count_code() is on. */
+     UC_VITA_COUNT_LOADS,
+     UC_VITA_COUNT_STORES,
+-    UC_VITA_COUNT_ACCESSES, /* that load or store */
++    UC_VITA_COUNT_DOUBLEWORDS, /* not instructions: the 8 aligned bytes each that loads and stores touch */
+     UC_VITA_COUNT_IMMEDIATE_BRANCHES, /* taken or not */
+     UC_VITA_COUNT_JUMPS, /* that changed the program counter */
+-    UC_VITA_COUNT_BRANCHES, /* either of the two */
+     UC_VITA_COUNT_ISB,
+     UC_VITA_COUNT_DSB,
+     UC_VITA_COUNT_DMB,
+     UC_VITA_COUNT_EXCLUSIVE_STORES,
+     UC_VITA_COUNT_EXCLUSIVE_FAILED, /* of these, those that stored nothing */
+-    UC_VITA_COUNTS
++    UC_VITA_COUNT_FUNCTION_RETURNS, /* jumps of a kind from UC_VITA_COST_KIND_RETURNS on */
++    UC_VITA_COUNT_MISALIGNED, /* loads and stores of a halfword or word that is, but for NEON's */
++    UC_VITA_COUNT_KINDS, /* and the next 31: by what the cost says, also if their condition fails */
++    UC_VITA_COUNTS = UC_VITA_COUNT_KINDS + 32
+ } uc_vita_count;
+ 
+ UNICORN_EXPORT
+@@ -1406,10 +1408,13 @@ uc_err uc_vita_set_cost(uc_engine *uc, uc_vita_cost_t cost, void *user_data);
+ 
+ /*
+  VitaEMU: what a uc_vita_cost_t may answer besides the cost, which has the lowest 12 bits: 10 bits that are
+- handed on with every access of the instruction, and what kind of branch it is.
++ handed on with every access of the instruction, what kind of branch it is, and as which of 32 kinds of
++ instructions it is to be counted.
+ */
+ #define UC_VITA_COST_HINT_SHIFT 12
+ #define UC_VITA_COST_BRANCH_SHIFT 24
++#define UC_VITA_COST_KIND_SHIFT 27
++#define UC_VITA_COST_KIND_RETURNS 26 /* from here on they return from a function */
+ typedef enum uc_vita_branch {
+     UC_VITA_BRANCH_NONE = 0,
+     UC_VITA_BRANCH_IF,     /* to an address in the instruction, if a condition holds */
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index c5dc21ae..2e8f1a52 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -2400,6 +2400,7 @@ void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr)
+         cpu_get_tb_cpu_state(cpu->env_ptr, &pc, &cs_base, &flags);
+         cpu->uc->vita_io[(pc >> 4) & 0x1fff] |= 1 << ((pc >> 1) & 7);
+         cpu->uc->vita_again = true;
++        cpu->vita.counted_so_far = cpu->uc->vita_count_code ? -1 : 0;
+         tb_phys_invalidate(tcg_ctx, tb, -1);
+         cpu_loop_exit_noexc(cpu);
+     }
+diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
+index 3b8aaf33..575c512e 100644
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -109,6 +109,7 @@ void translator_loop(const TranslatorOps *ops, DisasContextBase *db,
+ 
+     const bool vita_io = uc->vita_system && vita_io_at(uc, db->pc_first);
+     TCGOp *vita_io_op = NULL;
++    db->vita_alone = vita_io;
+     if (vita_io) {
+         db->max_insns = 1;
+     }
+@@ -117,6 +118,7 @@ void translator_loop(const TranslatorOps *ops, DisasContextBase *db,
+         db->num_insns++;
+         db->vita_insn_cost = 1;
+         db->vita_insn_hint = 0;
++        db->vita_insn_kind = 0;
+ 
+         ops->insn_start(db, cpu);
+         tcg_debug_assert(db->is_jmp == DISAS_NEXT);  /* no early exit */
+diff --git a/qemu/include/exec/translator.h b/qemu/include/exec/translator.h
+index f30d5dd1..104de3cc 100644
+--- a/qemu/include/exec/translator.h
++++ b/qemu/include/exec/translator.h
+@@ -75,6 +75,8 @@ typedef struct DisasContextBase {
+     uint32_t vita_cost; /* VitaEMU: of those before the current one */
+     uint32_t vita_insn_cost; /* of the current one, from translate_insn */
+     uint32_t vita_insn_hint; /* the same, see UC_VITA_COST_HINT_SHIFT */
++    uint32_t vita_insn_kind; /* and UC_VITA_COST_KIND_SHIFT */
++    bool vita_alone; /* the block is one instruction, that may access a device */
+     int max_insns;
+     bool singlestep_enabled;
+ } DisasContextBase;
+diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
+index c78f6654..8297c03a 100644
+--- a/qemu/include/hw/core/cpu.h
++++ b/qemu/include/hw/core/cpu.h
+@@ -344,7 +344,8 @@ struct CPUState {
+             uint32_t descriptor;
+         } sections[VITA_SECTIONS];
+         uint32_t section_next;
+-        uint64_t counts[16]; /* UC_VITA_COUNTS of them */
++        uint64_t counts[46]; /* UC_VITA_COUNTS of them */
++        uint64_t counted_so_far; /* all ones: the instruction to come, until its first access */
+         uint32_t memory;     /* the attributes of what get_phys_addr_v6() found last */
+         uint32_t from, from_what, from_next; /* the last branch, till the block after it: see helper_vita_fetch() */
+         /*
+diff --git a/qemu/target/arm/translate.c b/qemu/target/arm/translate.c
+index ef5b55fd..a7efff55 100644
+--- a/qemu/target/arm/translate.c
++++ b/qemu/target/arm/translate.c
+@@ -230,59 +230,128 @@ static TCGv_i32 add_reg_for_lit(DisasContext *s, int reg, int ofs)
+ 
+ /* Set a CPU register.  The source must be a temporary and will be
+    marked as dead.  */
++#define VITA_OF(WHAT) (offsetof(ARMCPU, parent_obj.vita.WHAT) - offsetof(ARMCPU, env))
++
+ /*
+- * VitaEMU: code that counts the instruction being translated, once, when it gets
+- * here. Only with uc_vita_count_code().
++ * VitaEMU: code that counts so many more when it gets here. Only with uc_vita_count_code(). An instruction that was
++ * left at its first access because that is to a device, and begins anew alone in its block, has counted so far.
+  */
+-static void vita_count(DisasContext *s, uc_vita_count what)
++static void vita_add_count(DisasContext *s, unsigned what, TCGv_i32 more)
+ {
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+-    const intptr_t at = offsetof(ARMCPU, parent_obj.vita.counts) + what * sizeof(uint64_t) - offsetof(ARMCPU, env);
+-    TCGv_i64 n;
++    const intptr_t at = VITA_OF(counts) + what * sizeof(uint64_t);
++    TCGv_i64 n, by;
+ 
+-    if (!s->uc->vita_count_code || (s->vita_counted & (1u << what))) {
+-        return;
+-    }
+-    s->vita_counted |= 1u << what;
++    QEMU_BUILD_BUG_ON(sizeof(((CPUState *)0)->vita.counts) != UC_VITA_COUNTS * sizeof(uint64_t));
+     n = tcg_temp_new_i64(tcg_ctx);
++    by = tcg_temp_new_i64(tcg_ctx);
++    tcg_gen_extu_i32_i64(tcg_ctx, by, more);
++    if (s->base.vita_alone && !(s->vita_counted & (1u << UC_VITA_COUNT_DOUBLEWORDS))) {
++        tcg_gen_ld_i64(tcg_ctx, n, tcg_ctx->cpu_env, VITA_OF(counted_so_far));
++        tcg_gen_andc_i64(tcg_ctx, by, by, n);
++    }
+     tcg_gen_ld_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
+-    tcg_gen_addi_i64(tcg_ctx, n, n, 1);
++    tcg_gen_add_i64(tcg_ctx, n, n, by);
+     tcg_gen_st_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
++    tcg_temp_free_i64(tcg_ctx, by);
+     tcg_temp_free_i64(tcg_ctx, n);
+ }
+ 
+-static void vita_count_access(DisasContext *s, uc_vita_count what)
++static void vita_add_one(DisasContext *s, unsigned what)
++{
++    TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    TCGv_i32 one = tcg_const_i32(tcg_ctx, 1);
++
++    vita_add_count(s, what, one);
++    tcg_temp_free_i32(tcg_ctx, one);
++}
++
++/* Counts the instruction being translated, once. */
++static void vita_count(DisasContext *s, uc_vita_count what)
++{
++    if (s->uc->vita_count_code && !(s->vita_counted & (1u << what))) {
++        s->vita_counted |= 1u << what;
++        vita_add_one(s, what);
++    }
++}
++
++/* What an access touches, of an instruction whose accesses after the first each go on where that before ended. */
++static void vita_count_doublewords(DisasContext *s, TCGv_i32 a32, MemOp opc)
++{
++    TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    const bool first = !(s->vita_counted & (1u << UC_VITA_COUNT_DOUBLEWORDS));
++    TCGv_i32 within, touched;
++
++    if (!s->uc->vita_count_code) {
++        return;
++    }
++    within = tcg_temp_new_i32(tcg_ctx);
++    touched = tcg_temp_new_i32(tcg_ctx);
++    tcg_gen_andi_i32(tcg_ctx, within, a32, 7);
++    tcg_gen_addi_i32(tcg_ctx, touched, within, memop_size(opc) + 7);
++    tcg_gen_shri_i32(tcg_ctx, touched, touched, 3);
++    if (!first) {
++        /* the one it begins in has been counted already, if it does not begin with it */
++        tcg_gen_setcondi_i32(tcg_ctx, TCG_COND_NE, within, within, 0);
++        tcg_gen_sub_i32(tcg_ctx, touched, touched, within);
++    }
++    vita_add_count(s, UC_VITA_COUNT_DOUBLEWORDS, touched);
++    tcg_temp_free_i32(tcg_ctx, touched);
++    tcg_temp_free_i32(tcg_ctx, within);
++    s->vita_counted |= 1u << UC_VITA_COUNT_DOUBLEWORDS;
++    if (first && s->base.vita_alone) {
++        TCGv_i64 none = tcg_const_i64(tcg_ctx, 0);
++
++        tcg_gen_st_i64(tcg_ctx, none, tcg_ctx->cpu_env, VITA_OF(counted_so_far));
++        tcg_temp_free_i64(tcg_ctx, none);
++    }
++}
++
++/* Of the first access of a word or halfword, unless the instruction asks for an alignment. */
++static void vita_count_misaligned(DisasContext *s, TCGv_i32 a32, MemOp opc)
++{
++    TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    const unsigned mask = memop_size(opc) - 1;
++    TCGv_i32 is;
++
++    if (!s->uc->vita_count_code || !mask || (opc & MO_AMASK) || (s->vita_counted & (1u << UC_VITA_COUNT_MISALIGNED))) {
++        return;
++    }
++    s->vita_counted |= 1u << UC_VITA_COUNT_MISALIGNED;
++    is = tcg_temp_new_i32(tcg_ctx);
++    tcg_gen_andi_i32(tcg_ctx, is, a32, mask);
++    tcg_gen_setcondi_i32(tcg_ctx, TCG_COND_NE, is, is, 0);
++    vita_add_count(s, UC_VITA_COUNT_MISALIGNED, is);
++    tcg_temp_free_i32(tcg_ctx, is);
++}
++
++/* One of the accesses of an instruction. */
++static void vita_count_access(DisasContext *s, uc_vita_count what, TCGv_i32 a32, MemOp opc)
+ {
+     vita_count(s, what);
+-    vita_count(s, UC_VITA_COUNT_ACCESSES);
++    if ((opc & MO_SIZE) < MO_64) {
++        vita_count_misaligned(s, a32, opc);
++    }
++    vita_count_doublewords(s, a32, opc);
+ }
+ 
+ /* A strex is over, and rd is 1 if it has stored nothing. */
+ static void vita_count_exclusive(DisasContext *s, int rd)
+ {
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+-    const intptr_t at = offsetof(ARMCPU, parent_obj.vita.counts) +
+-                        UC_VITA_COUNT_EXCLUSIVE_FAILED * sizeof(uint64_t) - offsetof(ARMCPU, env);
+-    TCGv_i64 n, failed;
+ 
+-    if (!s->uc->vita_count_code) {
+-        return;
++    if (s->uc->vita_count_code) {
++        vita_count(s, UC_VITA_COUNT_EXCLUSIVE_STORES);
++        vita_add_count(s, UC_VITA_COUNT_EXCLUSIVE_FAILED, tcg_ctx->cpu_R[rd]);
+     }
+-    vita_count(s, UC_VITA_COUNT_EXCLUSIVE_STORES);
+-    n = tcg_temp_new_i64(tcg_ctx);
+-    failed = tcg_temp_new_i64(tcg_ctx);
+-    tcg_gen_extu_i32_i64(tcg_ctx, failed, tcg_ctx->cpu_R[rd]);
+-    tcg_gen_ld_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
+-    tcg_gen_add_i64(tcg_ctx, n, n, failed);
+-    tcg_gen_st_i64(tcg_ctx, n, tcg_ctx->cpu_env, at);
+-    tcg_temp_free_i64(tcg_ctx, failed);
+-    tcg_temp_free_i64(tcg_ctx, n);
+ }
+ 
+ static void vita_count_jump(DisasContext *s)
+ {
+     vita_count(s, UC_VITA_COUNT_JUMPS);
+-    vita_count(s, UC_VITA_COUNT_BRANCHES);
++    if (s->base.vita_insn_kind >= UC_VITA_COST_KIND_RETURNS) {
++        vita_count(s, UC_VITA_COUNT_FUNCTION_RETURNS);
++    }
+ }
+ 
+ /* VitaEMU: the host is told of an access, if its caches do not have the line for certain. */
+@@ -400,14 +469,13 @@ static void vita_cost(DisasContext *s, uint32_t insn, uc_vita_code code)
+ 
+         s->base.vita_insn_cost = answer & 0xfff;
+         s->base.vita_insn_hint = (answer >> UC_VITA_COST_HINT_SHIFT) & 0x3ff;
++        s->base.vita_insn_kind = answer >> UC_VITA_COST_KIND_SHIFT;
+         vita_fetch(s, (answer >> UC_VITA_COST_BRANCH_SHIFT) & 7);
+     } else {
+         vita_fetch(s, UC_VITA_BRANCH_NONE);
+     }
+ }
+ 
+-#define VITA_OF(WHAT) (offsetof(ARMCPU, parent_obj.vita.WHAT) - offsetof(ARMCPU, env))
+-
+ /* VitaEMU: what of the address of a block is known when it runs: the last branch went there. */
+ static void vita_arrive(DisasContext *s)
+ {
+@@ -534,12 +602,15 @@ static void vita_float(DisasContext *s, uint32_t insn, uc_vita_code code)
+     tcg_temp_free_i32(tcg_ctx, flags);
+ }
+ 
+-/* A branch with its target in the instruction, before its condition is looked at. */
+-static void vita_count_immediate_branch(DisasContext *s, uint32_t insn, bool is_16bit)
++/* Before its condition is looked at: its kind, and whether it is a branch with its target in the instruction. */
++static void vita_count_insn(DisasContext *s, uint32_t insn, bool is_16bit)
+ {
+     bool is;
+ 
+     s->vita_counted = 0;
++    if (s->uc->vita_count_code) {
++        vita_add_one(s, UC_VITA_COUNT_KINDS + s->base.vita_insn_kind);
++    }
+     if (!s->thumb) {
+         is = (insn & 0x0e000000) == 0x0a000000; /* b, bl, blx */
+     } else if (is_16bit) {
+@@ -552,7 +623,6 @@ static void vita_count_immediate_branch(DisasContext *s, uint32_t insn, bool is_
+     }
+     if (is) {
+         vita_count(s, UC_VITA_COUNT_IMMEDIATE_BRANCHES);
+-        vita_count(s, UC_VITA_COUNT_BRANCHES);
+     }
+ }
+ 
+@@ -1363,7 +1433,7 @@ static void gen_aa32_ld_i32(DisasContext *s, TCGv_i32 val, TCGv_i32 a32,
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+     TCGv addr;
+ 
+-    vita_count_access(s, UC_VITA_COUNT_LOADS);
++    vita_count_access(s, UC_VITA_COUNT_LOADS, a32, opc);
+ 
+     if (arm_dc_feature(s, ARM_FEATURE_M) &&
+         !arm_dc_feature(s, ARM_FEATURE_M_MAIN)) {
+@@ -1382,7 +1452,7 @@ static void gen_aa32_st_i32(DisasContext *s, TCGv_i32 val, TCGv_i32 a32,
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+     TCGv addr;
+ 
+-    vita_count_access(s, UC_VITA_COUNT_STORES);
++    vita_count_access(s, UC_VITA_COUNT_STORES, a32, opc);
+ 
+     if (arm_dc_feature(s, ARM_FEATURE_M) &&
+         !arm_dc_feature(s, ARM_FEATURE_M_MAIN)) {
+@@ -1436,7 +1506,7 @@ static void gen_aa32_ld_i64(DisasContext *s, TCGv_i64 val, TCGv_i32 a32,
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+     TCGv addr = gen_aa32_addr(s, a32, opc);
+ 
+-    vita_count_access(s, UC_VITA_COUNT_LOADS);
++    vita_count_access(s, UC_VITA_COUNT_LOADS, a32, opc);
+     vita_touch(s, a32, UC_VITA_TOUCH_LOAD, index, opc);
+     tcg_gen_qemu_ld_i64(tcg_ctx, val, addr, index, opc);
+     gen_aa32_frob64(s, val);
+@@ -1455,7 +1525,7 @@ static void gen_aa32_st_i64(DisasContext *s, TCGv_i64 val, TCGv_i32 a32,
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+     TCGv addr = gen_aa32_addr(s, a32, opc);
+ 
+-    vita_count_access(s, UC_VITA_COUNT_STORES);
++    vita_count_access(s, UC_VITA_COUNT_STORES, a32, opc);
+     vita_touch(s, a32, UC_VITA_TOUCH_STORE, index, opc);
+ 
+     /* Not needed for user-mode BE32, where we use MO_BE instead.  */
+@@ -3811,6 +3881,7 @@ static int disas_neon_ls_insn(DisasContext *s, uint32_t insn)
+ 
+     if (!s->vfp_enabled)
+       return 1;
++    s->vita_counted |= 1u << UC_VITA_COUNT_MISALIGNED; /* VitaEMU: these are never counted as such */
+     VFP_DREG_D(rd, insn);
+     rn = (insn >> 16) & 0xf;
+     rm = insn & 0xf;
+@@ -8032,7 +8103,6 @@ static void gen_load_exclusive(DisasContext *s, int rt, int rt2,
+     MemOp opc = size | MO_ALIGN | s->be_data;
+ 
+     s->is_ldex = true;
+-    vita_count_access(s, UC_VITA_COUNT_LOADS);
+ 
+     if (size == 3) {
+         TCGv_i32 tmp2 = tcg_temp_new_i32(tcg_ctx);
+@@ -8051,6 +8121,7 @@ static void gen_load_exclusive(DisasContext *s, int rt, int rt2,
+          */
+         TCGv taddr = gen_aa32_addr(s, addr, opc);
+ 
++        vita_count_access(s, UC_VITA_COUNT_LOADS, addr, opc);
+         vita_touch(s, addr, UC_VITA_TOUCH_LOAD, get_mem_index(s), opc);
+         tcg_gen_qemu_ld_i64(tcg_ctx, t64, taddr, get_mem_index(s), opc);
+         tcg_temp_free(tcg_ctx, taddr);
+@@ -8095,7 +8166,7 @@ static void gen_store_exclusive(DisasContext *s, int rd, int rt, int rt2,
+        } else {
+          {Rd} = 1;
+        } */
+-    vita_count_access(s, UC_VITA_COUNT_STORES);
++    vita_count(s, UC_VITA_COUNT_STORES);
+     fail_label = gen_new_label(tcg_ctx);
+     done_label = gen_new_label(tcg_ctx);
+     extaddr = tcg_temp_new_i64(tcg_ctx);
+@@ -8103,6 +8174,7 @@ static void gen_store_exclusive(DisasContext *s, int rd, int rt, int rt2,
+     tcg_gen_brcond_i64(tcg_ctx, TCG_COND_NE, extaddr, tcg_ctx->cpu_exclusive_addr, fail_label);
+     tcg_temp_free_i64(tcg_ctx, extaddr);
+ 
++    vita_count_doublewords(s, addr, opc);
+     vita_touch(s, addr, UC_VITA_TOUCH_STORE, get_mem_index(s), opc);
+     taddr = gen_aa32_addr(s, addr, opc);
+     t0 = tcg_temp_new_i32(tcg_ctx);
+@@ -9862,10 +9934,10 @@ static bool op_swp(DisasContext *s, arg_SWP *a, MemOp opc)
+     TCGv_i32 addr, tmp;
+     TCGv taddr;
+ 
+-    vita_count_access(s, UC_VITA_COUNT_LOADS);
+-    vita_count_access(s, UC_VITA_COUNT_STORES);
+     opc |= s->be_data;
+     addr = load_reg(s, a->rn);
++    vita_count(s, UC_VITA_COUNT_STORES);
++    vita_count_access(s, UC_VITA_COUNT_LOADS, addr, opc);
+     vita_touch(s, addr, UC_VITA_TOUCH_STORE, get_mem_index(s), opc);
+     taddr = gen_aa32_addr(s, addr, opc);
+     tcg_temp_free_i32(tcg_ctx, addr);
+@@ -12141,7 +12213,7 @@ static void arm_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
+         dc->base.pc_next += 4;
+         vita_stop(dc);
+         vita_cost(dc, insn, UC_VITA_CODE_ARM);
+-        vita_count_immediate_branch(dc, insn, false);
++        vita_count_insn(dc, insn, false);
+         vita_way(dc, insn, UC_VITA_CODE_ARM);
+         disas_arm_insn(dc, insn);
+ 
+@@ -12233,7 +12305,7 @@ static void thumb_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
+     dc->insn = insn;
+     vita_stop(dc);
+     vita_cost(dc, insn, is_16bit ? UC_VITA_CODE_THUMB_16 : UC_VITA_CODE_THUMB_32);
+-    vita_count_immediate_branch(dc, insn, is_16bit);
++    vita_count_insn(dc, insn, is_16bit);
+     vita_way(dc, insn, is_16bit ? UC_VITA_CODE_THUMB_16 : UC_VITA_CODE_THUMB_32);
+ 
+     if (dc->condexec_mask && !thumb_insn_is_unconditional(dc, insn)) {
