@@ -12,7 +12,7 @@ namespace vitaemu {
 namespace {
 
 constexpr std::string_view kMagic("VitaEMU sleeps\n\0", 16);
-constexpr std::uint32_t kVersion = 2;
+constexpr std::uint32_t kVersion = 3;
 constexpr std::size_t kPage = 0x1000;
 constexpr std::uint64_t kMostMemory = 0x40000000,
                         kMostState = 0x1000000;  // what any console has, and more than a syscon

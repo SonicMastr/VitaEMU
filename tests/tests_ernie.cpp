@@ -35,6 +35,7 @@
 #include "hw/syscon/k0r_registers.h"
 #include "hw/syscon/k0r_serial.h"
 #include "hw/syscon/k0r_timers.h"
+#include "hw/syscon/k0r_watchdog.h"
 #include "hw/syscon/nvs_journal.h"
 #include "hw/syscon/power_chips.h"
 #include "machine/vita_machine.h"
@@ -481,6 +482,123 @@ TEST(k0r_rtc) {
     CHECK(rig.stopped_at("RTCC0"));
 }
 
+// With an option byte of its own, started, and a time in microseconds.
+struct WatchdogRig : DeviceRig {
+    K0rWatchdog watchdog;
+
+    explicit WatchdogRig(std::uint8_t option) : watchdog(registers, unit, scheduler, option) { watchdog.start(); }
+    void pass(std::uint64_t us) { scheduler.advance(us * 1'000'000); }
+    void feed() { w(0xFFFAB, 0xAC); }
+    bool over() { return stopped_at("WDTE"); }
+};
+
+// 2 to so many counts of 240 kHz, in microseconds and rounded down.
+TEST(k0r_watchdog_runs_out) {
+    constexpr std::uint64_t kTimes[] = {4'266, 8'533, 17'066, 34'133, 136'533, 546'133, 1'092'266, 4'369'066};
+    for (unsigned n = 0; n < std::size(kTimes); n++) {
+        WatchdogRig rig(static_cast<std::uint8_t>(0x71 | n << 1));
+        rig.pass(kTimes[n]);
+        CHECK(!rig.diag.stopped() && rig.r(0xFFFAB) == 0x9A);
+        rig.pass(1);
+        CHECK(rig.over());
+
+        WatchdogRig fed(static_cast<std::uint8_t>(0x71 | n << 1));
+        for (unsigned times = 0; times < 5; times++) {
+            fed.pass(kTimes[n] - 1);
+            fed.feed();
+        }
+        fed.pass(kTimes[n]);
+        CHECK(!fed.diag.stopped() && fed.r(0xFFFAB) == 0x9A);
+        fed.pass(1);
+        CHECK(fed.over());
+    }
+}
+
+TEST(k0r_watchdog_off) {
+    WatchdogRig rig(0x6E);
+    CHECK(rig.r(0xFFFAB) == 0x1A && rig.scheduler.until_next_event() == UINT64_MAX);
+    rig.pass(60'000'000);
+    rig.feed();
+    rig.pass(60'000'000);
+    CHECK(!rig.diag.stopped() && rig.r(0xFFFAB) == 0x1A);
+    rig.w(0xFFFAB, 0);
+    CHECK(rig.over());
+    CHECK(throws<FormatError>([] { WatchdogRig asleep(0x7E); }));
+}
+
+// It may be fed only in the last quarter, the last half or the last three quarters, but for the first time.
+TEST(k0r_watchdog_window) {
+    constexpr struct {
+        std::uint8_t option;
+        std::uint64_t closed;
+    } kCases[] = {{0x11, 3'200}, {0x31, 2'134}, {0x51, 1'067}, {0x71, 0}};
+    for (const auto& [option, closed] : kCases) {
+        WatchdogRig rig(option);
+        rig.feed();
+        for (unsigned times = 0; times < 3; times++) {
+            rig.pass(closed);
+            rig.feed();
+        }
+        CHECK(!rig.diag.stopped());
+        if (closed) {
+            rig.pass(closed - 1);
+            rig.feed();
+            CHECK(rig.over());
+        }
+    }
+}
+
+TEST(k0r_watchdog_asks) {
+    WatchdogRig rig(0xF1);
+    rig.pass(3'199);
+    CHECK(!rig.requested(0x04));
+    rig.pass(1);
+    CHECK(rig.requested(0x04));
+    rig.unit.accept(0x04);
+    rig.pass(1'000);
+    CHECK(!rig.requested(0x04) && !rig.diag.stopped());  // once for each time it is fed
+    rig.feed();
+    rig.pass(3'199);
+    CHECK(!rig.requested(0x04));
+    rig.pass(1);
+    CHECK(rig.requested(0x04));
+    rig.pass(1'067);
+    CHECK(rig.over());
+}
+
+// Put back into another chip it runs out, and asks before that, when it would have in the first.
+TEST(k0r_watchdog_state) {
+    constexpr std::uint8_t kOption = 0x91;  // closed for three quarters of its time
+    WatchdogRig first(kOption);
+    first.feed();
+    first.pass(1'000);
+    State out;
+    out.scheduler(first.scheduler);
+    first.watchdog.state(out);
+    out.end(first.scheduler);
+    const Bytes kept = out.take();
+
+    for (const bool early : {false, true}) {
+        DeviceRig second;
+        K0rWatchdog watchdog(second.registers, second.unit, second.scheduler, kOption);
+        State in(kept);
+        in.scheduler(second.scheduler);
+        watchdog.state(in);
+        in.end(second.scheduler);
+        second.scheduler.advance(2'199'000'000);
+        CHECK(!second.requested(0x04));
+        if (early) {
+            second.w(0xFFFAB, 0xAC);
+            CHECK(second.stopped_at("WDTE"));
+            continue;
+        }
+        second.scheduler.advance(1'000'000);
+        CHECK(second.requested(0x04) && !second.diag.stopped());
+        second.scheduler.advance(1'067'000'000);
+        CHECK(second.stopped_at("WDTE"));
+    }
+}
+
 TEST(k0r_i2c_nobody) {
     DeviceRig rig;
     const auto start = [&](unsigned address) {
@@ -577,6 +695,7 @@ TEST(ernie_television_button) {
     const auto said = [](std::uint32_t board) {
         ErnieConfig config;
         config.flash.assign(0x40000, 0xFF);
+        config.flash[0xC0] = 0x6E;          // the watchdog is off
         wr16(config.flash, 0, 0x100);       // where it starts
         wr16(config.flash, 0x100, 0xFEEF);  // br $
         wr32(config.flash, 0xF00, board);
@@ -1114,12 +1233,13 @@ TEST(flash_mode_sequence) {
 
 constexpr Picoseconds kMs = 1'000'000'000;
 
-// A flash with our journal and a program at 0x1000. vectors: address of the entry, handler.
+// A flash with our journal, a program at 0x1000 and the watchdog off. vectors: address of the entry, handler.
 ErnieConfig program(const std::string& code, std::initializer_list<std::pair<unsigned, unsigned>> vectors = {},
                     bool button = false) {
     ErnieConfig config{Bytes(K0rCpu::kFlashSize, 0xFF), ramp(0x100), button};
     put(config.flash, kNvsJournalBase, make_nvs_journal(ramp(0xB60, 7)));
     put(config.flash, 0, hex("0010"));
+    config.flash[0xC0] = 0x6E;
     for (const auto& [entry, handler] : vectors)
         wr16(config.flash, entry, static_cast<std::uint16_t>(handler));
     put(config.flash, 0x1000, hex(code));
@@ -1672,6 +1792,16 @@ TEST(ernie_watchdog) {
     for (int n = 0; n < 4 && reset.board.step(); n++) {
     }
     CHECK(reset.diag.stopped() && reset.diag.report().detail.rfind("WDTE: ", 0) == 0);
+
+    // As in a shop's console: it runs, and while the chip sleeps too. BR $; HALT; STOP, each again and again.
+    for (const char* code : {"EFFE", "61EDEFFC", "61FDEFFC"}) {
+        ErnieConfig config = program(code);
+        config.flash[0xC0] = 0x7F;
+        BoardRig alone(std::move(config));
+        CHECK(alone.board.run_until(4'369 * kMs));
+        CHECK(!alone.board.run_until(4'370 * kMs) &&
+              alone.diag.report().detail == "WDTE: nobody feeds the watchdog, and the chip resets");
+    }
 }
 
 TEST(ernie_kept_ram) {

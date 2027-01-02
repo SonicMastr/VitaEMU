@@ -274,6 +274,7 @@ add_library(vitaemu_ernie STATIC
     src/hw/syscon/k0r_registers.cpp
     src/hw/syscon/k0r_serial.cpp
     src/hw/syscon/k0r_timers.cpp
+    src/hw/syscon/k0r_watchdog.cpp
     src/hw/syscon/nvs_journal.cpp
     src/hw/syscon/power_chips.cpp
     src/hw/venezia/avc_slice.cpp
@@ -624,6 +625,7 @@ elseif(VITAEMU_PROFILE)
         src/hw/syscon/k0r_registers.cpp
         src/hw/syscon/k0r_serial.cpp
         src/hw/syscon/k0r_timers.cpp
+        src/hw/syscon/k0r_watchdog.cpp
         src/machine/cmep_machine.cpp
         src/machine/vita_machine.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/GL>")

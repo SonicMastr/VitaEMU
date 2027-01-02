@@ -79,7 +79,7 @@ Tried with 3.74: a wake from the dark panel, two whole sleeps in one run with th
   | Charger on I2C | `0xA4`, registers from `0xA0` | `0xA8`, the same registers from 0 |
   | Battery gauge | `0xA4` | `0xAA` (it tries `0x16` if nobody answers) |
   | NVS journal | 4 data blocks, changes from block 8, own records at `0xF40` | 3 data blocks, changes from block 6, own records at `0xB60` |
-  | Watchdog, `WDTE` | not used | fed with `0xAC`; its time does not run out here |
+  | Watchdog, `WDTE` | off | on, 4.4 s, fed with `0xAC` ([ernie.md](hardware/ernie.md#the-board)) |
   | Off, waiting for the button | `HALT` between ticks | `STOP`, its timers standing still |
 
 * **Memory.** `--retail-handheld` is `--retail-memory` without the kit's debug links. The second memory controller stays in its reset

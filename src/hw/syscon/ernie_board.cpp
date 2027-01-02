@@ -16,6 +16,7 @@
 #include "hw/syscon/k0r_registers.h"
 #include "hw/syscon/k0r_serial.h"
 #include "hw/syscon/k0r_timers.h"
+#include "hw/syscon/k0r_watchdog.h"
 #include "hw/syscon/nvs_journal.h"
 #include "hw/syscon/power_chips.h"
 
@@ -34,7 +35,8 @@ constexpr Picoseconds kHeldAfterLink = 20'000'000'000;       // 20 ms
 constexpr Picoseconds kPressedWhenKept = 1'200'000'000'000;  // 1.2 s: it listens from 0.9 s on
 // A PS TV goes on when the button is let go, a handheld while it is held.
 constexpr Picoseconds kShortPress = 100'000'000'000;  // 100 ms
-constexpr std::uint32_t kCsc = 0xFFFA1, kOsts = 0xFFFA3, kCkc = 0xFFFA4, kOsmc = 0xF00F3, kWdte = 0xFFFAB;
+constexpr std::uint32_t kCsc = 0xFFFA1, kOsts = 0xFFFA3, kCkc = 0xFFFA4, kOsmc = 0xF00F3;
+constexpr std::size_t kWatchdogOption = 0xC0;  // in the flash
 constexpr unsigned kStable[] = {8,  9,  10, 11,
                                 13, 15, 17, 18};  // OSTC's bits from 7 down: after 2 to so many clocks of X1
 constexpr std::uint32_t kRomSize = 0xEFFD0;       // 4 x the number of blocks, in the mask ROM
@@ -133,6 +135,7 @@ struct ErnieBoard::Parts {
     K0rInterruptUnit interrupts{registers, [this] { cpu.hold_interrupts(); }};
     K0rTimers timers{registers, interrupts, scheduler, diag};
     K0rRtc rtc{registers, interrupts, scheduler, diag};
+    K0rWatchdog watchdog{registers, interrupts, scheduler, config.flash[kWatchdogOption]};
     K0rI2c i2c{registers, interrupts, scheduler, diag};
     PowerController power_controller;
     BatteryChip battery_chip;
@@ -272,6 +275,7 @@ struct ErnieBoard::Parts {
         registers.state(s);
         timers.state(s);
         rtc.state(s);
+        watchdog.state(s);
         i2c.state(s);
         power_controller.state(s);
         battery_chip.state(s);
@@ -542,12 +546,6 @@ struct ErnieBoard::Parts {
                                   if (config.device_times && value & ~old & 1)
                                       stands = 281 * clock / 2;  // 140.5 clocks
                               }});
-        // The watchdog. 0xAC starts its time anew, anything else resets the chip. Its time does not run out here.
-        registers.add(kWdte, {.name = "WDTE", .reset = 0x9A, .write = [this](std::uint16_t value, std::uint16_t) {
-                                  registers.set(kWdte, 0x9A);
-                                  if (value != 0xAC)
-                                      registers.unsupported(kWdte, "the program resets itself through its watchdog");
-                              }});
         registers.add(0xFFFA8, {.name = "RESF", .write = [this](std::uint16_t, std::uint16_t) {
                                     registers.unsupported(0xFFFA8, "it is a status and cannot be written");
                                 }});
@@ -594,7 +592,9 @@ struct ErnieBoard::Parts {
 };
 
 ErnieBoard::ErnieBoard(ErnieConfig config, Diagnostics& diagnostics)
-    : parts_(std::make_unique<Parts>(std::move(config), diagnostics)) {}
+    : parts_(std::make_unique<Parts>(std::move(config), diagnostics)) {
+    parts_->watchdog.start();
+}
 ErnieBoard::ErnieBoard(ErnieConfig config, ByteSpan state, Diagnostics& diagnostics) {
     const std::optional<unsigned> percent = std::exchange(config.battery_percent, std::nullopt);
     config.power_button = false;

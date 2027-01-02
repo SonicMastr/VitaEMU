@@ -83,6 +83,12 @@ them is in the plan of milestone 5, stage 3. What it does with them:
   let go: board power on 12 ms later, P1.7 92 ms after that. Held down it never does. 14 s down switches it off, as on a handheld.
 - **After a cold reset** it keeps the SoC's request (INTP5) masked, counted from P1.7 rising: 35 ms on a handheld, 84 ms on a PS TV, both with
   3.74. A request that comes before is lost: unmasking clears it.
+- **The watchdog** (`K0rWatchdog`, `src/hw/syscon/k0r_watchdog.h`) has a clock of its own and runs out if the program does not write
+  `0xAC` to `WDTE` in time. The first option byte of the chip's flash sets it: off on a kit's board (`0x6E`), on with the longest time on those of the
+  shops' consoles (`0x7F`: 2^20 counts, 4.4 s, also while the chip sleeps). Anything else written there is a reset at once.
+  What happens after the reset is not modelled: the run stops and says why. The maker promises a clock of 216 to 264 kHz
+  ([78K0R/KE3 manual](https://www.manualslib.com/manual/3281739/Nec-78k0r-Ke3.html?page=290), the chapters on the watchdog and the option bytes);
+  here it is 240 (`docs/STANDINS.md`, 413). Tested by `k0r_watchdog_*` and `ernie_watchdog`.
 - **Sleep** is `0x00C0` as well, with 1 or `0x11` in front: [board-power.md](board-power.md#sleep). Asleep, the
   emulator can write its whole state to a file: [between two runs](board-power.md#between-two-runs).
 
