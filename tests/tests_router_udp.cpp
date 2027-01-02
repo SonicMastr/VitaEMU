@@ -674,11 +674,13 @@ TEST(outside_refusal) {
 #ifdef _WIN32
 using Fd = SOCKET;
 constexpr Fd kNoFd = INVALID_SOCKET;
+constexpr int kSendFlags = 0;
 void close_fd(Fd s) { closesocket(s); }
 bool was_reset() { return WSAGetLastError() == WSAECONNRESET; }
 #else
 using Fd = int;
 constexpr Fd kNoFd = -1;
+constexpr int kSendFlags = MSG_NOSIGNAL;  // a send after a reset is an error, and not the end of the program
 void close_fd(Fd s) { ::close(s); }
 bool was_reset() { return errno == ECONNRESET; }
 #endif
@@ -771,7 +773,7 @@ struct Local {
         return l;
     }
     void write(const Bytes& data) const {
-        CHECK(::send(s, reinterpret_cast<const char*>(data.data()), static_cast<int>(data.size()), 0) ==
+        CHECK(::send(s, reinterpret_cast<const char*>(data.data()), static_cast<int>(data.size()), kSendFlags) ==
               static_cast<int>(data.size()));
     }
     // -1: reset; -2: nothing came; else the number of bytes, 0 for an end in order.
@@ -905,7 +907,7 @@ TEST(outside_resets) {
     CHECK(peer.read(in) == 0);
     stream.reset();
     // (The end has been read; a send finds the reset.)
-    CHECK(eventually([&] { return ::send(peer.s, "x", 1, 0) < 0; }));
+    CHECK(eventually([&] { return ::send(peer.s, "x", 1, kSendFlags) < 0; }));
     stream = connected(listener, peer);
     peer.end();
     CHECK(eventually([&] { return stream->ended(); }));
