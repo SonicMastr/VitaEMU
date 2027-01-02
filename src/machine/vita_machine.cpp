@@ -1080,13 +1080,14 @@ void VitaMachine::attach_wifi(const WifiChip::Mac& mac, NetLink* network, const 
     plug_radio(std::move(chip));
 }
 
-void VitaMachine::attach_radio(Bytes rom, NetLink* network) {
+void VitaMachine::attach_radio(Bytes rom, NetLink* network, const std::string& password) {
     no_radio_yet();
     cmep.diag.name_processor(kRadio, "radio chip");
     cmep.diag.set_apart(kRadio);
     plug_radio(std::make_unique<RadioChip>(
         std::move(rom), cmep.diag,
-        RadioChip::Console{scheduler, [this] { return now(); }, [this] { wake_ends_slice(); }, kRadio}, network));
+        RadioChip::Console{scheduler, [this] { return now(); }, [this] { wake_ends_slice(); }, kRadio}, network,
+        password));
 }
 
 void VitaMachine::plug_radio(std::unique_ptr<RadioCard> chip) {

@@ -10,6 +10,7 @@
 #include "hw/radio/bluetooth_link.h"
 #include "hw/radio/bluetooth_radio.h"
 #include "hw/radio/copy_engines.h"
+#include "hw/radio/frame_cipher.h"
 #include "hw/radio/radio_baseband.h"
 #include "hw/radio/radio_clocks.h"
 #include "hw/radio/radio_interrupts.h"
@@ -90,6 +91,7 @@ struct RadioChip::Chip {
         wires, bus,
         RadioMac::Air{[this] { return wifi.megahertz(); },
                       [this](const AirFrame& frame) { return access_point && access_point->take(frame); }});
+    std::shared_ptr<FrameCipher> cipher = std::make_shared<FrameCipher>(wires, bus);
     std::shared_ptr<RadioBaseband> baseband = std::make_shared<RadioBaseband>();
     std::shared_ptr<RadioPins> pins = std::make_shared<RadioPins>();
     std::shared_ptr<BluetoothLink> link = std::make_shared<BluetoothLink>(wires, bluetooth);
@@ -101,7 +103,7 @@ struct RadioChip::Chip {
     std::shared_ptr<SdioFunctions> sdio = std::make_shared<SdioFunctions>(
         wires, bus, [this](unsigned function) { clocks->raise(kKernelWakes << function); });
 
-    Chip(ByteSpan rom_file, Diagnostics& diagnostics, Picoseconds begin, NetLink* network)
+    Chip(ByteSpan rom_file, Diagnostics& diagnostics, Picoseconds begin, NetLink* network, const std::string& password)
         : diag(diagnostics),
           scheduler(begin),
           rom(filled(rom_file)),
@@ -131,6 +133,7 @@ struct RadioChip::Chip {
         bus.map_device(0x9000'0800, RadioSerial::kSize, serial);
         bus.map_device(0x9000'0C70, 4, latch);
         bus.map_device(0x9000'2000, RadioBaseband::kSize, baseband);
+        bus.map_device(0x9000'A000, FrameCipher::kSize, cipher);
         bus.map_device(0x9001'0000, BluetoothLink::kSize, link);
         bus.map_ram(0x9001'4000, link_memory, 0, BluetoothLink::kMemorySize, "radio chip Bluetooth link memory");
         bus.set_observer(&diag);
@@ -139,7 +142,7 @@ struct RadioChip::Chip {
             cpu.set_irq(ArmV5::kFiq, fiq);
         };
         if (network)
-            access_point.emplace(wires, *network, [this](const AirFrame& frame) { return mac->hear(frame); });
+            access_point.emplace(wires, *network, password, [this](const AirFrame& frame) { return mac->hear(frame); });
     }
 
     void reset(bool powered) {
@@ -148,6 +151,7 @@ struct RadioChip::Chip {
         timers->reset();
         patches->reset();
         copies->reset();
+        cipher->reset();
         sdio->reset();
         clocks->reset();
         slow_clock->reset();
@@ -181,13 +185,14 @@ struct RadioChip::Chip {
     }
 };
 
-RadioChip::RadioChip(Bytes rom, Diagnostics& diagnostics, Console console, NetLink* network)
+RadioChip::RadioChip(Bytes rom, Diagnostics& diagnostics, Console console, NetLink* network,
+                     const std::string& password)
     : RadioCard(diagnostics), console_(std::move(console)) {
     if (rom.size() != kRomSize) {
         throw std::invalid_argument("the radio chip's ROM has " + std::to_string(kRomSize) + " bytes, and this file " +
                                     std::to_string(rom.size()));
     }
-    chip_ = std::make_unique<Chip>(rom, diagnostics, console_.scheduler.now(), network);
+    chip_ = std::make_unique<Chip>(rom, diagnostics, console_.scheduler.now(), network, password);
 }
 
 RadioChip::~RadioChip() { console_.scheduler.cancel(turn_); }

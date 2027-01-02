@@ -39,7 +39,7 @@ and show what is there. With `--network` the console has a wired network, and it
   three quarters of its speed. The [faster build](#build) takes about 15 % less time for a start, and 10 % less for a film.
 - **Wi-Fi, Bluetooth and PlayStation Network.** The network is a wired one (below), unless `--wifi` puts in
   [a made-up chip](docs/hardware/network.md#wi-fi). The chip itself, which runs the firmware's program for it, joins
-  [a network without a password](docs/hardware/radio.md) (`--wifi-rom`); its Bluetooth finds nobody yet.
+  [the same network](docs/hardware/radio.md), with or without a password (`--wifi-rom`); its Bluetooth finds nobody yet.
 - **Sony's own memory cards.** Without `--sd-card` the firmware's check of the card in the slot is untouched.
   `--memory-stick` puts an ordinary Memory Stick there: the console finds it and refuses it, exactly as the 3.65
   firmware does, since only a Vita card with its Sony certificate passes. `--memory-card` makes a Vita card of

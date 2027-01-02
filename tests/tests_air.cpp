@@ -7,9 +7,12 @@
 #include "hw/board/wifi_network.h"
 #include "hw/radio/access_point.h"
 #include "hw/radio/air_frame.h"
+#include "hw/radio/ccmp.h"
+#include "hw/radio/frame_cipher.h"
 #include "hw/radio/radio_mac.h"
 #include "hw/radio/radio_wires.h"
 #include "hw/radio/wifi_radio.h"
+#include "hw/radio/wpa2.h"
 #include "test_util.h"
 
 namespace vitaemu {
@@ -245,6 +248,128 @@ TEST(radio_wifi_is_tuned) {
     CHECK(tune(127, 806'596) == 2484);
 }
 
+// ---------------------------------------------------------------- the ciphers of WPA2
+
+Bytes counting(std::size_t size, unsigned from = 0) {
+    Bytes out(size);
+    for (std::size_t n = 0; n < size; n++)
+        out[n] = static_cast<std::uint8_t>(from + n);
+    return out;
+}
+
+// The example of 802.11, annex J.6.4: a frame as it is, and what goes through the air.
+const Bytes kExampleKey{0xC9, 0x7C, 0x1F, 0x67, 0xCE, 0x37, 0x11, 0x85, 0x51, 0x4A, 0x8A, 0x19, 0xF2, 0xBD, 0xD5, 0x2F};
+const Bytes kExampleHeader{0x08, 0x48, 0xC3, 0x2C, 0x0F, 0xD2, 0xE1, 0x28, 0xA5, 0x7C, 0x50, 0x30,
+                           0xF1, 0x84, 0x44, 0x08, 0xAB, 0xAE, 0xA5, 0xB8, 0xFC, 0xBA, 0x80, 0x33};
+const Bytes kExampleNumber{0x0C, 0xE7, 0x00, 0x20, 0x76, 0x97, 0x03, 0xB5};
+const Bytes kExample{0xF8, 0xBA, 0x1A, 0x55, 0xD0, 0x2F, 0x85, 0xAE, 0x96, 0x7B,
+                     0xB6, 0x2F, 0xB6, 0xCD, 0xA8, 0xEB, 0x7E, 0x78, 0xA0, 0x50};
+const Bytes kExampleSecret{0xF3, 0xD0, 0xA2, 0xFE, 0x9A, 0x3D, 0xBF, 0x23, 0x42, 0xA6, 0x43, 0xE4, 0x32, 0x46,
+                           0xE8, 0x0C, 0x3C, 0x04, 0xD0, 0x19, 0x78, 0x45, 0xCE, 0x0B, 0x16, 0xF9, 0x76, 0x23};
+
+AirFrame example() {
+    AirFrame out{.megahertz = kMegahertz, .data = kExampleHeader};
+    for (const Bytes& more : {kExampleNumber, kExampleSecret})
+        out.data.insert(out.data.end(), more.begin(), more.end());
+    return out;
+}
+
+TEST(radio_air_ccmp) {
+    CcmpKey key(kExampleKey, 0);
+    AirFrame frame = example();
+    CHECK(key.open(frame) && std::ranges::equal(frame.body(), kExample));
+    frame = example();
+    CHECK(!key.open(frame));  // heard before
+    CcmpKey fresh(kExampleKey, 0);
+    frame = example();
+    frame.data.back() ^= 1;
+    CHECK(!fresh.open(frame));
+    frame = example();
+    frame.data[1] |= AirFrame::kSleeps | AirFrame::kMore;  // may change on the way
+    CHECK(fresh.open(frame));
+
+    CcmpKey sender(counting(16), 1);
+    CcmpKey receiver(counting(16), 1);
+    for (unsigned n = 1; n <= 2; n++) {
+        frame = example();
+        frame.data.resize(AirFrame::kBody + 5);
+        const Bytes before(frame.body().begin(), frame.body().end());
+        sender.protect(frame);
+        CHECK(sender.sent() == n && frame.body().size() == 5 + 16 && frame.body()[0] == n && frame.body()[3] == 0x60);
+        CHECK(receiver.open(frame) && std::ranges::equal(frame.body(), before));
+    }
+}
+
+TEST(radio_air_wpa2_keys) {
+    // 802.11, annex J.3, the first example, and RFC 3394, 4.1
+    const Bytes expanded = wpa2_expand(Bytes(20, 0x0B), "prefix", bytes_in("Hi There"), 24);
+    CHECK(expanded == Bytes({0xBC, 0xD4, 0xC6, 0x50, 0xB3, 0x0B, 0x96, 0x84, 0x95, 0x18, 0x29, 0xE0,
+                             0xD7, 0x5F, 0x9D, 0x54, 0xB8, 0x62, 0x17, 0x5E, 0xD9, 0xF0, 0x06, 0x06}));
+    Bytes data;
+    for (unsigned n = 0; n < 16; n++)
+        data.push_back(static_cast<std::uint8_t>(n * 0x11));
+    CHECK(wrap_key(counting(16), data) ==
+          Bytes({0x1F, 0xA6, 0x8B, 0x0A, 0x81, 0x12, 0xB4, 0x47, 0xAE, 0xF3, 0x4B, 0xD8,
+                 0xFB, 0x5A, 0x7B, 0x82, 0x9D, 0x3E, 0x86, 0x23, 0x71, 0xD2, 0xCF, 0xE5}));
+}
+
+struct CipherRig : Around {
+    Bus bus;
+    std::shared_ptr<Ram> ram = std::make_shared<Ram>(0x1000);
+    FrameCipher cipher{wires, bus};
+
+    // The example's key and the blocks before its data, as the program writes them
+    CipherRig() {
+        bus.map_ram(kPackets, ram, 0, 0x1000, "packets");
+        const Bytes blocks{0x59, 0x00, 0x50, 0x30, 0xF1, 0x84, 0x44, 0x08, 0xB5, 0x03, 0x97, 0x76,
+                           0xE7, 0x0C, 0x00, 0x14, 0x00, 0x16, 0x08, 0x40, 0x0F, 0xD2, 0xE1, 0x28,
+                           0xA5, 0x7C, 0x50, 0x30, 0xF1, 0x84, 0x44, 0x08, 0xAB, 0xAE, 0xA5, 0xB8,
+                           0xFC, 0xBA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        for (Addr at = 0; at < 16; at += 4)
+            cipher.write(0x08 + at, 4, rd32(kExampleKey, at));
+        for (Addr at = 0; at < 48; at += 4)
+            cipher.write(0x40 + at, 4, rd32(blocks, at));
+    }
+    void start(std::uint32_t way, Addr from, Addr to) {
+        cipher.write(0x04, 4, static_cast<std::uint32_t>(kExample.size()) << 16 | way);
+        cipher.write(0x38, 4, from);
+        cipher.write(0x3C, 4, to);
+        cipher.write(0x1100, 4, 0x8000);
+        cipher.write(0x00, 4, cipher.read(0x00, 4) | 1);
+    }
+    Bytes bytes(Addr at, std::size_t size) const {
+        Bytes out(size);
+        CHECK(bus.read_block(at, out));
+        return out;
+    }
+};
+
+TEST(radio_cipher) {
+    constexpr std::uint32_t kCipherLine = 1u << 17;
+    CipherRig rig;
+    CHECK(rig.bus.write_block(kPackets, kExample));
+    rig.start(0x410, kPackets, kPackets);
+    CHECK(!(rig.lines & kCipherLine));
+    rig.scheduler.advance(kUs);
+    CHECK((rig.lines & kCipherLine) && rig.cipher.read(0x00, 4) == 0x300);
+    CHECK(rig.bytes(kPackets, kExampleSecret.size()) == kExampleSecret);
+    rig.cipher.write(0x00, 4, 0);
+    CHECK(!(rig.lines & kCipherLine));
+
+    rig.start(0x418, kPackets, kPackets + 0x100);
+    rig.scheduler.advance(kUs);
+    CHECK(rig.cipher.read(0x00, 4) == 0x300 && rig.bytes(kPackets + 0x100, kExample.size()) == kExample);
+    CHECK(rig.bus.write(kPackets, 1, 0));
+    rig.start(0x418, kPackets, kPackets + 0x200);
+    rig.scheduler.advance(kUs);
+    CHECK(rig.cipher.read(0x00, 4) == 0x308 && rig.bytes(kPackets + 0x200, 4) == Bytes(4));
+
+    rig.start(0x410, kPackets, kPackets);
+    rig.cipher.reset();
+    rig.scheduler.advance(kUs);
+    CHECK(!(rig.lines & kCipherLine) && rig.cipher.read(0x00, 4) == 0);
+}
+
 // ---------------------------------------------------------------- the access point
 
 struct Wire final : NetLink {
@@ -261,8 +386,8 @@ struct PointRig : Around {
     std::vector<AirFrame> heard;
     std::optional<AccessPoint> point;
 
-    PointRig() {
-        point.emplace(wires, network, [this](const AirFrame& each) {
+    explicit PointRig(const std::string& password = {}) {
+        point.emplace(wires, network, password, [this](const AirFrame& each) {
             if (listens)
                 heard.push_back(each);
             return listens;
@@ -377,6 +502,81 @@ TEST(access_point_keeps_frames_for_who_sleeps) {
     CHECK(rig.say(0x48, 1, {}));  // it is awake
     const std::vector<AirFrame> rest = rig.next();
     CHECK(rest.size() == 2 && !rest[1].has(AirFrame::kMore));
+}
+
+// What the console does for a password
+struct Joining : PointRig {
+    static constexpr std::size_t kPrefix = 8;  // what says that a message follows
+    Bytes nonce = counting(32, 0x80);
+    Wpa2Keys keys;
+
+    Joining() : PointRig("a password") {
+        CHECK(say(0xB0, 0, {0, 0, 1, 0, 0, 0}));
+        next();
+        Bytes ask{0x31, 0, 10, 0, 0, 7, 'V', 'i', 't', 'a', 'E', 'M', 'U'};
+        ask.insert(ask.end(), WifiNetwork::kCiphers.begin(), WifiNetwork::kCiphers.end());
+        CHECK(say(0x00, 0, ask));
+    }
+    static Bytes message(const AirFrame& frame) {
+        CHECK(frame.kind() == AirKind::Data && !frame.has(AirFrame::kProtected));
+        CHECK(std::ranges::equal(frame.body().first(kPrefix), Bytes{0xAA, 0xAA, 3, 0, 0, 0, 0x88, 0x8E}));
+        return {frame.body().begin() + kPrefix, frame.body().end()};
+    }
+    void answer(const Bytes& question, std::uint16_t info, const Bytes& from, const Bytes& key) {
+        Bytes out(99);
+        out[0] = 1;
+        out[1] = 3;
+        out[3] = 95;
+        out[4] = 2;
+        out[5] = static_cast<std::uint8_t>(info >> 8);
+        out[6] = static_cast<std::uint8_t>(info);
+        std::copy_n(question.begin() + 9, 8, out.begin() + 9);
+        std::ranges::copy(from, out.begin() + 17);
+        std::ranges::copy(wpa2_check(key, out), out.begin() + 81);
+        out.insert(out.begin(), {0xAA, 0xAA, 3, 0, 0, 0, 0x88, 0x8E});
+        CHECK(say(0x08, 1, out));
+    }
+};
+
+TEST(access_point_asks_for_the_password) {
+    Joining rig;
+    std::vector<AirFrame> heard = rig.next();
+    CHECK(heard.size() == 2 && std::ranges::equal(heard[0].body().first(4), Bytes{0x31, 4, 0, 0}));
+    const Bytes first = Joining::message(heard[1]);
+    CHECK(first.size() == 99 && first[5] == 0 && first[6] == 0x8A && first[16] == 1);
+    const Bytes point_nonce(first.begin() + 17, first.begin() + 49);
+    rig.keys = Wpa2Keys(WifiNetwork::master_key("a password"), kConsole, WifiNetwork::kAddress, rig.nonce, point_nonce);
+
+    rig.answer(first, 0x010A, rig.nonce, counting(16));  // of another password
+    CHECK(rig.next().empty());
+    heard = rig.next(1000 * kMs);
+    CHECK(heard.size() == 1 && Joining::message(heard[0])[16] == 2);  // asked again
+    rig.answer(Joining::message(heard[0]), 0x010A, rig.nonce, rig.keys.check);
+    heard = rig.next();
+    CHECK(heard.size() == 1);
+    const Bytes third = Joining::message(heard[0]);
+    CHECK(third[5] == 0x13 && third[6] == 0xCA && third.size() == 99u + 56 && !rig.network.in);
+    CHECK(std::ranges::equal(wpa2_check(rig.keys.check, third), ByteSpan(third).subspan(81, 16)));
+    rig.answer(third, 0x030A, Bytes(32), rig.keys.check);
+    CHECK(rig.network.in && rig.next(3000 * kMs).empty());
+
+    CcmpKey mine(rig.keys.frames, 0);
+    AirFrame data = frame(0x08, 1, WifiNetwork::kAddress, kConsole, kServer, kHello);
+    rig.point->take(data);
+    CHECK(rig.network.sent.empty());  // anybody could say that
+    mine.protect(data);
+    rig.point->take(data);
+    CHECK(rig.network.sent.size() == 1 && rig.network.sent[0].size() == 16);
+    rig.network.on_frame(Bytes{2, 1, 2, 3, 4, 5, 2, 9, 9, 9, 9, 9, 8, 0, 0x45, 0x11});
+    heard = rig.next();
+    CcmpKey theirs(rig.keys.frames, 0);
+    CHECK(heard.size() == 1 && theirs.open(heard[0]) && std::ranges::equal(heard[0].body(), kHello));
+}
+
+TEST(access_point_gives_up_without_the_password) {
+    Joining rig;
+    const std::vector<AirFrame> heard = rig.next(4100 * kMs);
+    CHECK(heard.size() == 6 && heard[5].kind() == AirKind::Deauthentication && heard[5].body()[0] == 15);
 }
 
 TEST(access_point_notices_who_is_gone) {

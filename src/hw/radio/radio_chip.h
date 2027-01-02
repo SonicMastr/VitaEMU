@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "common/bytes.h"
@@ -29,9 +30,10 @@ public:
         unsigned processor = 0;  // this chip's, for the diagnostics
     };
 
-    // Off. `network` is behind the one access point in reach; none: there is no access point. std::invalid_argument for
-    // a ROM of another size.
-    RadioChip(Bytes rom, Diagnostics& diagnostics, Console console, NetLink* network = nullptr);
+    // Off. `network` is behind the one access point in reach, which may have a password; none: there is no access
+    // point. std::invalid_argument for a ROM of another size.
+    RadioChip(Bytes rom, Diagnostics& diagnostics, Console console, NetLink* network = nullptr,
+              const std::string& password = {});
     ~RadioChip() override;
     RadioChip(const RadioChip&) = delete;
     RadioChip(RadioChip&&) = delete;

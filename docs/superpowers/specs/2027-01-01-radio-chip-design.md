@@ -70,7 +70,7 @@ same day: the chip begins in it, takes the program, gives the two 8051 theirs, a
 The radio's queues in packet memory, its clock, beacons. Behind it an access point like the one `--network` has now, but at the level of
 802.11 frames: search, join, keys (WPA2), data. The encryption is the chip's own engine, with the keys its program gives it.
 
-Since 2027-01-02 without keys: the console finds the open network, joins it and uses it (`docs/hardware/radio.md`, "What was seen").
+Done on 2027-01-02: the console finds the network, joins it, without a password or with one, and uses it (`docs/hardware/radio.md`, "What was seen").
 
 ### Stage 4: Bluetooth
 

@@ -10,7 +10,7 @@
 namespace vitaemu {
 
 // Lines of the chip's interrupt controller.
-enum class RadioLine : std::uint8_t { Timer0 = 4, Card = 8, Mac = 10, BluetoothLink = 21, Fatal = 23 };
+enum class RadioLine : std::uint8_t { Timer0 = 4, Card = 8, Mac = 10, Cipher = 17, BluetoothLink = 21, Fatal = 23 };
 
 struct RadioWires {
     Diagnostics& diag;

@@ -6,7 +6,7 @@ every start. VitaEMU has two of this chip, and both are off unless asked for:
 | | |
 |---|---|
 | `--wifi` | a chip that is made up: it takes the program, throws it away and answers in its place. It works, with an access point and a keyboard: [network.md](network.md#wi-fi) |
-| `--wifi --wifi-rom <file>` | the chip itself, which begins in its ROM and runs that program. The console finds the network, joins it and uses it, as long as it has no password; Bluetooth finds nobody yet, and the run stops at the first thing that is not modelled. It needs a copy of that ROM, 288 KB, which no update has |
+| `--wifi --wifi-rom <file>` | the chip itself, which begins in its ROM and runs that program. The console finds the network, joins it, with a password if it has one, and uses it; Bluetooth finds nobody yet, and the run stops at the first thing that is not modelled. It needs a copy of that ROM, 288 KB, which no update has |
 
 The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 and 431 to 442 in
 [STANDINS](../STANDINS.md).
@@ -214,6 +214,21 @@ request's address is put into the ring at `0xD00`, and bit 16 of its first word 
 To which channel the chip listens is not the MAC's to know: it is in the Wi-Fi radio's registers `0x029` to `0x02D`, as how much faster than the crystal
 the oscillator swings, a whole number of 9 bits and a fraction of 21 with a sign. 1 is 19.5 MHz there.
 
+## The engine for the keys: `0x9000A000`
+
+| Offset | |
+|---|---|
+| `0x00` | bit 0 starts it and is 0 again at the end; bits 8 and 9 it is done, which is line 17 as long as they are not cleared; bit 3 the check was wrong |
+| `0x04` | what it shall do, `0x410` encrypt or `0x418` decrypt, and in the upper half how long the data are, without the check |
+| `0x08` to `0x14` | the key |
+| `0x38`, `0x3C` | where the data are, and where the result goes |
+| `0x40` to `0x6C` | the three blocks before the data that only the check covers, as 802.11 has them for CCMP; the first has the frame's number, and the engine counts with it too |
+| `0x1100` | `0x8000`: this engine's turn. At `0x9000B000` begins another one, for WEP, which is not modelled |
+
+To encrypt, the 8 bytes of the check are put behind the data. To decrypt, they have to be there, and the program has the data moved down over the
+number before them. The program does the rest by itself: the exchange of four messages that leads to the keys of a connection, with
+the key that the kernel gives it, and the wrapping in which the key for the group comes.
+
 ## What was seen
 
 With 3.74's kernel on a console from a shop and the ROM of a development kit's chip: the kernel finds the chip and sends the 390 parts, each of which has the
@@ -224,3 +239,6 @@ kernel asks the Wi-Fi half about ten things and gives the Bluetooth half about t
 With `--network` and the Wi-Fi settings opened, the kernel wakes it and has it search: it asks on each of the 11 channels for 0.1 s, hears the access point's
 answer and its beacon on channel 6, and "VitaEMU" is in the list. Chosen there, the program joins it, the console gets its address by DHCP and looks up a name, and
 between frames the chip says that it sleeps and fetches what has come meanwhile. Settings' connection test gives the same as with the chip that is made up.
+
+With `--wifi-password` Settings ask for it. With the right one the console is in, and the Browser shows the test host's page; with a wrong one the access point hears answers
+whose check is wrong, asks four times, sends the console away, and Settings say that the password may not be correct (`NW-3158-7`).

@@ -436,7 +436,9 @@ add_library(vitaemu_radio STATIC
     src/hw/radio/bluetooth_front_end.cpp
     src/hw/radio/bluetooth_link.cpp
     src/hw/radio/bluetooth_radio.cpp
+    src/hw/radio/ccmp.cpp
     src/hw/radio/copy_engines.cpp
+    src/hw/radio/frame_cipher.cpp
     src/hw/radio/radio_baseband.cpp
     src/hw/radio/radio_chip.cpp
     src/hw/radio/radio_clocks.cpp
@@ -452,7 +454,8 @@ add_library(vitaemu_radio STATIC
     src/hw/radio/sdio_functions.cpp
     src/hw/radio/slow_clock.cpp
     src/hw/radio/wifi_front_end.cpp
-    src/hw/radio/wifi_radio.cpp)
+    src/hw/radio/wifi_radio.cpp
+    src/hw/radio/wpa2.cpp)
 target_link_libraries(vitaemu_radio PUBLIC vitaemu_armv5 vitaemu_mcs51 vitaemu_hw)
 
 add_library(vitaemu_ge STATIC
