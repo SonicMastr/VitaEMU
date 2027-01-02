@@ -5131,6 +5131,39 @@ TEST(vita_machine_bus_errors) {
 
 // Every core has its own timer at the same address, and its own interrupt from it. A watchdog that nobody feeds stops
 // the run.
+// The snoop control unit says which cores take part in coherency: here all but core 2.
+TEST(vita_machine_coherent_cores) {
+    VitaMachine m(small());
+    arm::Prog p;
+    p.op(arm::mrc15(12, 0, 0, 5));
+    p.op(arm::ands_imm(12, 12, 3));
+    p.li(9, 0x40002000);
+    p.op(arm::add_lsl(9, 9, 12, 4));
+    p.op(arm::mov_imm(0, 0x41));
+    p.op(arm::cmp_imm(12, 2));
+    p.op(arm::branch(arm::kEq, p.here(), p.here() + 8));
+    p.op(arm::mcr15(0, 1, 0, 1));
+    p.op(arm::str(0, 9, 4));
+    p.op(arm::cmp_imm(12, 0));
+    p.op(arm::kWfiNe);
+    for (std::uint32_t core = 1; core < 4; core++) {
+        const std::uint32_t wait = p.here();
+        p.op(arm::ldr(0, 9, 16 * core + 4));
+        p.op(arm::tst_imm(0, 1));
+        p.beq(wait);
+    }
+    p.li(8, armmap::scu);
+    p.op(arm::ldr(0, 8, 0x04));
+    p.op(arm::str(0, 9, 0));
+    p.op(arm::mrc15(1, 0, 0, 5));
+    p.op(arm::str(1, 9, 8));
+    p.op(arm::kWfi);
+    load_arm(m, p);
+    start_releasing_cmep(m);
+    CHECK(m.run(100'000) == VitaMachine::End::Asleep && !m.cmep.diag.stopped());
+    CHECK(word_at(m, 0x40002000) == 0x55B3 && (word_at(m, 0x40002008) & 3) == 0);
+}
+
 TEST(vita_machine_private_timers) {
     for (const bool guards : {false, true}) {
         VitaMachine m(small());

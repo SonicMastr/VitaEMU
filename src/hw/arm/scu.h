@@ -1,8 +1,9 @@
-// The Cortex-A9 MPCore's snoop control unit, as far as SKBL's reset code uses it.
+// The Cortex-A9 MPCore's snoop control unit: what its registers say and keep.
 // docs/hardware/arm-mpcore.md.
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 
 #include "core/device.h"
@@ -17,7 +18,11 @@ public:
     void write(Addr offset, unsigned size, std::uint32_t value) override;
     void reset() override;
 
+    std::function<std::uint32_t()> coherent_cores;  // a bit for each that takes part; none of them if not set
+
 private:
+    std::uint32_t word(Addr offset) const;
+
     std::map<Addr, std::uint32_t> regs_;
 };
 

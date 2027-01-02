@@ -22,13 +22,15 @@ the other cores:
 | Offset | Name | What SKBL does | Model |
 |---|---|---|---|
 | `+0x00` | control | writes 0 (off); at the end reads, ORs in `0x61`, writes | storage |
+| `+0x04` | configuration | | `0x5503`: four cores, each with first caches of 32 KB; bits 7:4 are the cores that take part in coherency, bit 6 of each one's auxiliary control register. Read-only |
+| `+0x08` | CPU power status | | storage of two bits for each core, at 1:0, 9:8, 17:16 and 25:24: on, about to sleep or about to be off. No core loses its power by it (`docs/STANDINS.md`, 56) |
 | `+0x0C` | invalidate all in secure state | writes `0xFFFFFFFF` | takes the write, reads 0 |
 | `+0x30` | diagnostic control | reads, ORs in 1, writes (an erratum workaround) | storage |
 | `+0x50` | access control | reads, ORs in `0xF`, writes: every core may write the SCU | storage, `0xF` after a reset |
 | `+0x54` | Non-secure access control | reads, ORs in `0xFFF`, writes | storage |
 
 Storage means the word reads back what was last written and starts at 0; nothing
-happens in the emulator when it changes.
+happens in the emulator when it changes. All of them can be reached by the word and by the byte.
 
 The names are the Cortex-A9 MPCore technical reference manual's, except `+0x30`: that
 word is not in the manual's register list and is known from ARM's workaround for
@@ -39,16 +41,16 @@ loader leaves clear. Also by the manual, `+0x0C` is write-only and the access co
 word is `0xF` after reset. The loader cannot see either: it never reads `+0x0C`, and it only ORs
 `0xF` into `+0x50`. The offsets themselves are from the loader's source.
 
-The configuration word at `+0x04` (number of cores, which are in SMP mode), the power
-status word at `+0x08` and the filtering registers at `+0x40`/`+0x44` are not read by
-the boot code before `0x83` and are not modelled.
+The firmware was not seen to use `+0x04` and `+0x08`; Linux does. They are as the manual has them (`scu_cores`,
+`vita_machine_coherent_cores`). The filtering registers at `+0x40` and `+0x44` stop the run: whether the console's unit
+has the second port they are for, and what they start with, is not known.
 
 ## Interrupt controller (`Gic`, `0x1A000100` and `0x1A001000`)
 
 The architecture's first version (GICv1) with the security extensions, as an A9 MPCore
 has it: 256 interrupts, a CPU interface for each of the four cores, five bits of
 priority. The type register reads `0xFC67`. The rules are the architecture's; the
-constants marked below are the A9's, from memory of its manual, and none was read from
+constants marked below are the A9's, by its manual (r4p1), and none was read from
 a console (`docs/STANDINS.md`, 73).
 
 CPU interface, `0x1A000100`. Each core reaches its own:
@@ -63,6 +65,7 @@ CPU interface, `0x1A000100`. Each core reaches its own:
 | `+0x14` | ICCRPR, running priority | `0xFF` with nothing running | shifted; 0 while a secure interrupt runs |
 | `+0x18` | ICCHPIR, what ICCIAR would take, whatever the mask | | |
 | `+0x1C` | ICCABPR, the non-secure binary point | | reads 0, not writable |
+| `+0xFC` | ICCIIDR, what it is: `0x3901243B` | | the same |
 
 Distributor, `0x1A001000`. Interrupts 0-31 have their settings once for each core:
 
@@ -70,11 +73,17 @@ Distributor, `0x1A001000`. Interrupts 0-31 have their settings once for each cor
 |---|---|---|
 | `+0x000` | ICDDCR | bit 0 forwards secure interrupts, bit 1 non-secure ones; the non-secure view has only the second, as its bit 0 |
 | `+0x004` | ICDICTR | the type register |
+| `+0x008` | ICDIIDR | whose it is: `0x0102043B` |
 | `+0x080`-`+0x09C` | ICDISR, 1 = non-secure | secure view only |
 | `+0x100`-`+0x11C`, `+0x180`-`+0x19C` | ICDISER, ICDICER: enable, disable | 0-15 are always enabled; 16-26 do not exist |
+| `+0x200`-`+0x21C`, `+0x280`-`+0x29C` | ICDISPR, ICDICPR: make wait, wait no longer | below |
+| `+0x300`-`+0x31C` | ICDABR, which a core has taken and not ended | read-only |
+| `+0x380`-`+0x39C` | nothing in this version of the architecture; the next one clears active interrupts here | reads 0, a write does nothing: Linux does not ask which version it has before it writes |
 | `+0x400`-`+0x4FF` | ICDIPR, priorities | a byte each; bytes and words |
 | `+0x800`-`+0x8FF` | ICDIPTR, target cores | a byte each; for 0-31 the asking core, read-only |
+| `+0xD04`-`+0xD1C` | ICSPISR, how high the inputs of 32-255 are | read-only |
 | `+0xF00` | ICDSGIR, write: interrupt other cores | bit 15 matters to the secure world only |
+| `+0xFD0`-`+0xFFC` | the identification words | `04 00 00 00 90 B3 1B 00 0D F0 05 B1`, a byte each |
 
 A setting of a secure interrupt reads 0 in the non-secure view and cannot be changed
 there. A priority `p` of a non-secure interrupt reads `p << 1` there, and `v` written
@@ -87,15 +96,18 @@ line is taken once by whichever of its targets comes first, and is pending again
 is still high when that core ends it. An interrupt lets a more urgent one in, as far
 as the binary point tells their priorities apart.
 
-The set-pending registers (`+0x200`) read what is waiting, enabled and targeted or not: in the non-secure view,
-its own interrupts only. `SceSDfMgr` reads them. A write to the clear-pending registers (`+0x280`) drops the edges that
+The set-pending registers (`+0x200`) and the clear-pending ones (`+0x280`) read what is waiting, enabled and targeted
+or not: in the non-secure view, its own interrupts only. `SceSDfMgr` reads them. A write to the set-pending registers
+makes an interrupt wait until a core takes it, however its input is; one without a target cannot be made to, and what a
+core sends is not made this way. A write to the clear-pending registers drops that and the edges that
 were remembered: a line that is high still counts, and what a core sent stays. `SceSDfMgr` writes them after it has
 looked for the kit's CP by itself, on every wake from a sleep.
 
 Ending an interrupt when none is running does nothing. After a sleep the kernel ends the one each core was in when it
 went, and the reset has forgotten it (`gic_end_after_reset`; `docs/STANDINS.md`, 199).
 
-Not there, so a stop: writes to the set-pending registers, reads of the clear-pending ones, the active registers (`+0x300`), the identification words, halfword accesses, and anything else. Ending an
+Not there, so a stop: the status of a core's own inputs (`+0xD00`; what the two from outside are at is not known),
+halfword accesses, and anything else. Ending an
 interrupt that is not the last one the core took, and target filter 3, stop the run
 too: the architecture does not say what they do.
 
@@ -152,19 +164,29 @@ asks for a reset; what the console then does is not known, so the run stops ("ar
 | `+0x104` | auxiliary control | `0x60090001`; bit 20 added on a console with default DIP switches | storage |
 | `+0x108`, `+0x10C` | tag and data RAM latency | 0 and `0x131` | storage |
 | `+0x200` | event counter control | `ScePamgr`: bit 0 counts, 1 and 2 clear a counter | the two counters stand still (`docs/STANDINS.md`, 320); with `--arm-caches` they count |
-| `+0x204`, `+0x208` | what counters 1 and 0 count, bits 5:2 | `ScePamgr` | storage; asking for an interrupt stops |
+| `+0x204`, `+0x208` | what counters 1 and 0 count, bits 5:2, and when they ask for an interrupt, bits 1:0: 1 each time, 2 at their end | `ScePamgr` | storage |
 | `+0x20C`, `+0x210` | the counters | read by `ScePamgr` | what was written while they were off |
+| `+0x214`, `+0x218`, `+0x21C`, `+0x220` | interrupts: mask, those that pass it, all, clear | not in the boot code | bit 0 is the counters'; bits 8:1, errors, do not happen. Letting the counters' through stops: which of the console's interrupts it is, is not known |
 | `+0xF60` | prefetch control | `0x21000000` | storage |
 | `+0xF80` | power control | 2 | storage |
 | `+0x730` | cache sync | writes 0, then reads until bit 0 is 0 | no effect; reads 0 |
 | `+0x770` | invalidate a line by physical address | 1152 lines, after `0x87` | no effect; reads 0 |
 | `+0x77C` | invalidate by way | writes `0xFFFF`, then reads until it is 0 | no effect; reads 0 |
 | `+0x7B0` | clean a line by physical address | what the Cmep has to see, line by line | no effect; reads 0 |
-| `+0x7F0` | clean and invalidate a line by physical address | not in the boot code | no effect; reads 0 |
+| `+0x7B8` | clean a line by its set (bits 16:5) and way (31:28) | not in the boot code | no effect; reads 0 |
+| `+0x7BC` | clean by way | not in the boot code | no effect; reads 0 |
+| `+0x7F0`, `+0x7F8` | clean and invalidate a line, by physical address and by set and way | not in the boot code | no effect; reads 0 |
 | `+0x7FC` | clean and invalidate by way | writes `0xFFFF`, then reads until it is 0 | no effect; reads 0 |
+| `+0x900`, `+0x904` | lockdown: the ways that nothing new goes to, for data and for code | not in the boot code | storage of 16 bits; with `--arm-caches` nothing new goes there |
+| `+0x908`-`+0x93C` | the same for requests of one core each, if the controller was built for it | not in the boot code | whether the console's was is not known: 0 can be written, which Linux does, all else stops |
 
 The names are the PL310 technical reference manual's. The model has no level 2 cache:
 every core and device sees memory directly, so there is nothing to clean or invalidate,
 and an operation is over when it is asked for. With `--arm-caches` there is one that decides how long the cores wait
-([cortex-a9.md](cortex-a9.md#the-caches)): invalidating makes it forget what it has, and cleaning a line that there is something to write back. The other operations and the lockdown
-registers have not been seen in use and stop the run.
+([cortex-a9.md](cortex-a9.md#the-caches)): invalidating makes it forget what it has, and cleaning a line that there is something to write back.
+If every way is locked, what a core wants goes past it. Tested by `pl310_registers`, `pl310_lockdown`,
+`pl310_interrupts`, `arm_caches_controller` and `arm_caches_locked_ways`.
+
+What still stops the run depends on how the console's controller was built, and no register read so far says it: the
+cache type (`+0x004`: whether cores and lines can be locked apart, whether the data is in banks), lockdown by line
+(`+0x950`, `+0x954`), address filtering (`+0xC00`, `+0xC04`) and the debug control (`+0xF40`, where one bit is a pin).

@@ -118,13 +118,14 @@ TEST(gic_registers) {
     CHECK(g.b(ICDIPR) == 0 && g.c(ICCPMR) == 0 && g.c(ICCICR) == 0 && g.c(ICCABPR) == 3);
     // What is not modelled, or cannot be read or written, stops.
     const auto stops = [](const std::function<void()>& f) { return throws<UnmappedOffset>(f); };
-    for (Addr o : {0x20u, 0xFCu, Addr{ICCEOIR}})
+    for (Addr o : {0x20u, 0xF8u, Addr{ICCEOIR}})
         CHECK(stops([&] { (void)g.c(o); }));
     for (Addr o : {0x20u, 0xFCu, Addr{ICCIAR}, Addr{ICCRPR}, Addr{ICCHPIR}})
         CHECK(stops([&] { g.c(o, 0); }));
-    for (Addr o : {0x008u, 0x0A0u, 0x120u, 0x220u, 0x280u, 0x300u, 0x500u, 0x900u, 0xC40u, Addr{ICDSGIR}, 0xFE0u})
+    for (Addr o : {0x00Cu, 0x0A0u, 0x120u, 0x220u, 0x320u, 0x3A0u, 0x500u, 0x900u, 0xC40u, 0xD00u, 0xD20u,
+                   Addr{ICDSGIR}, 0xFCCu})
         CHECK(stops([&] { (void)g.d(o); }));
-    for (Addr o : {Addr{ICDICTR}, 0x200u, 0xC00u})
+    for (Addr o : {Addr{ICDICTR}, 0x008u, 0x220u, 0x300u, 0x3A0u, 0xC00u, 0xD04u, 0xFE0u})
         CHECK(stops([&] { g.d(o, 0); }));
     CHECK(stops([&] { (void)g.cpu->read(ICCPMR, 1); }) && stops([&] { (void)g.dist->read(ICDISER, 1); }));
     CHECK(stops([&] { (void)g.dist->read(ICDIPR, 2); }) && stops([&] { g.dist->write(ICDIPTR, 2, 0); }));
@@ -274,6 +275,74 @@ TEST(gic_delivery) {
 
 // The clear-pending registers drop what was remembered of an edge. A line that is high
 // is not theirs to clear, nor is what a core sent, nor what is of the other world.
+// By the manual of the A9 MPCore, r4p1.
+TEST(gic_identification) {
+    Rig g;
+    CHECK(g.d(0x008) == 0x0102043B && g.c(0xFC) == 0x3901243B);
+    constexpr std::uint32_t kPeripheral[] = {0x04, 0, 0, 0, 0x90, 0xB3, 0x1B, 0, 0x0D, 0xF0, 0x05, 0xB1};
+    for (Addr n = 0; n < std::size(kPeripheral); n++)
+        CHECK(g.d(0xFD0 + 4 * n) == kPeripheral[n]);
+    g.on(3, false);
+    CHECK(g.d(0x008) == 0x0102043B && g.c(0xFC) == 0x3901243B && g.d(0xFFC) == 0xB1);
+}
+
+// Which interrupts a core has taken and not ended, and how high the inputs are.
+TEST(gic_active) {
+    constexpr Addr kActive = 0x300;
+    constexpr Addr kInputs = 0xD04;  // from interrupt 32 on
+    Rig g;
+    g.start();
+    g.give(40, 0xA0, 1);
+    g.give(130, 0x20, 2);  // a secure one
+    g.on(0, false);
+    CHECK(g.d(kActive + 4) == 0 && g.d(kInputs) == 0);
+    g.gic.set_line(40, true);
+    g.gic.set_line(130, true);
+    CHECK(g.d(kActive + 4) == 0 && g.d(kInputs) == 0x100 && g.d(kInputs + 12) == 0);
+    CHECK(g.c(ICCIAR) == 40 && g.d(kActive + 4) == 0x100 && g.d(ICDISPR + 4) == 0x100);
+    g.gic.set_line(40, false);
+    CHECK(g.d(kActive + 4) == 0x100 && g.d(kInputs) == 0);
+    g.c(ICCEOIR, 40);
+    CHECK(g.d(kActive + 4) == 0);
+    CHECK(g.on(1, true).c(ICCIAR) == 130 && g.d(kActive + 16) == 4 && g.d(kInputs + 12) == 4);
+    CHECK(g.on(1, false).d(kActive + 16) == 0);
+    // Those below 32 are a core's own.
+    g.on(0, false).d(ICDSGIR, 0x0002'0003);
+    CHECK(g.on(2, false).d(kActive) == 0);
+    g.on(1, true).c(ICCEOIR, 130);
+    CHECK(g.on(1, false).c(ICCIAR) == 3 && g.d(kActive) == 8 && g.on(0, false).d(kActive) == 0);
+}
+
+// An interrupt that a program makes wait comes once, however its input is.
+TEST(gic_set_pending) {
+    constexpr Addr kClear = 0x280;
+    Rig g;
+    g.start();
+    g.give(40, 0xA0, 1);
+    g.on(0, false).d(ICDISPR + 4, 0x300);  // 41 has no core to go to
+    CHECK(g.irq[0] && g.d(ICDISPR + 4) == 0x100 && g.d(kClear + 4) == 0x100);
+    CHECK(g.c(ICCIAR) == 40 && g.d(ICDISPR + 4) == 0);
+    g.d(ICDISPR + 4, 0x100);  // once more while it runs
+    CHECK(!g.irq[0] && g.d(ICDISPR + 4) == 0x100);
+    g.c(ICCEOIR, 40);
+    CHECK(g.irq[0]);
+    g.d(kClear + 4, 0x100);
+    CHECK(!g.irq[0] && g.d(ICDISPR + 4) == 0);
+    // The non-secure world reaches its own only, and what a core sends is not made this way.
+    g.give(130, 0x20, 1);
+    g.on(0, false).d(ICDISPR + 16, 4);
+    CHECK(g.on(0, true).d(ICDISPR + 16) == 0);
+    g.d(ICDISPR + 16, 4);
+    CHECK(g.fiq[0] && g.d(kClear + 16) == 4 && g.c(ICCIAR) == 130);
+    g.c(ICCEOIR, 130);
+    g.on(2, true).d(ICDISPR, 0xFFFF'FFFF);
+    CHECK(g.d(ICDISPR) == 0xF800'0000 && g.on(1, true).d(ICDISPR) == 0);
+    // Linux clears the active registers of a later version of the architecture: there is nothing there.
+    g.d(0x380, 0xFFFF'FFFF);
+    g.d(0x39C, 0xFFFF'FFFF);
+    CHECK(g.d(0x380) == 0 && g.d(0x39C) == 0);
+}
+
 TEST(gic_clear_pending) {
     constexpr Addr kSet = 0x200;
     constexpr Addr kClear = 0x280;

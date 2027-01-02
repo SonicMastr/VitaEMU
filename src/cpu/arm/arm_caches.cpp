@@ -111,6 +111,7 @@ void ArmCaches::reset() {
     shared_.assign(std::size_t{kSharedWays} * kSharedSets, SharedLine());
     shared_random_ = 0x2545'F491;
     shared_on_ = false;
+    lock_shared(0, 0);
 }
 
 ArmCaches::Line* ArmCaches::find(Cache& cache, std::uint32_t line) {
@@ -193,9 +194,7 @@ ArmCaches::SharedLine* ArmCaches::find_shared(std::uint32_t line) {
 // goes there.
 bool ArmCaches::goes_back(std::uint32_t line, bool outer) {
     bool threw_out_dirty = false;
-    const bool shared = outer && shared_on_;
-    if (shared)
-        in_shared(line, true, false, threw_out_dirty);
+    const bool shared = outer && in_shared(line, true, false, threw_out_dirty).is;
     if (check_)
         check_->data_back(line, shared);
     return threw_out_dirty || !shared;
@@ -217,10 +216,10 @@ void ArmCaches::gone(std::uint32_t line) {
         check_->dropped(line, where(line));
 }
 
-// Looks for the line in the level 2 cache, which has it afterwards in any case.
-bool ArmCaches::in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty) {
+// Looks for the line in the level 2 cache, which has it afterwards if there is a way for it.
+ArmCaches::InShared ArmCaches::in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty) {
     if (!shared_on_)
-        return false;
+        return {false, false};
     SharedLine* l = find_shared(line);
     const bool there = l != nullptr;
     // Which of a counter's three the access goes to.
@@ -234,11 +233,17 @@ bool ArmCaches::in_shared(std::uint32_t line, bool write, bool fetch, bool& thre
     if (there) {
         of_its_kind(shared_counts_.write_hits, shared_counts_.fetch_hits, shared_counts_.read_hits)++;
     } else {
+        const std::uint32_t locked = fetch ? locked_to_code_ : locked_to_data_;
+        if (locked == kEveryWay)
+            return {false, false};
         SharedLine* const set = &shared_[line % kSharedSets * kSharedWays];
-        l = std::find_if(set, set + kSharedWays, [](const SharedLine& s) { return s.line == kNone; });
+        const auto open = [&](const SharedLine& s) { return !(locked >> (&s - set) & 1); };
+        l = std::find_if(set, set + kSharedWays, [&](const SharedLine& s) { return s.line == kNone && open(s); });
         if (l == set + kSharedWays) {
             shared_random_ = turn(shared_random_);
             l = set + shared_random_ % kSharedWays;
+            while (!open(*l))
+                l = l + 1 == set + kSharedWays ? set : l + 1;
             shared_counts_.evictions++;
             threw_out_dirty = l->dirty;
             if (check_ && l->dirty)
@@ -250,7 +255,7 @@ bool ArmCaches::in_shared(std::uint32_t line, bool write, bool fetch, bool& thre
             check_->to_shared(line);
     }
     l->dirty |= write;
-    return there;
+    return {there, true};
 }
 
 std::uint64_t ArmCaches::from_memory(Core& core, std::uint32_t line, bool dirty, std::uint64_t at) {
@@ -304,11 +309,12 @@ std::uint64_t ArmCaches::fill(unsigned n, std::uint32_t line, bool own, bool fet
     bool dirty = false;
     core.counts.asked_others += !fetch;
     core.counts.others_had += found;
-    const bool shared = !found && outer && in_shared(line, false, fetch, dirty);
+    const InShared shared =
+        !found && outer ? in_shared(line, false, fetch, dirty) : InShared{false, outer && shared_on_};
     if (check_ && fetch) {
-        check_->to_code(n, line, outer && shared_on_);
+        check_->to_code(n, line, shared.is);
     } else if (check_ && !found && !find(core.data, line)) {
-        check_->to_data(line, outer && shared_on_);
+        check_->to_data(line, shared.is);
         for (const Core& writes : cores_) {  // what still waits beside a cache is on its way there
             for (const Store& s : writes.stores) {
                 if (s.line == line)
@@ -317,7 +323,7 @@ std::uint64_t ArmCaches::fill(unsigned n, std::uint32_t line, bool own, bool fet
         }
     }
     const bool here = own && find(core.data, line);  // it only has to become the core's own
-    if (found || shared || here) {
+    if (found || shared.was || here) {
         start = std::max(start, core.shared_free);
         core.shared_free = start + kSharedEach;
         if (core.preloads_until > start && !found) {
@@ -710,7 +716,7 @@ unsigned ArmCaches::touch(unsigned n, const Touch& told) {
 void ArmCaches::preload(unsigned n, std::uint32_t line, std::uint64_t at) {
     Core& core = cores_[n];
     bool dirty = false;
-    if (!shared_on_ || in_shared(line, false, false, dirty))
+    if (!shared_on_ || in_shared(line, false, false, dirty).was)
         return;
     core.preloads_until = from_memory(core, line, dirty, at);
     core.preloaded[core.next_preloaded++ % core.preloaded.size()] = {line, core.preloads_until};
@@ -800,6 +806,17 @@ void ArmCaches::drop_shared_line(Addr physical) {
 void ArmCaches::clean_shared_line(Addr physical) {
     if (SharedLine* const l = find_shared(physical / kLine))
         clean_shared_line(*l);
+}
+
+void ArmCaches::drop_shared_entry(unsigned set, unsigned way) {
+    gone(std::exchange(shared_[set * kSharedWays + way], SharedLine()).line);
+}
+
+void ArmCaches::clean_shared_entry(unsigned set, unsigned way) { clean_shared_line(shared_[set * kSharedWays + way]); }
+
+void ArmCaches::lock_shared(std::uint32_t data, std::uint32_t code) {
+    locked_to_data_ = data;
+    locked_to_code_ = code;
 }
 
 void ArmCaches::clean_shared_line(SharedLine& line) {

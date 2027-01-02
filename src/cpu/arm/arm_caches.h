@@ -105,6 +105,9 @@ public:
     void clean_shared(std::uint32_t ways);
     void drop_shared_line(Addr physical);
     void clean_shared_line(Addr physical);
+    void drop_shared_entry(unsigned set, unsigned way);
+    void clean_shared_entry(unsigned set, unsigned way);
+    void lock_shared(std::uint32_t data, std::uint32_t code);  // ways that nothing new goes to
 
     // From now on `check` is told what becomes of the lines; null: nobody. It is to stay.
     void set_check(ArmCacheCheck* check);
@@ -118,6 +121,7 @@ public:
 
 private:
     static constexpr unsigned kWays = 4, kSets = 256, kSharedWays = 16, kSharedSets = 4096;
+    static constexpr std::uint32_t kEveryWay = (1u << kSharedWays) - 1;
     static constexpr unsigned kFills = 4, kStores = 4, kReturns = 8, kHistory = 16, kCounters = 2048;
     static constexpr unsigned kTargetSets = 256, kNearPages = 32, kPageSets = 64, kLikely = 64;
     static constexpr std::uint32_t kNone = ~0u;
@@ -192,7 +196,10 @@ private:
     void note(unsigned n, Line& line, const Touch& t, unsigned which);
     Line& make_room(unsigned n, Cache& cache, std::uint32_t line, bool code, std::uint64_t at);
     SharedLine* find_shared(std::uint32_t line);
-    bool in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty);
+    struct InShared {
+        bool was, is;  // there; it is not if every way is locked
+    };
+    InShared in_shared(std::uint32_t line, bool write, bool fetch, bool& threw_out_dirty);
     bool goes_back(std::uint32_t line, bool outer);
     ArmCacheCheck::Where where(std::uint32_t line);
     void gone(std::uint32_t line);
@@ -218,6 +225,7 @@ private:
     std::array<Core, kCores> cores_;
     std::vector<SharedLine> shared_;
     std::uint32_t shared_random_ = 1;
+    std::uint32_t locked_to_data_ = 0, locked_to_code_ = 0;  // ways of the level 2 cache
     bool shared_on_ = false;
     ArmCacheCheck* check_ = nullptr;
     Shared shared_counts_;

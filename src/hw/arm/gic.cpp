@@ -1,6 +1,7 @@
 #include "hw/arm/gic.h"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <utility>
 
@@ -8,15 +9,21 @@ namespace vitaemu {
 
 namespace {
 constexpr Addr ICCICR = 0x00, ICCPMR = 0x04, ICCBPR = 0x08, ICCIAR = 0x0C, ICCEOIR = 0x10, ICCRPR = 0x14,
-               ICCHPIR = 0x18, ICCABPR = 0x1C;
-constexpr Addr ICDDCR = 0x000, ICDICTR = 0x004, ICDISR = 0x080, ICDISER = 0x100, ICDICER = 0x180, ICDISPR = 0x200,
-               ICDICPR = 0x280, ICDIPR = 0x400, ICDIPTR = 0x800, ICDICFR = 0xC00, ICDSGIR = 0xF00;
+               ICCHPIR = 0x18, ICCABPR = 0x1C, ICCIIDR = 0xFC;
+constexpr Addr ICDDCR = 0x000, ICDICTR = 0x004, ICDIIDR = 0x008, ICDISR = 0x080, ICDISER = 0x100, ICDICER = 0x180,
+               ICDISPR = 0x200, ICDICPR = 0x280, ICDABR = 0x300, ICDIPR = 0x400, ICDIPTR = 0x800, ICDICFR = 0xC00,
+               ICSPISR = 0xD04, ICDSGIR = 0xF00, ICPIDR = 0xFD0;
+// The registers that clear active interrupts in the architecture's second version. This one has none there: it reads 0
+// and takes no notice of a write. Linux, which does not ask, writes there.
+constexpr Addr kClearActive = 0x380;
 
 // ICCICR in the secure view.
 constexpr std::uint32_t kEnableSecure = 1, kEnableNonsecure = 2, kAckControl = 4, kFiqEnable = 8, kOnePoint = 0x10;
 
 // 256 interrupts, four cores, the security extensions, 31 interrupts that can be locked.
 constexpr std::uint32_t kType = 0xFC67;
+constexpr std::uint32_t kInterfaceId = 0x3901243B, kDistributorId = 0x0102043B;
+constexpr std::array<std::uint8_t, 12> kPeripheralId = {0x04, 0, 0, 0, 0x90, 0xB3, 0x1B, 0, 0x0D, 0xF0, 0x05, 0xB1};
 constexpr std::uint32_t kPrivate = 0xF800FFFF;  // which of interrupts 0 to 31 exist
 constexpr std::uint32_t kAlwaysEnabled = 0x0000FFFF;
 constexpr std::uint32_t kPriorityBits = 0xF8;  // five bits
@@ -96,17 +103,30 @@ void Gic::raise_private(unsigned core, unsigned id) {
     update();
 }
 
+std::uint32_t Gic::waiting(unsigned core, unsigned word) {
+    std::uint32_t out = (level_[word] & ~edge_[word]) | latched(core, word);
+    for (unsigned id = 0; word == 0 && id < 16; id++)
+        out |= cores_[core].sent[id] ? 1u << id : 0;
+    return out;
+}
+
+// As a program asks for it. What a core sends is not made that way, and an interrupt without a target cannot be.
+void Gic::make_wait(unsigned core, unsigned word, std::uint32_t which) {
+    for (unsigned n = 0; n < 32; n++) {
+        const unsigned id = 32 * word + n;
+        if (id < 16 || (id >= kFirstShared && !target_[id]))
+            which &= ~(1u << n);
+    }
+    latched(core, word) |= which;
+}
+
 // The most urgent interrupt that is pending for a core: enabled, not already running
 // anywhere it could, and its world's forwarding on. Whether the core's own interface
 // lets it through is not asked here.
 Gic::Best Gic::best(unsigned core) {
     Best best;
     for (unsigned w = 0; w < kWords; w++) {
-        std::uint32_t pending = (level_[w] & ~edge_[w]) | latched(core, w);
-        if (w == 0) {
-            for (unsigned id = 0; id < 16; id++)
-                pending |= cores_[core].sent[id] ? 1u << id : 0;
-        }
+        std::uint32_t pending = waiting(core, w);
         const std::uint32_t ns = group(core, w);
         pending &= enabled(core, w) & ~active(core, w);
         pending &= ((control_ & 1) ? ~ns : 0) | ((control_ & 2) ? ns : 0);
@@ -270,6 +290,7 @@ std::uint32_t Gic::cpu_read(Addr offset, unsigned size) {
     }
     case ICCHPIR: return visible(best(core), core, secure);
     case ICCABPR: return secure ? c.point_ns : 0;
+    case ICCIIDR: return kInterfaceId;
     default: throw UnmappedOffset("interrupt interface", offset);
     }
 }
@@ -334,6 +355,10 @@ std::uint32_t Gic::dist_read(Addr offset, unsigned size) {
         return secure ? control_ : control_ >> 1;
     if (offset == ICDICTR)
         return kType;
+    if (offset == ICDIIDR)
+        return kDistributorId;
+    if (within(ICPIDR, static_cast<Addr>(4 * kPeripheralId.size())))
+        return kPeripheralId[(offset - ICPIDR) / 4];
     if (within(ICDICFR, 8 * kWords)) {
         // Two bits for each: the upper, that it is an edge that counts, and the lower, that
         // one core takes it. Those below 32 are as they are.
@@ -347,18 +372,23 @@ std::uint32_t Gic::dist_read(Addr offset, unsigned size) {
         }
         return out;
     }
+    if (within(ICSPISR, 4 * (kWords - 1))) {  // the inputs, from interrupt 32 on
+        const unsigned word = (offset - ICSPISR) / 4 + 1;
+        return level_[word] & (secure ? 0xFFFFFFFF : group(core, word));
+    }
     const unsigned word = (offset & 0x7F) / 4;
     if (within(ICDISR, 4 * kWords))
         return secure ? group(core, word) : 0;
+    // The rest has a bit for each interrupt, and the non-secure world sees those of its own.
+    const std::uint32_t seen = secure ? 0xFFFFFFFF : group(core, word % kWords);
     if (within(ICDISER, 4 * kWords) || within(ICDICER, 4 * kWords))
-        return enabled(core, word) & (secure ? 0xFFFFFFFF : group(core, word));
-    // What is pending, whether or not it is enabled or has a target. SceSDfMgr looks here.
-    if (within(ICDISPR, 4 * kWords)) {
-        std::uint32_t pending = (level_[word] & ~edge_[word]) | latched(core, word);
-        for (unsigned id = 0; !word && id < 16; id++)
-            pending |= cores_[core].sent[id] ? 1u << id : 0;
-        return secure ? pending : pending & group(core, word);
-    }
+        return enabled(core, word) & seen;
+    if (within(ICDISPR, 4 * kWords) || within(ICDICPR, 4 * kWords))  // SceSDfMgr looks here
+        return waiting(core, word) & seen;
+    if (within(ICDABR, 4 * kWords))
+        return active(core, word) & seen;
+    if (within(kClearActive, 4 * kWords))
+        return 0;
     throw UnmappedOffset("interrupt distributor", offset);
 }
 
@@ -411,9 +441,11 @@ void Gic::dist_write(Addr offset, unsigned size, std::uint32_t value) {
         enabled(core, word) |= value & reach;
     } else if (within(ICDICER, 4 * kWords)) {
         enabled(core, word) &= ~(value & reach & (word ? 0xFFFFFFFF : ~kAlwaysEnabled));
+    } else if (within(ICDISPR, 4 * kWords)) {
+        make_wait(core, word, value & reach);
     } else if (within(ICDICPR, 4 * kWords)) {
         latched(core, word) &= ~(value & reach);  // a line that is high still is, and what a core sent stays
-    } else {
+    } else if (!within(kClearActive, 4 * kWords)) {
         throw UnmappedOffset("interrupt distributor", offset);
     }
     update();

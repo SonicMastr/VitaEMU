@@ -1834,16 +1834,36 @@ TEST(scu_registers) {
     scu.write(0x00, 4, scu.read(0x00, 4) | 0x61);
     CHECK(scu.read(0x00, 4) == 0x61 && scu.read(0x50, 4) == 0xF && scu.read(0x54, 4) == 0xFFF &&
           scu.read(0x30, 4) == 1);
-    for (Addr o :
-         {Addr{0x04}, Addr{0x08}, Addr{0x10}, Addr{0x2C}, Addr{0x34}, Addr{0x40}, Addr{0x44}, Addr{0x58}, Addr{0xFC}}) {
+    for (Addr o : {Addr{0x10}, Addr{0x2C}, Addr{0x34}, Addr{0x40}, Addr{0x44}, Addr{0x58}, Addr{0xFC}}) {
         CHECK(throws<UnmappedOffset>([&] { (void)scu.read(o, 4); }));
         CHECK(throws<UnmappedOffset>([&] { scu.write(o, 4, 1); }));
     }
     CHECK(throws<UnmappedOffset>([&] { (void)scu.read(0x00, 2); }));
-    CHECK(throws<UnmappedOffset>([&] { scu.write(0x00, 1, 0); }));
+    CHECK(throws<UnmappedOffset>([&] { scu.write(0x00, 2, 0); }));
     CHECK(throws<UnmappedOffset>([&] { (void)scu.read(0x01, 4); }));
+    // Every register can be reached by the byte.
+    scu.write(0x55, 1, 0xA5);
+    CHECK(scu.read(0x54, 4) == 0xA5FF && scu.read(0x55, 1) == 0xA5 && scu.read(0x54, 1) == 0xFF);
     scu.reset();
     CHECK(scu.read(0x00, 4) == 0 && scu.read(0x54, 4) == 0);
+}
+
+// What the cores are: four, each with first caches of 32 KB, and which of them take part in coherency. And what
+// they say of their power.
+TEST(scu_cores) {
+    Scu scu;
+    CHECK(scu.read(0x04, 4) == 0x5503);
+    scu.coherent_cores = [] { return 0b1011u; };
+    CHECK(scu.read(0x04, 4) == 0x55B3 && scu.read(0x04, 1) == 0xB3 && scu.read(0x05, 1) == 0x55);
+    CHECK(throws<UnmappedOffset>([&] { scu.write(0x04, 4, 0); }));
+    CHECK(scu.read(0x08, 4) == 0);
+    scu.write(0x08 + 2, 1, 0xFF);  // core 2 is about to be off
+    scu.write(0x08 + 3, 1, 2);
+    CHECK(scu.read(0x08, 4) == 0x0203'0000 && scu.read(0x08 + 2, 1) == 3);
+    scu.write(0x08, 4, 0xFFFF'FFFF);
+    CHECK(scu.read(0x08, 4) == 0x0303'0303);
+    scu.reset();
+    CHECK(scu.read(0x08, 4) == 0);
 }
 
 // The level 2 cache controller as SKBL sets it up.
@@ -1860,12 +1880,13 @@ TEST(pl310_registers) {
     }
     // Sync, invalidate a line, invalidate by way, clean a line, clean and invalidate by
     // way: done as soon as they are asked for.
-    for (Addr o : {Addr{0x730}, Addr{0x770}, Addr{0x77C}, Addr{0x7B0}, Addr{0x7FC}}) {
+    for (Addr o : {Addr{0x730}, Addr{0x770}, Addr{0x77C}, Addr{0x7B0}, Addr{0x7B8}, Addr{0x7BC}, Addr{0x7F0},
+                   Addr{0x7F8}, Addr{0x7FC}}) {
         l2.write(o, 4, 0xFFFF);
         CHECK(l2.read(o, 4) == 0);
     }
     for (Addr o :
-         {Addr{0x004}, Addr{0x0FC}, Addr{0x110}, Addr{0x734}, Addr{0x7BC}, Addr{0x7F4}, Addr{0xF40}, Addr{0xFFC}}) {
+         {Addr{0x004}, Addr{0x0FC}, Addr{0x110}, Addr{0x734}, Addr{0x7F4}, Addr{0xC00}, Addr{0xF40}, Addr{0xFFC}}) {
         CHECK(throws<UnmappedOffset>([&] { (void)l2.read(o, 4); }));
         CHECK(throws<UnmappedOffset>([&] { l2.write(o, 4, 0); }));
     }
@@ -1887,9 +1908,79 @@ TEST(pl310_registers) {
     l2.write(0x200, 4, 4);
     CHECK(l2.read(0x200, 4) == 0 && l2.read(0x20C, 4) == 0);
     CHECK(throws<UnmappedOffset>([&] { l2.write(0x200, 4, 8); }) &&
-          throws<UnmappedOffset>([&] { l2.write(0x208, 4, 1); }));
+          throws<UnmappedOffset>([&] { l2.write(0x208, 4, 0x40); }));
     l2.reset();
     CHECK(l2.read(0x100, 4) == 0 && l2.read(0x104, 4) == 0 && l2.read(0x208, 4) == 0);
+}
+
+// The ways that nothing new goes to. Only the first of the eight pairs is there if masters cannot be told apart, and
+// whether they can is not known of the console: the others may be cleared.
+TEST(pl310_lockdown) {
+    Pl310 l2;
+    std::uint32_t data = 0;
+    std::uint32_t code = 0;
+    l2.on_lock = [&](std::uint32_t for_data, std::uint32_t for_code) {
+        data = for_data;
+        code = for_code;
+    };
+    l2.write(0x900, 4, 0xABCD'00F0);
+    CHECK(l2.read(0x900, 4) == 0xF0 && l2.read(0x904, 4) == 0 && data == 0xF0 && code == 0);
+    l2.write(0x904, 4, 0xFFFF);
+    CHECK(l2.read(0x904, 4) == 0xFFFF && data == 0xF0 && code == 0xFFFF);
+    for (Addr o = 0x908; o < 0x940; o += 4) {
+        l2.write(o, 4, 0);
+        CHECK(throws<UnmappedOffset>([&] { l2.write(o, 4, 1); }) &&
+              throws<UnmappedOffset>([&] { (void)l2.read(o, 4); }));
+    }
+    CHECK(throws<UnmappedOffset>([&] { l2.write(0x940, 4, 0); }));
+    l2.reset();
+    CHECK(l2.read(0x900, 4) == 0 && data == 0 && code == 0);
+}
+
+// Of its interrupts only the counters' can come; which one of the console's it is, is not known.
+TEST(pl310_interrupts) {
+    Pl310 l2;
+    std::uint64_t hits = 0;
+    l2.count = [&](unsigned event) { return event == 2 ? hits : 0; };
+    constexpr Addr kMask = 0x214;
+    constexpr Addr kMasked = 0x218;
+    constexpr Addr kRaw = 0x21C;
+    constexpr Addr kClear = 0x220;
+    const auto counts = [&](std::uint32_t when, std::uint32_t from) {
+        l2.write(0x200, 4, 0);
+        l2.write(0x210, 4, from);
+        l2.write(0x208, 4, 2 << 2 | when);
+        l2.write(0x200, 4, 1);
+        l2.write(kClear, 4, 0x1FF);
+    };
+    l2.write(kMask, 4, 0xFFFF'FFFE);
+    CHECK(l2.read(kMask, 4) == 0x1FE && l2.read(kMasked, 4) == 0 && l2.read(kRaw, 4) == 0);
+    CHECK(throws<UnmappedOffset>([&] { l2.write(kMask, 4, 1); }) && l2.read(kMask, 4) == 0x1FE);
+    counts(1, 0);  // as it counts
+    CHECK(l2.read(kRaw, 4) == 0);
+    hits++;
+    CHECK(l2.read(kRaw, 4) == 1 && l2.read(kMasked, 4) == 0);
+    l2.write(kClear, 4, 0x1FE);
+    CHECK(l2.read(kRaw, 4) == 1);
+    l2.write(kClear, 4, 1);
+    CHECK(l2.read(kRaw, 4) == 0);
+    counts(2, 0xFFFF'FFFE);  // as it is at its end and is to count on
+    hits++;
+    CHECK(l2.read(kRaw, 4) == 0 && l2.read(0x210, 4) == 0xFFFF'FFFF);
+    hits++;
+    CHECK(l2.read(kRaw, 4) == 1 && l2.read(0x210, 4) == 0xFFFF'FFFF);
+    for (const std::uint32_t never : {0u, 3u}) {
+        counts(never, 0xFFFF'FFFF);
+        hits++;
+        CHECK(l2.read(kRaw, 4) == 0);
+    }
+    for (Addr o : {kMasked, kRaw})
+        CHECK(throws<UnmappedOffset>([&] { l2.write(o, 4, 0); }));
+    CHECK(throws<UnmappedOffset>([&] { (void)l2.read(kClear, 4); }));
+    counts(1, 0);
+    hits++;
+    l2.reset();
+    CHECK(l2.read(kRaw, 4) == 0 && l2.read(kMask, 4) == 0);
 }
 
 TEST(register_list_kinds) {

@@ -191,6 +191,12 @@ VitaMachine::VitaMachine(const MachineOptions& options)
         core_watch_[n]->on_interrupt = [this, n](bool level) { gic_->set_line(kFloatInterrupt + n, level); };
     }
     scu_ = std::make_shared<Scu>();
+    scu_->coherent_cores = [this] {
+        std::uint32_t out = 0;
+        for (unsigned n = 0; n < cores_.size(); n++)
+            out |= (cores_[n]->sysreg(15, 0, 1, 0, 1, true) >> 6 & 1) << n;  // SMP of the auxiliary control register
+        return out;
+    };
     pl310_ = std::make_shared<Pl310>();
     gic_ = std::make_unique<Gic>(cmep.diag);
     arm_bus.map_device(armmap::scu, 0x100, scu_);
@@ -604,9 +610,12 @@ void VitaMachine::time_arm_caches() {
     pl310_->on_drop_ways = [caches](std::uint32_t ways) { caches->drop_shared(ways); };
     pl310_->on_drop_line = [caches](std::uint32_t line) { caches->drop_shared_line(line); };
     pl310_->on_clean_line = [caches](std::uint32_t line) { caches->clean_shared_line(line); };
+    pl310_->on_drop_entry = [caches](unsigned set, unsigned way) { caches->drop_shared_entry(set, way); };
+    pl310_->on_clean_entry = [caches](unsigned set, unsigned way) { caches->clean_shared_entry(set, way); };
+    pl310_->on_lock = [caches](std::uint32_t data, std::uint32_t code) { caches->lock_shared(data, code); };
     pl310_->count = [caches](unsigned event) { return caches->shared(event); };
     if (arm_clock_ != options_.arm_ps_per_instruction) {  // it runs already: else the clock's first change does it
-        caches->set_shared(pl310_->on());
+        pl310_->report();
         price_arm();
     }
 }

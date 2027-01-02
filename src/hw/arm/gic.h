@@ -91,6 +91,8 @@ private:
     std::uint32_t& latched(unsigned core, unsigned word) { return word ? latched_[word] : cores_[core].latched; }
     std::uint8_t& priority(unsigned core, unsigned id) { return id < 32 ? cores_[core].priority[id] : priority_[id]; }
     bool nonsecure(unsigned core, unsigned id) { return (group(core, id / 32) >> (id % 32)) & 1; }
+    std::uint32_t waiting(unsigned core, unsigned word);  // whether or not it is enabled or has a target
+    void make_wait(unsigned core, unsigned word, std::uint32_t which);
     Best best(unsigned core);                                           // of what is pending for it
     unsigned visible(const Best& b, unsigned core, bool secure) const;  // as ICCIAR and ICCHPIR give it
     static bool preempts(const Core& c, const Best& b);

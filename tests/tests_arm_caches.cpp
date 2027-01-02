@@ -136,6 +136,52 @@ TEST(arm_caches_levels) {
     CHECK(!c.at_once(Access::Load, kMain + 0x100));
 }
 
+// Nothing new goes to a way of the level 2 cache that is locked, for data and for code apart; what is there stays.
+TEST(arm_caches_locked_ways) {
+    constexpr std::uint32_t kApart = 0x2'0000;  // the same set of both
+    const auto brings = [](Caches& c, Access what, std::uint32_t from, unsigned lines) {
+        for (std::uint32_t n = 0; n < lines; n++)
+            c.go(what, kMain + (from + n) * kApart);
+    };
+    Caches c;
+    c.set_shared(true);
+    brings(c, Access::Load, 0, 2);
+    c.lock_shared(0xFFF3, 0xFFFF);
+    brings(c, Access::Load, 2, 6);
+    CHECK(c.shared().allocated == 8 && c.shared().evictions == 4);
+    c.go(Access::Drop, kMain);
+    c.load(kMain);
+    CHECK(c.shared().read_hits == 1);  // in the first way since before
+    // With every way locked what is fetched, with the line after it, goes past it, and so does what is written.
+    brings(c, Access::Fetch, 8, 3);
+    CHECK(c.shared().fetches == 6 && c.shared().fetch_hits == 0 && c.shared().allocated == 8);
+    c.lock_shared(0xFFFF, 0);
+    c.store(kMain + 20 * kApart);
+    c.go(Access::Barrier, 0);
+    c.go(Access::Clean, kMain + 20 * kApart);
+    CHECK(c.shared().allocated == 8 && c.shared().writes == 1);
+    brings(c, Access::Fetch, 11, 1);
+    CHECK(c.shared().allocated == 10);
+
+    // One line by where it is, and not by its address.
+    Caches one;
+    one.set_shared(true);
+    one.load(kMain + 0x40);
+    const auto there = [&] {
+        one.go(Access::Drop, kMain + 0x40);
+        const std::uint64_t before = one.shared().read_hits;
+        one.load(kMain + 0x40);
+        return one.shared().read_hits != before;
+    };
+    CHECK(there());
+    one.drop_shared_entry(2, 1);
+    one.drop_shared_entry(3, 0);
+    one.clean_shared_entry(2, 0);
+    CHECK(there());
+    one.drop_shared_entry(2, 0);
+    CHECK(!there());
+}
+
 // A store waits only if too many are on their way, and a line that is written as a whole is not read before.
 TEST(arm_caches_stores) {
     Caches c;
@@ -809,6 +855,8 @@ TEST(arm_caches_controller) {
     l2.on_drop_ways = [&](std::uint32_t ways) { told += "ways " + std::to_string(ways) + " "; };
     l2.on_drop_line = [&](std::uint32_t line) { told += "line " + std::to_string(line) + " "; };
     l2.on_clean_line = [&](std::uint32_t line) { told += "clean " + std::to_string(line) + " "; };
+    l2.on_drop_entry = [&](unsigned set, unsigned way) { told += std::format("drop {}:{} ", set, way); };
+    l2.on_clean_entry = [&](unsigned set, unsigned way) { told += std::format("clean {}:{} ", set, way); };
     l2.count = [&](unsigned event) { return event == 3 ? reads : 0; };
     l2.write(0x77C, 4, 0xFFFF);
     l2.write(0x100, 4, 1);
@@ -817,6 +865,11 @@ TEST(arm_caches_controller) {
     l2.write(0x7FC, 4, 3);
     l2.write(0x7F0, 4, 0x80);
     CHECK(told == "ways 65535 on line 64 clean 96 clean ways 3 ways 3 clean 128 line 128 ");
+    told.clear();
+    l2.write(0x7BC, 4, 5);
+    l2.write(0x7B8, 4, 0xF001'FFE0);  // the last way and the last of 4096 sets
+    l2.write(0x7F8, 4, 0x3000'0040);
+    CHECK(told == "clean ways 5 clean 4095:15 clean 2:3 drop 2:3 ");
     l2.write(0x208, 4, 3 << 2);
     l2.write(0x200, 4, 3);
     reads += 7;
