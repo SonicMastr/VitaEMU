@@ -597,9 +597,10 @@ TEST(radio_bluetooth_link_keeps_its_settings) {
     CHECK(link.read(0x010, 4) == 0);
 }
 
-TEST(radio_mac_without_an_air) {
+TEST(radio_mac_keeps_its_settings) {
     Around around;
-    RadioMac mac(around.wires);
+    Bus bus;
+    RadioMac mac(around.wires, bus, {});
     mac.write(0x254, 4, 5);
     CHECK(mac.read(0x258, 4) == 5);
     CHECK(mac.read(0x658, 4) == 0);
@@ -627,6 +628,8 @@ TEST(radio_mac_without_an_air) {
     CHECK(mac.read(0x604, 4) == 3 && mac.read(0x600, 4) == 5);
     mac.write(0x52C, 4, 0x1234'5678);
     CHECK(mac.read(0x52C, 2) == 0x5678 && mac.read(0x52E, 2) == 0x1234 && mac.read(0x52D, 1) == 0x56);
+    mac.write(0x52D, 1, 0xFFAB);
+    CHECK(mac.read(0x52C, 4) == 0x1234'AB78);
     CHECK(throws<UnmappedOffset>([&] { mac.read(0x00C, 4); }));
 }
 
@@ -834,6 +837,23 @@ TEST(radio_chip_comes_by_itself) {
     rig.chip->set_power(true);  // without its program
     rig.wake();
     CHECK(rig.wanted() == 512 && !rig.diag.stopped());
+}
+
+// The kernel wakes a half of the chip before it asks it something.
+TEST(radio_chip_is_woken_by_the_kernel) {
+    constexpr Addr kEvents = 0x8000'208C;
+    const Rig rig;
+    rig.wake();
+    Bus& bus = rig.chip->bus();
+    std::uint32_t events = 0;
+    rig.w(1, 0, 1);
+    CHECK(bus.read(kEvents, 4, events) && events == 0);
+    rig.w(1, 0, 2);
+    CHECK(bus.read(kEvents, 4, events) && events == 1u << 20);
+    CHECK(bus.write(kEvents, 4, ~(1u << 20)) && bus.read(kEvents, 4, events) && events == 0);
+    rig.w(0, 0x02, 6);
+    rig.w(2, 0, 2);
+    CHECK(bus.read(kEvents, 4, events) && events == 1u << 21 && !rig.diag.stopped());
 }
 
 TEST(radio_chip_several_ports_at_once) {

@@ -6,9 +6,9 @@ every start. VitaEMU has two of this chip, and both are off unless asked for:
 | | |
 |---|---|
 | `--wifi` | a chip that is made up: it takes the program, throws it away and answers in its place. It works, with an access point and a keyboard: [network.md](network.md#wi-fi) |
-| `--wifi --wifi-rom <file>` | the chip itself, which begins in its ROM and runs that program. Begun: it starts and answers the kernel's first questions, but nothing is in the air yet, and the run stops at the first thing that is not modelled. It needs a copy of that ROM, 288 KB, which no update has |
+| `--wifi --wifi-rom <file>` | the chip itself, which begins in its ROM and runs that program. The console finds the network, joins it and uses it, as long as it has no password; Bluetooth finds nobody yet, and the run stops at the first thing that is not modelled. It needs a copy of that ROM, 288 KB, which no update has |
 
-The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 and 431 to 440 in
+The design and the order of what comes next are in `docs/superpowers/specs/2027-01-01-radio-chip-design.md`; what is assumed is 425 to 429 and 431 to 442 in
 [STANDINS](../STANDINS.md).
 
 | Part | Where |
@@ -19,6 +19,8 @@ The design and the order of what comes next are in `docs/superpowers/specs/2027-
 | The 8051 of its radios, interpreted | `src/cpu/mcs51` |
 | The chip, with its clock and memories | `src/hw/radio/radio_chip.*` |
 | Its blocks | `src/hw/radio`: `radio_interrupts`, `radio_timers`, `rom_patches`, `copy_engines`, `sdio_functions`, `radio_clocks`, `slow_clock`, `radio_serial`, `radio_units`, `radio_controller`, `radio_front_end`, `wifi_radio`, `wifi_front_end`, `bluetooth_radio`, `bluetooth_front_end`, `bluetooth_link`, `radio_baseband`, `radio_pins`, `radio_mac` |
+| What is in the air: a frame, and the access point that the chip meets there | `src/hw/radio/air_frame.*`, `access_point.*` |
+| The one network, which the chip that is made up has too | `src/hw/board/wifi_network.*` |
 
 Below is what the blocks do as far as the program shows it. Registers are 32 bits wide if nothing is said. A read of the memory at `0x90014000` after a change of a clock waits for that.
 
@@ -181,8 +183,36 @@ the maker keeps there what was measured of this chip.
 
 ## What takes frames from the air: `0x8000A000`
 
-`0x254` holds a queue and `0x258` says that it is held; `0x650` stops all, and bits 4 and 5 of `0x658` say that it stands. `0x310` reads (bit 9) and
-writes (bit 10) a table of addresses through `0x314` and `0x318`. `0x600` and `0x604` are the clock that all in a network share, in microseconds.
+| Offset | |
+|---|---|
+| `0x000` | where the rings of what shall go are |
+| `0x010`, `0x014` | how far the ring is filled that says which frames went, and how far the program has read it |
+| `0x018` to `0x07C` | for each of 13 rings of what shall go, how far it is filled and how far it is sent |
+| `0x254`, `0x258` | a bit for each ring holds it; it is held |
+| `0x310`, `0x314`, `0x318` | reads (bit 9) and writes (bit 10) a table of addresses |
+| `0x3F0`, `0x3F4`, `0x390` | the ring of received data: how many buffers and, in the upper half, how far it is filled; where its descriptors are; how far it is free again |
+| `0x410`, `0x414`, `0x3A0` | the same for what manages a connection |
+| `0x418`, `0x41C`, `0x3A4` | for beacons and the questions of others who search |
+| `0x420`, `0x424`, `0x3A8` | for control frames |
+| `0x510`, `0x514` | events, cleared by writing a 0, and which of them ask for line 10. One that the program has read asks no more until it comes again: the program clears some of them long after its interrupt |
+| `0x528`, `0x52C` | the chip's own address |
+| `0x550`, `0x554` to `0x570` | how long the name of its network is, and the name |
+| `0x600`, `0x604` | the clock that all in a network share, in microseconds |
+| `0x650`, `0x658` | stops all; bits 4 and 5: it stands |
+
+Events: 7 data, 11 what manages a connection, 26 a beacon or a question, 31 a control frame, 25 with each of them, 15 something was sent.
+
+A ring of received frames has descriptors of 8 bytes: bit 31 it is free, bits 4 to 19 the size of its buffer, bits 21 and 0 a frame begins, bit 20 it ends;
+then where the buffer is. "How far" is a descriptor's offset with a bit more, 12, that turns with every round: both the same means full. A frame
+comes with 64 bytes before it, which say how it was heard: at 2 `0xBEEF`, at 7 and 11 the noise and the signal (-15 less that many dBm), at 27 the
+rate. Then how long it is, a header that always has room for four addresses, 4 bytes that are not used, and the body.
+
+A ring of what shall go has 64 addresses of requests of 76 bytes, and is at `0x000` with its number in bits 8 to 11: at 4 where the frame is,
+at 10 how often it was tried again, at 28 flags (bit 8 nobody answers, bit 12 its rate is at 40), at 44 a list of rates otherwise. When the frame has gone, the
+request's address is put into the ring at `0xD00`, and bit 16 of its first word says that nobody heard it. The frame has its length, the same header and its body.
+
+To which channel the chip listens is not the MAC's to know: it is in the Wi-Fi radio's registers `0x029` to `0x02D`, as how much faster than the crystal
+the oscillator swings, a whole number of 9 bits and a fraction of 21 with a sign. 1 is 19.5 MHz there.
 
 ## What was seen
 
@@ -190,3 +220,7 @@ With 3.74's kernel on a console from a shop and the ROM of a development kit's c
 right checksum, and the program starts. It sets clocks, interrupts, the baseband and the MAC, and sends the Wi-Fi radio's 8051 its
 program, which goes through its whole calibration, and then the Bluetooth radio's, which does the same. Both halves say that they run, the
 kernel asks the Wi-Fi half about ten things and gives the Bluetooth half about twenty orders, each is answered, and the chip sleeps.
+
+With `--network` and the Wi-Fi settings opened, the kernel wakes it and has it search: it asks on each of the 11 channels for 0.1 s, hears the access point's
+answer and its beacon on channel 6, and "VitaEMU" is in the list. Chosen there, the program joins it, the console gets its address by DHCP and looks up a name, and
+between frames the chip says that it sleeps and fetches what has come meanwhile. Settings' connection test gives the same as with the chip that is made up.

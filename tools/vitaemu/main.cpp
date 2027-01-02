@@ -74,7 +74,7 @@ void usage(std::FILE* to) {
         "              [--usb-device <0|1|2>:<bus id>[@<port>][,...]]\n"
         "              [--network test|internet|<recording> [--wifi [--wifi-password <text>] [--bluetooth-keyboard]]\n"
         "               [--network-lan] [--network-imported] [--network-record <file>]\n"
-        "               [--network-adapter smsc|realtek] [--usb-hub] [--retail-network] | --wifi --wifi-rom <file>]\n"
+        "               [--network-adapter smsc|realtek] [--usb-hub] [--retail-network]] [--wifi --wifi-rom <file>]\n"
         "              [--hdmi [<file>]] [--pretend-hdcp]\n"
         "              [--sd-card <file or folder> | --memory-stick <file> [--memory-card <file>] |\n"
         "               --sd-adapter <file> [--sd-driver] [--sd-wiring <wires>]]\n"
@@ -159,8 +159,8 @@ void usage(std::FILE* to) {
         "--wifi puts the console's Wi-Fi chip in, made up, and the network behind an access point,\n"
         "       VitaEMU, in place of the adapter. Without --network there is the chip alone.\n"
         "--wifi-rom puts the chip itself in instead, which runs the firmware's program for it. It needs a copy\n"
-        "       of the chip's own ROM, 288 KB, which no update has, and is unfinished: the program does not get\n"
-        "       far, and there is no air around it, so --network and --bluetooth-keyboard do not go with it.\n"
+        "       of the chip's own ROM, 288 KB, which no update has, and is unfinished: its access point takes no\n"
+        "       password yet, and there is no keyboard, so those two options do not go with it.\n"
         "--wifi-password gives that access point a password (WPA2), of 8 to 63 characters: made up for this,\n"
         "       not one of yours, for other programs of the PC see it. Without it the access point is open.\n"
         "--bluetooth-keyboard puts a keyboard in reach of that chip. Pair it once in Settings, Devices, Bluetooth\n"
@@ -772,8 +772,8 @@ int run(const Options& options) {
     if (const auto rom = options.find("wifi-rom"); rom != options.end()) {
         if (!request.wifi)
             throw UsageError("--wifi-rom needs --wifi");
-        if (options.contains("network") || options.contains("bluetooth-keyboard"))
-            throw UsageError("--wifi-rom has no air around it yet: no --network and no --bluetooth-keyboard with it");
+        if (options.contains("wifi-password") || options.contains("bluetooth-keyboard"))
+            throw UsageError("--wifi-rom takes no --wifi-password and no --bluetooth-keyboard yet");
         request.wifi_rom = read_file(rom->second);
         if (request.wifi_rom.size() != RadioChip::kRomSize)
             throw UsageError("--wifi-rom takes a file of " + std::to_string(RadioChip::kRomSize) + " bytes");

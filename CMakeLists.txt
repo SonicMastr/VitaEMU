@@ -356,6 +356,7 @@ add_library(vitaemu_hw STATIC
     src/hw/board/bluetooth_keyboard.cpp
     src/hw/board/radio_card.cpp
     src/hw/board/wifi_chip.cpp
+    src/hw/board/wifi_network.cpp
     src/hw/emmc/card.cpp
     src/hw/register_list.cpp
     src/hw/soc/audio_mixer.cpp
@@ -430,6 +431,8 @@ add_library(vitaemu_mcs51 STATIC
 target_link_libraries(vitaemu_mcs51 PUBLIC vitaemu_core)
 
 add_library(vitaemu_radio STATIC
+    src/hw/radio/access_point.cpp
+    src/hw/radio/air_frame.cpp
     src/hw/radio/bluetooth_front_end.cpp
     src/hw/radio/bluetooth_link.cpp
     src/hw/radio/bluetooth_radio.cpp
@@ -701,6 +704,7 @@ add_executable(vitaemu_tests
     tests/tests_wifi.cpp
     tests/tests_armv5.cpp
     tests/tests_mcs51.cpp
+    tests/tests_air.cpp
     tests/tests_radio.cpp
     tests/tests_hw.cpp
     tests/tests_ivc2.cpp

@@ -7,6 +7,8 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <utility>
 
 #include "common/bytes.h"
 #include "core/bus.h"
@@ -20,7 +22,9 @@ public:
     static constexpr Addr kSize = 0xA00;
     static constexpr unsigned kFunctions = 3;
 
-    SdioFunctions(RadioWires& wires, Bus& memories) : wires_(wires), bus_(memories) {}
+    // `wake`: the kernel wants a function to be awake, as the chip sleeps whenever it can
+    SdioFunctions(RadioWires& wires, Bus& memories, std::function<void(unsigned function)> wake)
+        : wires_(wires), bus_(memories), wake_(std::move(wake)) {}
     const char* name() const override { return "radio chip SDIO"; }
     std::uint32_t read(Addr offset, unsigned size) override;
     void write(Addr offset, unsigned size, std::uint32_t value) override;
@@ -53,6 +57,7 @@ private:
 
     RadioWires& wires_;
     Bus& bus_;
+    const std::function<void(unsigned function)> wake_;
     std::array<std::uint8_t, kRegisters> card_{};
     std::array<std::uint8_t, std::size_t{kDescription} * (kFunctions + 1)> descriptions_{};
     std::array<Function, kFunctions> functions_{};

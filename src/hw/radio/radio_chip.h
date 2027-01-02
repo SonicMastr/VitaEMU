@@ -14,6 +14,7 @@
 #include "core/scheduler.h"
 #include "cpu/armv5/arm_v5.h"
 #include "hw/board/radio_card.h"
+#include "hw/usb/net_link.h"
 
 namespace vitaemu {
 
@@ -28,8 +29,9 @@ public:
         unsigned processor = 0;  // this chip's, for the diagnostics
     };
 
-    // Off. std::invalid_argument for a ROM of another size.
-    RadioChip(Bytes rom, Diagnostics& diagnostics, Console console);
+    // Off. `network` is behind the one access point in reach; none: there is no access point. std::invalid_argument for
+    // a ROM of another size.
+    RadioChip(Bytes rom, Diagnostics& diagnostics, Console console, NetLink* network = nullptr);
     ~RadioChip() override;
     RadioChip(const RadioChip&) = delete;
     RadioChip(RadioChip&&) = delete;

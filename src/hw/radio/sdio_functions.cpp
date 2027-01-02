@@ -15,6 +15,7 @@ static_assert(SdioFunctions::kSize == kDescriptions + 0x200);
 
 // Both sides see them all; who uses them stands behind
 enum Register : Addr {
+    kHostSays = 0x00,
     kHostMask = 0x02,
     kHostAsks = 0x03,  // the kernel: why it was interrupted; gone once it is read
     kSendPorts = 0x04,
@@ -32,6 +33,7 @@ enum Register : Addr {
 };
 // What is ready: in kCardStatus, and the other way round in kHostAsks
 constexpr std::uint8_t kMayWrite = 0x01, kMayRead = 0x02;
+constexpr std::uint8_t kWakeUp = 0x02;  // in kHostSays
 constexpr std::uint8_t kStepB2 = 0x40;
 // What the kernel has done, in kStatus
 constexpr std::uint8_t kWrote = 0x01, kRead = 0x02;
@@ -141,6 +143,8 @@ std::uint8_t SdioFunctions::host_read(unsigned function, std::uint32_t at) {
 void SdioFunctions::host_write(unsigned function, std::uint32_t at, std::uint8_t value) {
     if (at < kRegisters && (at < kSendPorts || at >= kSendSlot))
         functions_[function].regs[at] = value;
+    if (at == kHostSays && (value & kWakeUp))
+        wake_(function);
 }
 
 bool SdioFunctions::asks_host(unsigned function) const {

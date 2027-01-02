@@ -35,7 +35,7 @@ foreach(case
         "--sd-driver"
         "--wifi;--syscon;model"
         "--wifi-rom;rom.bin;--syscon;firmware"
-        "--wifi-rom;rom.bin;--wifi;--syscon;firmware;--network;test"
+        "--wifi-rom;rom.bin;--wifi;--syscon;firmware;--network;test;--wifi-password;notasecret"
         "--wifi-rom;rom.bin;--wifi;--syscon;firmware;--bluetooth-keyboard"
         "--resume;sleeps;--syscon;model"
         "--resume;sleeps;--syscon;firmware"

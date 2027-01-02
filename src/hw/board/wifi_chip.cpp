@@ -2,12 +2,10 @@
 
 #include <algorithm>
 #include <format>
-#include <string_view>
 #include <utility>
 
-#include "crypto/crypto.h"
-
 #include "common/numbers.h"
+#include "hw/board/wifi_network.h"
 
 namespace vitaemu {
 
@@ -19,18 +17,12 @@ constexpr std::uint32_t kSeveral = 0x1000;  // in a port's address
 constexpr std::size_t kBlock = 256;
 constexpr unsigned kCanRead = 0x04, kCanWrite = 0x06, kLength = 0x08;  // a bit and a length for each port
 constexpr unsigned kBluetoothLength = 0x62,
-                   kBluetoothUnit = 0x63;            // of the other half: rounded up to 16 bytes, by a shift
-constexpr std::uint8_t kSent = 0x01, kTaken = 0x02;  // in kAsks
-constexpr Picoseconds kThinks = 200'000'000;         // before it answers: made up
-constexpr Picoseconds kPasses = 50'000'000;          // a frame: made up too
-// The access point, which there is not
-constexpr std::array<std::uint8_t, 6> kAccessPoint{0x02, 0x56, 0x49, 0x54, 0x41, 0x01};
-constexpr std::string_view kName = "VitaEMU";
-constexpr std::uint8_t kChannel = 6;
-constexpr std::array<std::uint8_t, 16> kRates{1,    8,    0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12,
-                                              0x18, 0x24, 50,   4,    0x30, 0x48, 0x60, 0x6C};
-constexpr unsigned kCiphers = 0x30, kMasterKey = 0x0144;                 // elements
-constexpr std::uint8_t kCannot = 2;                                      // an order's result
+                   kBluetoothUnit = 0x63;                 // of the other half: rounded up to 16 bytes, by a shift
+constexpr std::uint8_t kSent = 0x01, kTaken = 0x02;       // in kAsks
+constexpr Picoseconds kThinks = 200'000'000;              // before it answers: made up
+constexpr Picoseconds kPasses = 50'000'000;               // a frame: made up too
+constexpr unsigned kCiphers = 0x30, kMasterKey = 0x0144;  // elements
+constexpr std::uint8_t kCannot = 2;                       // an order's result
 constexpr std::uint8_t kSleeps = 0x0B, kSentAway = 0x08, kLetIn = 0x2B;  // events
 constexpr std::uint8_t kLoadReady = 0x01, kIoReady = 0x08;
 constexpr std::uint16_t kRuns = 0xFEDC;
@@ -49,26 +41,6 @@ ByteSpan element(ByteSpan all, std::size_t at, unsigned kind) {
         at += 4 + size;
     }
     return {};
-}
-
-// WPA2's of a password for this network: PBKDF2 with HMAC-SHA1, 4096 rounds, 32 bytes
-Bytes master_key(const std::string& password) {
-    const Bytes key(password.begin(), password.end());
-    const HashState begun = hmac_begin(HashKind::Sha1, key);
-    Bytes out;
-    for (std::uint8_t block = 1; block <= 2; block++) {
-        Bytes last(kName.begin(), kName.end());
-        last.insert(last.end(), {0, 0, 0, block});
-        Bytes sum(20);
-        for (unsigned round = 0; round < 4096; round++) {
-            last = hmac_end(HashKind::Sha1, begun, key, last);
-            for (std::size_t at = 0; at < sum.size(); at++)
-                sum[at] ^= last[at];
-        }
-        out.insert(out.end(), sum.begin(), sum.end());
-    }
-    out.resize(32);
-    return out;
 }
 
 std::string words(ByteSpan data, std::size_t most) {
@@ -93,7 +65,7 @@ WifiChip::WifiChip(Diagnostics& diag, Scheduler& scheduler, const Mac& mac, NetL
             on_alarm_set();
     };
     if (!password.empty())
-        master_ = master_key(password);
+        master_ = WifiNetwork::master_key(password);
     reset();
 }
 
@@ -257,43 +229,41 @@ std::optional<Bytes> WifiChip::answer_to(unsigned id, ByteSpan body) {
             break;
         out[2] = 1;
         out.insert(out.end(), {0, 0});
-        out.insert(out.end(), kAccessPoint.begin(), kAccessPoint.end());
-        out.push_back(45);                                // -45 dBm
+        out.insert(out.end(), WifiNetwork::kAddress.begin(), WifiNetwork::kAddress.end());
+        out.push_back(-WifiNetwork::kSignal);
         out.insert(out.end(), {0, 0, 0, 1, 0, 0, 0, 0});  // its clock
-        out.insert(out.end(), {100, 0, static_cast<std::uint8_t>(master_.empty() ? 0x21 : 0x31),
-                               0x04});  // between beacons; what it can do
-        out.insert(out.end(), {0, static_cast<std::uint8_t>(kName.size())});
-        out.insert(out.end(), kName.begin(), kName.end());
-        out.insert(out.end(), kRates.begin(), kRates.end());
-        out.insert(out.end(), {3, 1, kChannel});
-        if (!master_.empty()) {  // WPA2 with a common key, and CCMP
-            out.insert(out.end(),
-                       {0x30, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0});
-        }
+        out.insert(out.end(), {WifiNetwork::kBetweenBeacons, 0, 0, 0});
+        half(out.size() - 2, master_.empty() ? WifiNetwork::kOpen : WifiNetwork::kWithPassword);
+        out.insert(out.end(), {0, static_cast<std::uint8_t>(WifiNetwork::kName.size())});
+        out.insert(out.end(), WifiNetwork::kName.begin(), WifiNetwork::kName.end());
+        out.insert(out.end(), WifiNetwork::kRates.begin(), WifiNetwork::kRates.end());
+        out.insert(out.end(), {3, 1, WifiNetwork::kChannel});
+        if (!master_.empty())
+            out.insert(out.end(), WifiNetwork::kCiphers.begin(), WifiNetwork::kCiphers.end());
         half(3, static_cast<unsigned>(out.size() - 5));
         half(0, static_cast<unsigned>(out.size() - 3));
-        out.insert(out.end(), {0x13, 0x01, 8, 0, 0, 0, 0, 1, 0, 0, 0, 0});  // when it was heard
-        out.insert(out.end(), {0x2A, 0x01, 2, 0, 0, kChannel});             // and where
+        out.insert(out.end(), {0x13, 0x01, 8, 0, 0, 0, 0, 1, 0, 0, 0, 0});    // when it was heard
+        out.insert(out.end(), {0x2A, 0x01, 2, 0, 0, WifiNetwork::kChannel});  // and where
         break;
     }
     case 0x12:  // to join
         leave();
         out = {0x21, 0x04, 1, 0, 0, 0};
         if (network_ && (master_.empty() || !element(body, 13, kCiphers).empty()) &&
-            std::ranges::equal(body.first(std::min<std::size_t>(body.size(), 6)), kAccessPoint)) {
+            std::ranges::equal(body.first(std::min<std::size_t>(body.size(), 6)), WifiNetwork::kAddress)) {
             joined_ = true;
             network_->on_frame = [this](ByteSpan frame) { from_network(frame); };
             network_->attached(scheduler_, turn_);
             out = {0x21, 0x04, 0, 0, 0x01, 0xC0};
-            out.insert(out.end(), kRates.begin(), kRates.end());
+            out.insert(out.end(), WifiNetwork::kRates.begin(), WifiNetwork::kRates.end());
             note([] { return "joined"; });
         }
         break;
     case 0xA4:                                        // how strong the signal is
         out.resize(30);                               // shorter than the question, and the kernel looks
         for (std::size_t at = 6; at < 22; at += 4) {  // the last and the average, of frames and of beacons
-            half(at, static_cast<unsigned>(-45) & 0xFFFF);
-            half(at + 2, static_cast<unsigned>(-95) & 0xFFFF);
+            half(at, static_cast<unsigned>(WifiNetwork::kSignal) & 0xFFFF);
+            half(at + 2, static_cast<unsigned>(WifiNetwork::kNoise) & 0xFFFF);
         }
         break;
     case 0x24: leave(); break;
@@ -346,7 +316,7 @@ void WifiChip::from_network(ByteSpan frame) {
     half(10, 2);   // Ethernet
     out[15] = 11;  // 54 Mbit/s
     out[16] = 50;  // above the noise, and the noise
-    out[17] = static_cast<std::uint8_t>(-95);
+    out[17] = static_cast<std::uint8_t>(WifiNetwork::kNoise);
     out.insert(out.end(), frame.begin(), frame.end());
     send(1, std::move(out));
 }

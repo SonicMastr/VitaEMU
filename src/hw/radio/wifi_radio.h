@@ -19,6 +19,8 @@ public:
     void load(std::uint16_t at, std::uint16_t value) override;
     void reset() override;
 
+    unsigned megahertz();  // what it is tuned to, in the band at 2.4 GHz
+
 private:
     WifiFrontEnd front_;
     RadioController controller_;

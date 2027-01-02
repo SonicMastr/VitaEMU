@@ -217,7 +217,7 @@ public:
     // A chip for Wi-Fi and Bluetooth on the third SD controller, made up. Before the first `run`.
     void attach_wifi(const WifiChip::Mac& mac, NetLink* network, const std::string& password = {});
     // Or the chip itself, which runs the program that the kernel sends it, with a copy of its ROM (RadioChip).
-    void attach_radio(Bytes rom);
+    void attach_radio(Bytes rom, NetLink* network);
     // A Bluetooth keyboard in reach of the chip that is made up, to be paired in Settings; Controls::keys are its.
     void attach_keyboard();
     // The HDMI transmitter on I2C 1, with its line on GPIO 0's pin 13, and a monitor for its cable.

@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
+#include "hw/radio/access_point.h"
 #include "hw/radio/bluetooth_link.h"
 #include "hw/radio/bluetooth_radio.h"
 #include "hw/radio/copy_engines.h"
@@ -36,7 +38,8 @@ constexpr Picoseconds kTurn = 20'000'000;  // so long it may be behind the conso
 constexpr std::uint32_t kSeveral = 0x1000;  // an address that stands for several ports
 constexpr std::size_t kBlock = 256;         // each of their packets begins at one
 
-constexpr std::uint32_t kAwake = 1u << 5;  // of what the chip wakes up for: the slow clock's countdown
+// What the chip wakes up for: the slow clock's countdown, and the kernel, which has one for each function
+constexpr std::uint32_t kAwake = 1u << 5, kKernelWakes = 1u << 20;
 
 std::shared_ptr<Ram> filled(ByteSpan data) {
     auto ram = std::make_shared<Ram>(data.size());
@@ -82,7 +85,11 @@ struct RadioChip::Chip {
     AnalogPart analog{diag};
     BluetoothRadio bluetooth{wires};
     std::shared_ptr<RadioSerial> serial = std::make_shared<RadioSerial>(RadioSerial::Units{wifi, analog, bluetooth});
-    std::shared_ptr<RadioMac> mac = std::make_shared<RadioMac>(wires);
+    std::optional<AccessPoint> access_point;
+    std::shared_ptr<RadioMac> mac = std::make_shared<RadioMac>(
+        wires, bus,
+        RadioMac::Air{[this] { return wifi.megahertz(); },
+                      [this](const AirFrame& frame) { return access_point && access_point->take(frame); }});
     std::shared_ptr<RadioBaseband> baseband = std::make_shared<RadioBaseband>();
     std::shared_ptr<RadioPins> pins = std::make_shared<RadioPins>();
     std::shared_ptr<BluetoothLink> link = std::make_shared<BluetoothLink>(wires, bluetooth);
@@ -91,9 +98,10 @@ struct RadioChip::Chip {
     std::shared_ptr<RegisterList> latch = std::make_shared<RegisterList>(
         "radio chip latch", std::map<Addr, RegisterList::Kind>{{0, RegisterList::Kind::ReadWrite}});
     std::shared_ptr<CopyEngines> copies = std::make_shared<CopyEngines>(bus, diag);
-    std::shared_ptr<SdioFunctions> sdio = std::make_shared<SdioFunctions>(wires, bus);
+    std::shared_ptr<SdioFunctions> sdio = std::make_shared<SdioFunctions>(
+        wires, bus, [this](unsigned function) { clocks->raise(kKernelWakes << function); });
 
-    Chip(ByteSpan rom_file, Diagnostics& diagnostics, Picoseconds begin)
+    Chip(ByteSpan rom_file, Diagnostics& diagnostics, Picoseconds begin, NetLink* network)
         : diag(diagnostics),
           scheduler(begin),
           rom(filled(rom_file)),
@@ -130,6 +138,8 @@ struct RadioChip::Chip {
             cpu.set_irq(ArmV5::kIrq, irq);
             cpu.set_irq(ArmV5::kFiq, fiq);
         };
+        if (network)
+            access_point.emplace(wires, *network, [this](const AirFrame& frame) { return mac->hear(frame); });
     }
 
     void reset(bool powered) {
@@ -171,13 +181,13 @@ struct RadioChip::Chip {
     }
 };
 
-RadioChip::RadioChip(Bytes rom, Diagnostics& diagnostics, Console console)
+RadioChip::RadioChip(Bytes rom, Diagnostics& diagnostics, Console console, NetLink* network)
     : RadioCard(diagnostics), console_(std::move(console)) {
     if (rom.size() != kRomSize) {
         throw std::invalid_argument("the radio chip's ROM has " + std::to_string(kRomSize) + " bytes, and this file " +
                                     std::to_string(rom.size()));
     }
-    chip_ = std::make_unique<Chip>(rom, diagnostics, console_.scheduler.now());
+    chip_ = std::make_unique<Chip>(rom, diagnostics, console_.scheduler.now(), network);
 }
 
 RadioChip::~RadioChip() { console_.scheduler.cancel(turn_); }
